@@ -1,0 +1,11 @@
+{
+  "versions": {
+    "exo-desktop": "0.31.2",
+    "@tinychat/frontend": "0.31.2"
+  },
+  "changesets": [
+    ".changeset/pre/gitleaks-web-kb-jwt-ability.md",
+    ".changeset/pre/macos-merge-queue-paths.md",
+    ".changeset/pre/remember-voiceprint-connection.md"
+  ]
+}
