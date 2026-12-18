@@ -7907,13 +7907,26 @@ describe("C:R3 EP1 real locked held recovery", () => {
         },
       };
       const scheduled: { callback: () => void; delay: number }[] = [];
-      const make = (held: typeof first) => createVoiceNoteTranscriber({ cloud: h.cloud, held,
-        consent: { get: () => true, set: () => {} }, holds: memoryHoldStore(), tcw: () => tcw,
-        checkRetryMs: [], failedBackoffMs: [15000], timer: {
-          schedule: (callback, delay) => { scheduled.push({ callback, delay }); return scheduled.length; },
-          cancel: () => {},
-        },
-      });
+      const make = (store: typeof first) => {
+        // check() starts the held drain and the general recovery scan concurrently.
+        // Release their real initial reads in call order so the scan sees the active
+        // drain before its lock miss clears the job. Replay reads proceed normally.
+        const reads: ReturnType<typeof store.listHeld>[] = [];
+        const listed = Promise.withResolvers<Awaited<ReturnType<typeof store.listHeld>>[]>();
+        const held = { ...store, listHeld: async () => {
+          if (reads.length === 2) return store.listHeld();
+          const index = reads.push(store.listHeld()) - 1;
+          if (reads.length === 2) listed.resolve(Promise.all(reads));
+          return (await listed.promise)[index]!;
+        } };
+        return createVoiceNoteTranscriber({ cloud: h.cloud, held,
+          consent: { get: () => true, set: () => {} }, holds: memoryHoldStore(), tcw: () => tcw,
+          checkRetryMs: [], failedBackoffMs: [15000], timer: {
+            schedule: (callback, delay) => { scheduled.push({ callback, delay }); return scheduled.length; },
+            cancel: () => {},
+          },
+        });
+      };
       controllerA = make(heldFirst);
       controllerB = make(heldSecond);
       const a = controllerA, b = controllerB;
