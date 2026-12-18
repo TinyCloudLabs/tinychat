@@ -1,3 +1,9 @@
+import {
+  clearAllFeedPolicyClearPending,
+  clearAllFeedSyncChecks,
+  clearFeedPolicyClearPendingForDid,
+  clearFeedSyncChecksForDid,
+} from "./feedSyncCheck";
 import { sharedWithMeLocalKey, signOutSharedWithMe } from "./sharedWithMe";
 
 /** The device's copy of an account's feed_policy (feed/adaptive/policyCache.ts): `<prefix><did, lowercase>\0<space>`. */
@@ -80,8 +86,18 @@ export function clearAccountSignOutStorage(
   storage: AccountSignOutStorage | undefined = browserStorage(),
   options: { keepUnsentWork?: boolean; targetAccountOnly?: boolean } = {},
 ): void {
-  // First, so a shared-list sync still in flight cannot write the copy back.
+  // First, so a shared-list sync still in flight cannot write the copy back, and passive
+  // Feed sync stamps / clear-pending state are cleared even when `did`/`address` or localStorage are unavailable.
   signOutSharedWithMe();
+  if (options.targetAccountOnly) {
+    if (did) {
+      clearFeedSyncChecksForDid(did);
+      clearFeedPolicyClearPendingForDid(did);
+    }
+  } else {
+    clearAllFeedSyncChecks();
+    clearAllFeedPolicyClearPending();
+  }
   if (!storage) return;
   const normalizedDid = did.toLowerCase();
   const encodedDid = encodeURIComponent(did).toLowerCase();

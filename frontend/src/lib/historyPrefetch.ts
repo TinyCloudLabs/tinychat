@@ -63,6 +63,13 @@ export interface PrefetchQueue {
   invalidate(id: string): void;
   /** Empty the cache + queue and stop draining (sign-out). */
   clear(): void;
+  /**
+   * Pause or resume background prefetch draining (defaults to enabled).
+   * While paused, `enqueueAll` still records pending ids and `promote` still
+   * serves foreground thread opens immediately, but no background fetches start
+   * until resumed (e.g. when the user opens Chat).
+   */
+  setDrainEnabled(enabled: boolean): void;
 }
 
 /**
@@ -86,6 +93,7 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
   const staleInFlight = new Set<string>();
   let queue: string[] = [];
   let active = false;
+  let drainEnabled = true;
   // Bumped by clear() so an in-flight fetch from a prior session never writes
   // its result into the post-clear cache.
   let generation = 0;
@@ -138,9 +146,10 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
   }
 
   async function drain(): Promise<void> {
-    while (queue.length > 0) {
+    while (drainEnabled && queue.length > 0) {
       // The user's own fetch goes first: wait until it has landed.
       while (foreground.size > 0) await Promise.allSettled([...foreground]);
+      if (!drainEnabled) break;
       const id = queue.shift();
       if (id === undefined) break;
       // Already satisfied — unless the thread list says it changed.
@@ -153,9 +162,11 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
       }
     }
     active = false;
+    if (drainEnabled && queue.length > 0) ensureDraining();
   }
 
   function ensureDraining(): void {
+    if (!drainEnabled) return;
     if (active) return;
     if (queue.length === 0) return;
     active = true;
@@ -221,6 +232,11 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
       // Any in-flight fetch still settles, but its generation no longer matches
       // so it won't repopulate the cache. The drain loop sees an empty queue
       // and exits; a later enqueue/promote restarts it.
+    },
+
+    setDrainEnabled(enabled: boolean): void {
+      drainEnabled = enabled;
+      if (enabled) ensureDraining();
     },
   };
 }

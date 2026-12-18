@@ -1,6 +1,7 @@
-// Mounted-App verification that landing on Feed defers mounting the hidden ChatSlot until
-// markFeedFresh() resolves afterFeedFirst (or the user navigates to Chat), and keeps it
-// mounted thereafter. Executed via src/App.chatSlotDefer.test.ts in an isolated process.
+// Mounted-App verification that landing on Feed keeps ChatSlot unmounted until the user
+// navigates to Chat, settles app first load via afterFeedFirst (on markFeedFresh() or
+// navigating to another non-Chat screen), and keeps ChatSlot mounted once opened.
+// Executed via src/App.chatSlotDefer.test.ts in an isolated process.
 import { newIdbEnv } from "@/lib/voiceNotes/web/testing/idb";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act, useEffect } from "react";
@@ -9,6 +10,7 @@ import { BrowserRouter } from "react-router-dom";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { markFeedFresh, resetLanesForTests } from "@/lib/localFirst/requestLanes";
 import { PlatformContext } from "@/lib/platform";
+import { appFirstLoadSettled, resetAppFirstLoad } from "@/lib/replication/replicationFirstLoad";
 import { __resetStorageStatusForTests } from "@/lib/storageStatus";
 import { installDom } from "@/test/dom";
 
@@ -194,6 +196,7 @@ beforeEach(() => {
   chatSlotMounts = 0;
   chatSlotUnmounts = 0;
   resetLanesForTests();
+  resetAppFirstLoad();
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: newIdbEnv().factory });
   Object.defineProperty(globalThis, "IDBKeyRange", { configurable: true, value: newIdbEnv().keyRange });
   Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: memoryLocalStorage() });
@@ -212,16 +215,22 @@ afterEach(async () => {
   globalThis.fetch = realFetch;
   __resetStorageStatusForTests();
   resetLanesForTests();
+  resetAppFirstLoad();
 });
 
 afterAll(() => {
   restoreImportDom();
 });
 
-test("defers ChatSlot on Feed landing until markFeedFresh() runs, then keeps it mounted across navigation", async () => {
+test("keeps ChatSlot unmounted on Feed landing after markFeedFresh() while settling app first load, then mounts lazily on Chat navigation", async () => {
   await mountOnFeed();
   expect(chatSlotMounts).toBe(0);
   expect(host!.querySelector("[data-testid=chat-slot]")).toBeNull();
+
+  let firstLoadResolved = false;
+  void appFirstLoadSettled().then(() => { firstLoadResolved = true; });
+  await settle();
+  expect(firstLoadResolved).toBe(false);
 
   await act(async () => {
     markFeedFresh();
@@ -229,9 +238,10 @@ test("defers ChatSlot on Feed landing until markFeedFresh() runs, then keeps it 
   });
   await settle();
 
-  expect(chatSlotMounts).toBe(1);
+  expect(firstLoadResolved).toBe(true);
+  expect(chatSlotMounts).toBe(0);
   expect(chatSlotUnmounts).toBe(0);
-  expect(host!.querySelector("[data-testid=chat-slot]")?.getAttribute("data-active")).toBe("false");
+  expect(host!.querySelector("[data-testid=chat-slot]")).toBeNull();
 
   await navigate("/chat");
   expect(host!.querySelector("[data-testid=chat-slot]")?.getAttribute("data-active")).toBe("true");
@@ -241,6 +251,23 @@ test("defers ChatSlot on Feed landing until markFeedFresh() runs, then keeps it 
   await navigate("/chat/feed");
   expect(host!.querySelector("[data-testid=chat-slot]")?.getAttribute("data-active")).toBe("false");
   expect(chatSlotMounts).toBe(1);
+  expect(chatSlotUnmounts).toBe(0);
+});
+
+test("settles app first load without stalling when navigating from Feed to a non-Chat route before markFeedFresh()", async () => {
+  await mountOnFeed();
+  expect(chatSlotMounts).toBe(0);
+
+  let firstLoadResolved = false;
+  void appFirstLoadSettled().then(() => { firstLoadResolved = true; });
+  await settle();
+  expect(firstLoadResolved).toBe(false);
+
+  await navigate("/chat/capture");
+  await settle();
+
+  expect(firstLoadResolved).toBe(true);
+  expect(chatSlotMounts).toBe(0);
   expect(chatSlotUnmounts).toBe(0);
 });
 

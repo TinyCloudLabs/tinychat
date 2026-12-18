@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type JSX, type ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
+import type { FeedSource } from "@tinycloud/sdk-services/feed";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
@@ -10,6 +11,7 @@ import { connectorFeedSummary } from "./connectorFeedStatus";
 import {
   adaptiveFeedEnabled,
   checkFeedOperatorReady,
+  isFeedPolicyClearPending,
   listRegisteredFeedAgents,
   readCourierHandshake,
   saveCourierHandshake,
@@ -31,10 +33,18 @@ import type { HomeFeedSource } from "./feedStoreTypes";
 import { safeUrl, selectFeed, type FeedCard } from "./feedData";
 import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
 import { AgentDetails, AgentMark, ConnectedAgentLabel, PlatformName, type AgentProfile } from "./AgentMark";
-import { syncCardMd } from "./cardMd";
+import { syncCardMd, type CardMdAgent } from "./cardMd";
+import {
+  clearFeedSyncCheckedAt,
+  feedSyncCheckAccount,
+  feedSyncCheckKey,
+  markFeedSyncCheckedInMemory,
+  readFeedSyncCheckedAt,
+  writeFeedSyncCheckedAt,
+} from "../lib/feedSyncCheck";
 import { inBackground } from "../lib/localFirst/requestLanes";
 import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/useBackgroundDrain";
-import { getConnection } from "@/lib/connectors/connectorStore";
+import { getConnectorStartupSummary } from "@/lib/connectors/connectorStore";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import type { ConnectorConnection } from "@/lib/connectors/types";
 import {
@@ -78,7 +88,24 @@ function HomeAskBoxSkeleton() {
 
 /** How often this account checks whether its agents need a copy of card.md. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
-const cardMdCheckedAt = new Map<string, number>();
+
+function registeredAgentsFromSources(sources: readonly FeedSource[]): RegisteredFeedAgent[] {
+  return sources
+    .map((item) => ({
+      agentId: item.sourceId,
+      label: item.label || item.sourceId,
+      outputResource: item.output.database,
+      responseResource: item.responses.database,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function cardMdAgentsFromSources(sources: readonly FeedSource[]): CardMdAgent[] {
+  return sources.map((item) => ({
+    sourceId: item.sourceId,
+    responses: item.responses.database,
+  }));
+}
 
 // These keys belong to the bundled sample only. A real card's media key is never a web URL.
 const sampleAssets: Record<string, string> = {
@@ -486,8 +513,11 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     }
     let alive = true;
     void inBackground(async () => {
+      const liveSources = source?.registeredSources?.() ?? null;
       const [agentsList, operator, vaultFiles] = await Promise.all([
-        listRegisteredFeedAgents(tcw),
+        liveSources !== null
+          ? Promise.resolve(registeredAgentsFromSources(liveSources))
+          : listRegisteredFeedAgents(tcw),
         adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
         adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
       ]);
@@ -497,7 +527,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
       setUploadedFiles(vaultFiles);
     }).catch(() => {});
     return () => { alive = false; };
-  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  }, [tcw, tcw?.did, tcw?.spaceId, source, adaptiveOn]);
   // Refresh import counts when a background run settles while the Feed is open.
   useEffect(() => {
     if (!tcw?.spaceId) {
@@ -506,12 +536,14 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     }
     let alive = true;
     void inBackground(async () => {
-      const available = CONNECTORS.filter(c => c.status === "available");
-      const rows = await Promise.all(available.map(async ({ id }) => {
-        const result = await getConnection(tcw, id).catch(() => undefined);
-        return [id, result?.ok ? result.data : undefined] as const;
-      }));
-      if (alive) setSqlConnections({ owner: connectionOwner, byId: Object.fromEntries(rows) });
+      const available = CONNECTORS.filter((c) => c.status === "available");
+      const connSummary = await getConnectorStartupSummary(tcw).catch(() => ({ ok: false as const }));
+      if (!alive) return;
+      const byId: Record<string, ConnectorConnection | null | undefined> = {};
+      for (const { id } of available) {
+        byId[id] = connSummary.ok ? (connSummary.data.connections[id] ?? null) : undefined;
+      }
+      setSqlConnections({ owner: connectionOwner, byId });
     }).catch(() => {});
     return () => { alive = false; };
   }, [tcw, connectionOwner, drainRecord]);
@@ -562,22 +594,45 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     if (!tcw || !source) return;
     const did = tcw.did;
     const space = tcw.spaceId;
-    const account = JSON.stringify([did, space]);
+    const account = feedSyncCheckAccount(did, space);
     const sync = () => {
-      const now = Date.now();
-      if (now - (cardMdCheckedAt.get(account) ?? Number.NEGATIVE_INFINITY) < CARD_MD_SYNC_MS) return;
-      cardMdCheckedAt.set(account, now);
+      const liveNow = source.registeredSources?.() ?? null;
+      if (liveNow !== null) setRegisteredAgents(registeredAgentsFromSources(liveNow));
       void inBackground(async () => {
-        if (tcw.did === did && tcw.spaceId === space) await syncCardMd(tcw);
-      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
-      if (adaptiveOn) {
-        void inBackground(async () => {
-          if (tcw.did === did && tcw.spaceId === space) {
-            await syncFeedPolicy(tcw);
-            await syncOnboardingBriefToAgents(tcw);
+        if (tcw.did !== did || tcw.spaceId !== space) return;
+        const liveSources = source.registeredSources?.() ?? null;
+        if (liveSources !== null) setRegisteredAgents(registeredAgentsFromSources(liveSources));
+        const agents = liveSources !== null ? cardMdAgentsFromSources(liveSources) : undefined;
+        const agentKey = liveSources !== null
+          ? liveSources.map((item) => item.sourceId).sort().join(",")
+          : "*";
+        const checkKey = feedSyncCheckKey(account, agentKey);
+        const now = Date.now();
+        const policyClearPending = adaptiveOn && isFeedPolicyClearPending(tcw);
+        if (!policyClearPending && now - readFeedSyncCheckedAt(checkKey, now) < CARD_MD_SYNC_MS) return;
+        markFeedSyncCheckedInMemory(checkKey, now);
+        try {
+          const cardDeliveries = await syncCardMd(tcw, agents !== undefined ? { agents } : undefined);
+          let policyOk = true;
+          if (adaptiveOn && tcw.did === did && tcw.spaceId === space) {
+            const policyOpts = {
+              ...(agents !== undefined ? { agents } : {}),
+              skipClearWhenNull: true,
+            };
+            const policyDeliveries = await syncFeedPolicy(tcw, policyOpts);
+            policyOk = policyDeliveries.every((item) => item.ok);
+            await syncOnboardingBriefToAgents(tcw, agents !== undefined ? { agents } : undefined);
           }
-        }).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
-      }
+          if (cardDeliveries.every((item) => item.ok) && policyOk && !(adaptiveOn && isFeedPolicyClearPending(tcw))) {
+            writeFeedSyncCheckedAt(checkKey, now);
+          } else {
+            clearFeedSyncCheckedAt(checkKey);
+          }
+        } catch (error: unknown) {
+          clearFeedSyncCheckedAt(checkKey);
+          console.error("Giving agents card.md failed", error);
+        }
+      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
     };
     sync();
     return source.subscribe(sync);
