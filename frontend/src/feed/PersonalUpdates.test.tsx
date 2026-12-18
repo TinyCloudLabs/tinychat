@@ -239,8 +239,9 @@ test("a live revision keeps a private recap in place and new connected cards wai
   expect(document.activeElement).toBe(button);
   entries = [entry("New arrival", 0), ...entries];
   await publish();
-  expect(host.textContent).toContain("1 new update");
-  expect(host.textContent).not.toContain("New arrival");
+  expect(host.textContent).not.toContain("1 new update");
+  expect(host.textContent).toContain("New arrival");
+  expect(host.querySelector('[data-arrival-badge="new"]')?.textContent).toBe("New");
   expect(document.activeElement).toBe(button);
   expect(main.scrollTop).toBe(450);
 });

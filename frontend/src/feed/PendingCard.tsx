@@ -2,7 +2,7 @@
 // drawer after Updates and before History, keeping the main feed calm. Tapping the header expands the list;
 // tapping any row opens its card in place (where Change answer / Acknowledge live), and each row shows a
 // small bottom-left timestamp of its last interaction (Posted / Read / Answered / Acknowledged / Done).
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDownIcon, Clock3Icon } from "lucide-react";
 
 import { AgentMark } from "./AgentMark";
@@ -59,12 +59,16 @@ export interface PendingItemsSource {
   build: () => readonly PendingItem[];
 }
 
-export function PendingCard({ items: given, now = Date.now() }: { items: readonly PendingItem[] | PendingItemsSource; now?: number }) {
+export function PendingCard({ items: given, now = Date.now(), onExpandedChange }: { items: readonly PendingItem[] | PendingItemsSource; now?: number; onExpandedChange?: (expanded: boolean) => void }) {
   const [expanded, setExpanded] = useState(false);
   const source: PendingItemsSource = Array.isArray(given)
     ? { count: given.length, anyOpen: given.some((item) => Boolean(item.open)), build: () => given }
     : given as PendingItemsSource;
   const isOpen = expanded || source.anyOpen;
+  useEffect(() => {
+    onExpandedChange?.(isOpen);
+    return () => onExpandedChange?.(false);
+  }, [isOpen, onExpandedChange]);
   const items = isOpen ? source.build() : [];
 
   return (

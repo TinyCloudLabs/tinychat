@@ -471,7 +471,7 @@ test("a typed own answer survives Show less: reopening shows the box with the te
   expect(store.responses).toEqual([]);
 });
 
-test("new urgent arrivals wait behind the new-update pill while typing and cannot disturb the focused input", async () => {
+test("new urgent arrivals insert below the active card with a New badge while typing and cannot disturb the focused input", async () => {
   const store = persistence([decision()]);
   const view = await mount(store.source());
   await open(view.host);
@@ -481,8 +481,12 @@ test("new urgent arrivals wait behind the new-update pill while typing and canno
   activeInput.focus();
   store.durable.entries.unshift(decision("urgent-new", 1, 100));
   await act(async () => store.notify());
-  expect(item(view.host, "Question urgent-new")).toBeNull();
-  expect(hasButton(view.host, "1 new update")).toBe(true);
+  const originalItem = item(view.host, "Question decision-one")!;
+  const newItem = item(view.host, "Question urgent-new")!;
+  expect(newItem).not.toBeNull();
+  expect(originalItem.compareDocumentPosition(newItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(newItem.querySelector('[data-arrival-badge="new"]')?.textContent).toBe("New");
+  expect(hasButton(view.host, "1 new update")).toBe(false);
   expect(answer(view.host) === activeInput).toBe(true);
   expect(activeInput.isConnected).toBe(true);
   expect(document.activeElement === activeInput).toBe(true);
@@ -490,7 +494,6 @@ test("new urgent arrivals wait behind the new-update pill while typing and canno
   await sendReply(card(view.host, "Question decision-one"));
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, text: "Still answering the original question" });
   expect(item(view.host, "Question urgent-new")).not.toBeNull();
-  expect(hasButton(view.host, "1 new update")).toBe(false);
 });
 
 test("an in-flight answer retains its exact issuance and loads its outcome after the latest snapshot replaces it", async () => {
@@ -1106,8 +1109,8 @@ test("the top row is Needs you · Updates · History and a Filter icon; Filter s
   const filterButton = view.host.querySelector<HTMLButtonElement>('button[aria-controls="home-feed-filters"]')!;
   const row = filterButton.closest<HTMLElement>("[data-float-pin]")!;
   expect([...row.querySelectorAll<HTMLButtonElement>('nav[aria-label="Feed sections"] button')].map((node) => node.textContent)).toEqual(["Needs you1", "Updates", "History"]);
-  // Sort and Filter stay together, so on a narrow phone they move under the map as one pair.
-  expect([...filterButton.parentElement!.children].filter((node) => node.tagName === "BUTTON").map((node) => node.textContent)).toEqual(["Most recent", "Filter"]);
+  // Refresh, Sort and Filter stay together, so on a narrow phone they move under the map as one group.
+  expect([...filterButton.parentElement!.children].filter((node) => node.tagName === "BUTTON").map((node) => node.textContent)).toEqual(["Refresh", "Most recent", "Filter"]);
   expect(view.host.querySelector('button[aria-controls="home-feed-view"]')).toBeNull();
   await act(async () => filterButton.click());
   const panel = view.host.querySelector<HTMLElement>("#home-feed-filters")!;

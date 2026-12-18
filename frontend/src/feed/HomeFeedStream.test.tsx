@@ -125,6 +125,9 @@ test("the default view is one stream: Needs you, Updates, Pending and History to
   expect(sectionNames(host)).toEqual(["Needs you", "Updates", "Pending", "History"]);
   expect(rowsOf(host, "note")).toHaveLength(1);
   expect(section(host, "Updates")?.contains(rowsOf(host, "note")[0]!)).toBe(true);
+  const historyToggle = section(host, "History")?.querySelector<HTMLButtonElement>("button[data-history-toggle]");
+  expect(historyToggle?.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => historyToggle!.click());
   expect(section(host, "History")?.contains(rowsOf(host, "old")[0]!)).toBe(true);
 });
 
@@ -207,6 +210,9 @@ test("with nothing to answer, Needs you stays at the top and says so while Updat
 test("a card in History opens in place, once", async () => {
   const feed = store([entry("ask", "Ship the node update?")], [done("old", "Old release")]);
   const host = await mount(feed.source);
+  const historyToggle = section(host, "History")?.querySelector<HTMLButtonElement>("button[data-history-toggle]");
+  expect(historyToggle?.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => historyToggle!.click());
   expect(rowButton(rowsOf(host, "old")[0]!).getAttribute("aria-expanded")).toBe("false");
   await act(async () => rowButton(rowsOf(host, "old")[0]!).click());
   expect(rowsOf(host, "old")).toHaveLength(1);
