@@ -20,3 +20,8 @@ regexes = ['''^LEGACY_KEYS_BODY=$''', '''^LEGACY_KEYS_NOTHING=$''']
 description = "Code identifier, not a value: verifyEd25519Strict (@tinycloud/share-envelope links, shared from the AppRoot chunk since #1314)"
 regexTarget = "secret"
 regexes = ['''^verifyEd25519Strict$''']
+
+[[allowlists]]
+description = "Code identifier, not a value: SIGNING_SIGN_KB_JWT_ABILITY (@tinycloud/sdk-services signing ability names, in the AppRoot chunk since SDK 3.32)"
+regexTarget = "secret"
+regexes = ['''^SIGNING_SIGN_KB_JWT_ABILITY=$''']
