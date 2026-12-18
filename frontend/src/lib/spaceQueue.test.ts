@@ -77,7 +77,7 @@ describe("scheduledSpace", () => {
     return {
       did: "did:example:1",
       spaceId: "space-sched",
-      secrets: { isUnlocked: false },
+      secrets: {},
       address() {
         return this.did;
       },

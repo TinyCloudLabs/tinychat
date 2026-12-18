@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
+import { connectorGrant } from "./connectorGrant.fixture";
 import {
-  UNLOCK_NEEDS_SIGN_IN_MESSAGE,
   deleteConnectorKey,
   getConnectorKey,
   isSecretsUnlocked,
@@ -29,7 +29,6 @@ interface StoredKey {
 }
 
 interface FakeCalls {
-  unlockCount: number;
   putCount: number;
   getCount: number;
   deleteCount: number;
@@ -44,8 +43,6 @@ interface Fake {
   putErrorOnce: SecretErr | null;
   /** When set, put returns this on EVERY call. */
   putErrorSticky: SecretErr | null;
-  /** When true, secrets is locked and every op reports VAULT_LOCKED. */
-  locked: boolean;
   omitEnsureOwnedSpaceHosted?: boolean;
 }
 
@@ -55,49 +52,29 @@ function keyFor(name: string, scope: string): string {
 
 function makeFake(
   opts: {
-    locked?: boolean;
     omitEnsureOwnedSpaceHosted?: boolean;
   } = {},
 ): Fake {
   const entries = new Map<string, StoredKey>();
   const calls: FakeCalls = {
-    unlockCount: 0,
     putCount: 0,
     getCount: 0,
     deleteCount: 0,
     ensureOwnedSpaceHostedCalls: [],
   };
   const state = {
-    locked: opts.locked === true,
     putErrorOnce: null as SecretErr | null,
     putErrorSticky: null as SecretErr | null,
     omitEnsureOwnedSpaceHosted: opts.omitEnsureOwnedSpaceHosted === true,
   };
 
   const secrets = {
-    get isUnlocked(): boolean {
-      return !state.locked;
-    },
-    async unlock(): Promise<Result<void, SecretErr>> {
-      calls.unlockCount++;
-      state.locked = false;
-      return { ok: true, data: undefined as unknown as void };
-    },
-    lock(): void {
-      state.locked = true;
-    },
     async put(
       name: string,
       value: string,
       options?: { scope?: string },
     ): Promise<Result<void, SecretErr>> {
       calls.putCount++;
-      if (state.locked) {
-        return {
-          ok: false,
-          error: { code: "VAULT_LOCKED", message: "Vault is locked" },
-        };
-      }
       if (state.putErrorSticky) {
         return { ok: false, error: state.putErrorSticky };
       }
@@ -115,12 +92,6 @@ function makeFake(
       options?: { scope?: string },
     ): Promise<Result<string, SecretErr>> {
       calls.getCount++;
-      if (state.locked) {
-        return {
-          ok: false,
-          error: { code: "VAULT_LOCKED", message: "Vault is locked" },
-        };
-      }
       const scope = options?.scope ?? "";
       const row = entries.get(keyFor(name, scope));
       if (!row) {
@@ -136,12 +107,6 @@ function makeFake(
       options?: { scope?: string },
     ): Promise<Result<void, SecretErr>> {
       calls.deleteCount++;
-      if (state.locked) {
-        return {
-          ok: false,
-          error: { code: "VAULT_LOCKED", message: "Vault is locked" },
-        };
-      }
       const scope = options?.scope ?? "";
       const k = keyFor(name, scope);
       if (!entries.has(k)) {
@@ -179,15 +144,15 @@ function makeFake(
     set putErrorSticky(v: SecretErr | null) {
       state.putErrorSticky = v;
     },
-    get locked() {
-      return state.locked;
-    },
-    set locked(v: boolean) {
-      state.locked = v;
-    },
     omitEnsureOwnedSpaceHosted: state.omitEnsureOwnedSpaceHosted,
   };
   return fake;
+}
+
+/** A session lacking the connector keys' grant, and the unlock options that ask for it. */
+function lacking() {
+  const grant = connectorGrant(false);
+  return { tcw: Object.assign(makeFake().tcw, grant.fields), grant };
 }
 
 describe("connectorSecrets happy path", () => {
@@ -213,33 +178,19 @@ describe("connectorSecrets happy path", () => {
   });
 });
 
-describe("connectorSecrets locked vault", () => {
-  test("get/put/delete propagate VAULT_LOCKED without throwing; unlockSecrets clears the lock", async () => {
-    const f = makeFake({ locked: true });
-    expect(isSecretsUnlocked(f.tcw)).toBe(false);
+describe("connectorSecrets without the connector keys' grant", () => {
+  test("reads locked until a user's unlock asks for the grant once; then it reads open", async () => {
+    const f = makeFake();
+    const grant = connectorGrant(false);
+    const tcw = Object.assign(f.tcw, grant.fields);
+    expect(isSecretsUnlocked(tcw)).toBe(false);
 
-    const put = await saveConnectorKey(f.tcw, FIREFLIES, "k");
-    expect(put.ok).toBe(false);
-    if (!put.ok)
-      expect(put.error).toEqual({
-        code: "VAULT_LOCKED",
-        message: "Vault is locked",
-      });
-
-    const get = await getConnectorKey(f.tcw, FIREFLIES);
-    expect(get.ok).toBe(false);
-    if (!get.ok) expect(get.error.code).toBe("VAULT_LOCKED");
-
-    const del = await deleteConnectorKey(f.tcw, FIREFLIES);
-    expect(del.ok).toBe(false);
-    if (!del.ok) expect(del.error.code).toBe("VAULT_LOCKED");
-
-    // Unlock, then put succeeds.
-    const unlocked = await unlockSecrets(f.tcw);
+    const unlocked = await unlockSecrets(tcw, "connectors", grant.approve);
     expect(unlocked.ok).toBe(true);
-    expect(f.calls.unlockCount).toBe(1);
-    const put2 = await saveConnectorKey(f.tcw, FIREFLIES, "k");
-    expect(put2.ok).toBe(true);
+    expect(grant.approve.asks).toBe(1);
+    expect(isSecretsUnlocked(tcw)).toBe(true);
+    const put = await saveConnectorKey(tcw, FIREFLIES, "k");
+    expect(put.ok).toBe(true);
   });
 });
 
@@ -304,49 +255,6 @@ describe("connectorSecrets delete", () => {
   });
 });
 
-describe("connectorSecrets unlock on a restored session", () => {
-  /** tcw whose unlock returns the vault's cold-cache failure verbatim. */
-  function unlockFailingTcw(error: SecretErr): TinyCloudWeb {
-    return {
-      secrets: {
-        isUnlocked: false,
-        unlock: async (): Promise<Result<void, SecretErr>> => ({
-          ok: false,
-          error,
-        }),
-      },
-    } as unknown as TinyCloudWeb;
-  }
-
-  test("cold-cache VAULT_LOCKED is rewritten into an actionable sign-in message", async () => {
-    // Exactly what DataVaultService.unlock returns when the session was
-    // restored (no wallet signer) and IndexedDB holds no master signature.
-    const tcw = unlockFailingTcw({
-      code: "VAULT_LOCKED",
-      message: "Signer is required when no cached master signature exists",
-    });
-
-    const res = await unlockSecrets<SecretErr>(tcw);
-    expect(res.ok).toBe(false);
-    if (!res.ok) {
-      expect(res.error.message).toBe(UNLOCK_NEEDS_SIGN_IN_MESSAGE);
-      // The code survives for logs.
-      expect(res.error.code).toBe("VAULT_LOCKED");
-    }
-  });
-
-  test("other VAULT_LOCKED failures keep the SDK's own message", async () => {
-    const tcw = unlockFailingTcw({
-      code: "VAULT_LOCKED",
-      message: "Vault is locked",
-    });
-
-    const res = await unlockSecrets<SecretErr>(tcw);
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error.message).toBe("Vault is locked");
-  });
-});
-
 // ── I2: the unlock event registry ────────────────────────────────────
 //
 // `unlockSecrets` is the ONE choke point every production unlock site shares
@@ -364,62 +272,39 @@ describe("I2 unlock events", () => {
     resetSecretsUnlockedListenersForTests();
   });
 
-  /** tcw whose unlock fails with the given error, verbatim. */
-  function failingUnlockTcw(error: SecretErr): TinyCloudWeb {
-    return {
-      secrets: {
-        isUnlocked: false,
-        unlock: async (): Promise<Result<void, SecretErr>> => ({
-          ok: false,
-          error,
-        }),
-      },
-    } as unknown as TinyCloudWeb;
-  }
-
   test("a successful unlock notifies every listener, in registration order", async () => {
-    const f = makeFake({ locked: true });
+    const { tcw, grant } = lacking();
     const seen: string[] = [];
     onSecretsUnlocked(() => seen.push("a"));
     onSecretsUnlocked(() => seen.push("b"));
 
-    const res = await unlockSecrets<SecretErr>(f.tcw);
+    const res = await unlockSecrets<SecretErr>(tcw, "connectors", grant.approve);
 
     expect(res.ok).toBe(true);
     expect(seen).toEqual(["a", "b"]);
-    // The notify rides the ONE unlock the caller asked for — it never calls
-    // back into the vault itself.
-    expect(f.calls.unlockCount).toBe(1);
-    expect(isSecretsUnlocked(f.tcw)).toBe(true);
+    // The notify rides the ONE ask the caller made; it never asks again itself.
+    expect(grant.approve.asks).toBe(1);
+    expect(isSecretsUnlocked(tcw)).toBe(true);
   });
 
-  test("a failed unlock notifies nobody — including the rewritten missing-signer path", async () => {
+  test("a declined or failed unlock notifies nobody", async () => {
     const seen: string[] = [];
     onSecretsUnlocked(() => seen.push("notified"));
 
-    // The cold-cache failure, whose message this module rewrites. Rewriting an
-    // error is still a failure: the vault did not open, so no re-arm may fire.
-    const rewritten = await unlockSecrets<SecretErr>(
-      failingUnlockTcw({
-        code: "VAULT_LOCKED",
-        message: "Signer is required when no cached master signature exists",
-      }),
-    );
-    expect(rewritten.ok).toBe(false);
-    if (!rewritten.ok)
-      expect(rewritten.error.message).toBe(UNLOCK_NEEDS_SIGN_IN_MESSAGE);
-
-    // And any other failure.
-    const plain = await unlockSecrets<SecretErr>(
-      failingUnlockTcw({ code: "VAULT_LOCKED", message: "Vault is locked" }),
-    );
-    expect(plain.ok).toBe(false);
+    const declined = await unlockSecrets<SecretErr>(lacking().tcw, "connectors", { stepUp: async () => false });
+    expect(declined.ok).toBe(false);
+    const failed = await unlockSecrets<SecretErr>(lacking().tcw, "connectors", {
+      stepUp: async () => {
+        throw new Error("approval window closed");
+      },
+    });
+    expect(failed.ok).toBe(false);
 
     expect(seen).toEqual([]);
   });
 
   test("a throwing listener neither corrupts the unlock result nor starves the others", async () => {
-    const f = makeFake({ locked: true });
+    const { tcw, grant } = lacking();
     const seen: string[] = [];
     onSecretsUnlocked(() => {
       seen.push("a");
@@ -429,15 +314,15 @@ describe("I2 unlock events", () => {
 
     // The caller is awaiting an unlock, not a subscriber: a broken listener
     // must not reject this promise nor turn a real unlock into a failure.
-    const res = await unlockSecrets<SecretErr>(f.tcw);
+    const res = await unlockSecrets<SecretErr>(tcw, "connectors", grant.approve);
 
     expect(res.ok).toBe(true);
     expect(seen).toEqual(["a", "b"]);
-    expect(isSecretsUnlocked(f.tcw)).toBe(true);
+    expect(isSecretsUnlocked(tcw)).toBe(true);
   });
 
   test("the disposer unregisters, and re-registering the same callback is not a double notify", async () => {
-    const f = makeFake({ locked: true });
+    const { tcw, grant } = lacking();
     let count = 0;
     const listener = () => {
       count++;
@@ -445,20 +330,20 @@ describe("I2 unlock events", () => {
     const off = onSecretsUnlocked(listener);
     onSecretsUnlocked(listener);
 
-    await unlockSecrets<SecretErr>(f.tcw);
+    await unlockSecrets<SecretErr>(tcw, "connectors", grant.approve);
     expect(count).toBe(1);
 
     off();
-    f.locked = true;
-    await unlockSecrets<SecretErr>(f.tcw);
+    grant.held = false;
+    await unlockSecrets<SecretErr>(tcw, "connectors", grant.approve);
     expect(count).toBe(1);
   });
 
   test("with no listeners at all an unlock is exactly what it was before", async () => {
-    const f = makeFake({ locked: true });
-    const res = await unlockSecrets<SecretErr>(f.tcw);
+    const { tcw, grant } = lacking();
+    const res = await unlockSecrets<SecretErr>(tcw, "connectors", grant.approve);
     expect(res.ok).toBe(true);
-    expect(f.calls.unlockCount).toBe(1);
+    expect(grant.approve.asks).toBe(1);
   });
 });
 
@@ -512,8 +397,8 @@ describe("I2 unlock events — notify re-entrancy guard", () => {
     expect(calls).toEqual(["a", "b"]);
 
     // …leaves the guard DOWN: the next real unlock notifies normally.
-    const f = makeFake({ locked: true });
-    const res = await unlockSecrets<SecretErr>(f.tcw);
+    const { tcw, grant } = lacking();
+    const res = await unlockSecrets<SecretErr>(tcw, "connectors", grant.approve);
     expect(res.ok).toBe(true);
     expect(calls).toEqual(["a", "b", "a", "b"]);
   });

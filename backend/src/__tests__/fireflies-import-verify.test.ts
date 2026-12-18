@@ -106,8 +106,11 @@ async function makeSignedFirefliesPair(opts: BuildPairOptions = {}) {
   }).prepareMessage();
   let signature = await account.signMessage({ message: siwe });
   if (opts.tamperSiweSig) {
-    const tail = signature.endsWith("0") ? "1" : "0";
-    signature = `${signature.slice(0, -1)}${tail}` as `0x${string}`;
+    // Change one hex digit of `s` and keep the recovery byte well formed, so the
+    // signature still parses but no longer matches the message.
+    const at = 2 + 64 + 10;
+    const digit = signature[at] === "0" ? "1" : "0";
+    signature = `${signature.slice(0, at)}${digit}${signature.slice(at + 1)}` as `0x${string}`;
   }
 
   const siweHeaders = siweToDelegationHeaders({ siwe, signature }) as { Authorization: string };

@@ -38,7 +38,6 @@ function fakeTcw(results: PutResult[]) {
   const tcw = {
     did: "did:pkh:eip155:1:" + ADDRESS,
     secrets: {
-      isUnlocked: true,
       put: async (name: string, value: string, options?: unknown) => {
         events.push("put");
         puts.push({ value, options });

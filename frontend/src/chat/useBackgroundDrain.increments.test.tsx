@@ -69,6 +69,7 @@ import {
   resetSecretsUnlockedListenersForTests,
   unlockSecrets,
 } from "@/lib/connectors/connectorSecrets";
+import { connectorGrant } from "@/lib/connectors/connectorGrant.fixture";
 import {
   initialBackgroundSyncState,
   type BackgroundSyncState,
@@ -118,14 +119,13 @@ function connection(patch: Partial<ConnectorConnection> = {}): ConnectorConnecti
   };
 }
 
-/** The targetedSync idiom: reaching unlock at all fails the run loudly. */
+/** The targetedSync idiom: asking for the connector keys' grant at all fails the run loudly. */
 function explodingVaultTcw(unlocked: boolean): TinyCloudWeb {
   return {
-    secrets: {
-      isUnlocked: unlocked,
-      unlock: () => {
-        throw new Error("the headless drain must never trigger an unlock prompt");
-      },
+    ...connectorGrant(unlocked).fields,
+    secrets: {},
+    requestPermissions: () => {
+      throw new Error("the headless drain must never ask for the connector keys' grant");
     },
   } as unknown as TinyCloudWeb;
 }
@@ -817,13 +817,16 @@ describe("I1 badge — the pill clamps its display, the label does not", () => {
 //     run whose vault is locked again only counts, exactly like a mount;
 //   * signed out, dark, and unmounted are all free no-ops.
 
-function unlockableTcw(): TinyCloudWeb {
-  return {
-    secrets: {
-      isUnlocked: false,
-      unlock: async () => ({ ok: true, data: undefined }),
-    },
-  } as unknown as TinyCloudWeb;
+/** A session the owner grants the connector keys to when asked, and the approval that grants them. */
+function unlockableTcw() {
+  const grant = connectorGrant(false);
+  return { tcw: { ...grant.fields, secrets: {} } as unknown as TinyCloudWeb, approve: grant.approve };
+}
+
+/** A user's unlock through the choke point: the owner approves the connector keys' grant. */
+function unlockSecretsWithApproval() {
+  const { tcw, approve } = unlockableTcw();
+  return unlockSecrets<{ code?: string; message?: string }>(tcw, "connectors", approve);
 }
 
 /** Register the re-arm exactly as the hook's effect does, drive a real
@@ -834,7 +837,7 @@ async function unlockAndAwaitRearm(options: BackgroundDrainOptions): Promise<voi
   const off = onSecretsUnlocked(() => {
     armed.push(resumeBackgroundDrain(options, "unlock"));
   });
-  const res = await unlockSecrets<{ code?: string; message?: string }>(unlockableTcw());
+  const res = await unlockSecretsWithApproval();
   off();
   expect(res.ok).toBe(true);
   expect(armed).toHaveLength(1);
@@ -987,7 +990,7 @@ describe("I2 unlock re-arm — the free no-ops", () => {
     });
     off();
 
-    const res = await unlockSecrets<{ code?: string; message?: string }>(unlockableTcw());
+    const res = await unlockSecretsWithApproval();
     expect(res.ok).toBe(true);
     expect(armed).toHaveLength(0);
     expect(b.events).toEqual([]);

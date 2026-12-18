@@ -188,14 +188,12 @@ function fakeSecrets(
   };
 }
 
-/** A tcw whose secrets service EXPLODES if anything tries to unlock it. */
+/** A tcw that EXPLODES if anything asks for the connector keys' grant. */
 function fakeTcw(): TinyCloudWeb {
   return {
-    secrets: {
-      isUnlocked: true,
-      unlock: () => {
-        throw new Error("ingest must never trigger an unlock prompt");
-      },
+    secrets: {},
+    requestPermissions: () => {
+      throw new Error("ingest must never ask for the connector keys' grant");
     },
   } as unknown as TinyCloudWeb;
 }
@@ -429,7 +427,7 @@ describe("ingestQueuedMeetings — targeted queued-id ingest", () => {
     expect(res.data.stored).toBe(0);
     expect(h.log).toEqual([]);
     expect(h.webhooks.requests).toEqual([]);
-    // fakeTcw().secrets.unlock throws — reaching it would have failed the run.
+    // fakeTcw().requestPermissions throws — reaching it would have failed the run.
     expect(log).toEqual([]);
   });
 

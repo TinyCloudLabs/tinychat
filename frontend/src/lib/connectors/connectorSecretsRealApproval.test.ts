@@ -30,7 +30,6 @@ test("the real ask is one network.create entry on the account's network, lasting
   const tcw = {
     did: `did:pkh:eip155:1:${ADDRESS}`,
     secrets: {
-      isUnlocked: true,
       put: async () => (++puts === 1
         ? { ok: false, error: { code: "STORAGE_ERROR", message: "failed to tinycloud.encryption/key.create: network_not_found" } }
         : { ok: true }),
@@ -67,7 +66,6 @@ test("when the session already carries network.create, the first save initialize
   const tcw = {
     did: `did:pkh:eip155:1:${ADDRESS}`,
     secrets: {
-      isUnlocked: true,
       put: async () => (++puts === 1
         ? { ok: false, error: { code: "STORAGE_ERROR", message: "failed to tinycloud.encryption/key.create: network_not_found" } }
         : { ok: true }),
