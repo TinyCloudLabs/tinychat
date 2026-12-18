@@ -12,7 +12,15 @@ import { FeedTaskComposer } from "./feedTaskComposer";
 import { requestFeedTasks, type FeedTasksRequest } from "./feedTasksApi";
 
 type Task = FeedTasksView["tasks"][number];
-type BriefDraft = Pick<Task, "id" | "prompt" | "cadence" | "time"> & { zone: string | undefined };
+const prepExample = "Summarize past decisions, outstanding commitments and questions for the next meeting.";
+const sources = { feed: "Feed review", meetings: "Meeting prep" };
+type BriefDraft = Pick<Task, "id" | "cadence" | "time"> & {
+  zone: string | undefined;
+  source: keyof typeof sources;
+  feedPrompt: string;
+  prepPrompt: string;
+  query: string;
+};
 const cadence = { once: "Once", daily: "Every day", weekdays: "Weekdays" };
 const quiet = `inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-50 ${focusRing}`;
 const field = `block min-h-11 w-full min-w-0 rounded-xl border border-border bg-background px-3 py-2 text-base text-foreground ${focusRing}`;
@@ -47,10 +55,13 @@ function OwnerTasks({ owner, request = requestFeedTasks, children }: Props) {
   const [confirmed, setConfirmed] = useState(false);
   // Keep the unsent draft in this owner's component while the private view is hidden.
   const [editor, setEditor] = useState<BriefDraft | null>(null);
-  useOriginMoveDeferral(!!editor?.prompt);
+  useOriginMoveDeferral(!!editor && !!(editor.feedPrompt || editor.query || editor.source === "meetings" || editor.prepPrompt !== prepExample));
   const review = useCallback((draft: string) => {
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
-    setEditor({ id, prompt: draft.trim().replace(/\s+/g, " "), cadence: "weekdays", time: "08:00", zone: deviceTimeZone() });
+    setEditor({
+      id, source: "feed", feedPrompt: draft.trim().replace(/\s+/g, " "), prepPrompt: prepExample, query: "",
+      cadence: "weekdays", time: "08:00", zone: deviceTimeZone(),
+    });
   }, []);
   const [pendingRequest, setPendingRequest] = useState<"read" | "write" | null>(null);
   const busy = pendingRequest === "write";
@@ -167,41 +178,74 @@ const examples = {
 function BriefEditor({ draft, edit, name, busy, needsRefresh, save }: Actions & {
   draft: BriefDraft; edit: (draft: BriefDraft | null) => void; name: string; needsRefresh: boolean;
 }) {
-  const { prompt, cadence: repeat, time, zone } = draft;
+  const { id, source, query, cadence: repeat, time, zone } = draft;
+  const locked = busy || needsRefresh;
+  // Keep the copied Main draft and each source's instructions separate. Only the active source is saved.
+  const meeting = source === "meetings";
+  const promptKey = meeting ? "prepPrompt" : "feedPrompt";
+  const prompt = draft[promptKey];
+  const topic = query.trim();
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
-  const change = feedTaskCommand.safeParse({ action: "create", ...draft });
+  const change = feedTaskCommand.safeParse({
+    action: "create", id, prompt, cadence: repeat, time, zone, ...(meeting ? { meetingQuery: topic } : {}),
+  });
   return (
     <form className={`${cardClass} mb-3 space-y-4`} aria-label="Schedule a brief"
-      onSubmit={event => { event.preventDefault(); if (!busy && !needsRefresh && change.success) save(change.data); }}>
+      onSubmit={event => { event.preventDefault(); if (!locked && change.success) save(change.data); }}>
+      <fieldset className="flex flex-wrap gap-x-5 text-base font-medium" disabled={locked}>
+        <legend className="sr-only">Brief type</legend>
+        {(["feed", "meetings"] as const).map(value => (
+          <label key={value} className="flex min-h-11 cursor-pointer items-center gap-2">
+            <input type="radio" name="source" value={value} checked={source === value} onChange={() => edit({ ...draft, source: value })} />
+            {sources[value]}
+          </label>
+        ))}
+      </fieldset>
+      {meeting && <label className="block space-y-2">
+        <span className="text-base font-semibold">Meeting topic</span>
+        <input type="text" className={field} required minLength={2} maxLength={80} autoComplete="off" disabled={locked}
+          value={query} onChange={event => edit({ ...draft, query: event.target.value })} placeholder="e.g. Atlas rollout" />
+      </label>}
       <label className="block space-y-2">
-        <span className="text-base font-semibold">What should {name} look for?</span>
-        <textarea ref={input} rows={2} className={field} required maxLength={240} value={prompt} disabled={busy || needsRefresh}
-          onChange={event => edit({ ...draft, prompt: event.target.value.replace(/[\r\n\t]/g, " ") })} placeholder={examples.Decisions} />
+        <span className="text-base font-semibold">{meeting ? "What should the brief cover?" : `What should ${name} look for?`}</span>
+        <textarea ref={input} rows={2} className={field} required maxLength={240} value={prompt} disabled={locked}
+          onChange={event => edit({ ...draft, [promptKey]: event.target.value.replace(/[\r\n\t]/g, " ") })}
+          placeholder={meeting ? prepExample : examples.Decisions} />
       </label>
-      {!prompt && <div className="flex flex-wrap gap-2">
+      {!meeting && !prompt && <div className="flex flex-wrap gap-2">
         {Object.entries(examples).map(([label, text]) => <Button key={label} type="button" variant="outline" className="rounded-full"
-          disabled={busy || needsRefresh} onClick={() => { edit({ ...draft, prompt: text }); input.current?.focus(); }}>{label}</Button>)}
+          disabled={locked} onClick={() => { edit({ ...draft, feedPrompt: text }); input.current?.focus(); }}>{label}</Button>)}
       </div>}
       <div className="grid grid-cols-2 gap-3 text-sm font-medium">
         <label className="min-w-0 space-y-1"><span>Repeat</span>
-          <select className={field} value={repeat} disabled={busy || needsRefresh} onChange={event => edit({ ...draft, cadence: event.target.value as Task["cadence"] })}>
+          <select className={field} value={repeat} disabled={locked} onChange={event => edit({ ...draft, cadence: event.target.value as Task["cadence"] })}>
             {Object.entries(cadence).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="min-w-0 space-y-1"><span>Time</span>
-          <input type="time" className={field} required value={time} disabled={busy || needsRefresh} onChange={event => edit({ ...draft, time: event.target.value })} />
+          <input type="time" className={field} required value={time} disabled={locked} onChange={event => edit({ ...draft, time: event.target.value })} />
         </label>
       </div>
-      <p className="text-sm text-muted-foreground" title={zone}>{zone ? `${repeat === "once" ? "Next occurrence in " : "Time zone · "}${zoneName(zone)}` : "Set a time zone on this device to schedule a brief."}</p>
-      <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
+      <p className="text-sm text-muted-foreground" title={zone}>
+        {!zone ? "Set a time zone on this device to schedule a brief."
+          : meeting && time ? `${cadence[repeat]} · ${time} · ${zoneName(zone)}`
+          : `${repeat === "once" ? "Next occurrence in " : "Time zone · "}${zoneName(zone)}`}
+      </p>
+      {meeting ? <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
+        {name} searches recent saved meetings{topic && <> for “<bdi>{topic}</bdi>”</>}. Requires Meetings access.
+        No calendar, Feed cards or chats. The latest brief appears here.
+      </p> : <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
         {name} reviews up to 20 recent Feed card summaries, even when One is closed. The latest brief appears here.
         Requires Feed and chats access. This review skips chats and never sends the brief back to connected agents.
-      </p>
-      {zone && time && prompt.trim() && !change.success && <p role="alert" className="text-sm">Shorten the instructions or remove special characters.</p>}
+      </p>}
+      {zone && time && prompt.trim() && !change.success && (!meeting || query) && <p role="alert" className="text-sm">
+        {meeting && topic.length < 2 ? "Enter at least two characters for the meeting topic."
+          : meeting ? "Shorten the topic or instructions, or remove special characters." : "Shorten the instructions or remove special characters."}
+      </p>}
       <div className="flex items-center justify-end gap-5">
         <button type="button" className={quiet} disabled={busy} onClick={() => edit(null)}>Cancel</button>
-        <Button type="submit" className="min-h-11 rounded-full px-5" disabled={busy || needsRefresh || !change.success}>
+        <Button type="submit" className="min-h-11 rounded-full px-5" disabled={locked || !change.success}>
           {busy ? "Saving…" : "Schedule brief"}
         </Button>
       </div>
@@ -215,18 +259,20 @@ function BriefCard({ task, main, busy, save }: Actions & { task: Task; main: Pic
   const pause = state === "running" || state === "scheduled" || state === "retrying";
   const status = {
     scheduled: task.nextAt ? `Next · ${stamp(task.nextAt, task.zone)}` : "Scheduled",
-    running: "Reviewing your Feed…",
+    running: task.meetingQuery ? "Reviewing matching meetings…" : "Reviewing your Feed…",
     retrying: task.nextAt ? `Retry · ${stamp(task.nextAt, task.zone)}` : "Will retry automatically",
     paused: "Paused",
     done: "Completed",
-    access: `Paused. Open ${main.name}’s chat settings, turn on Feed and chats, then resume here.`,
+    access: task.meetingQuery ? `Paused. Check Meetings access in ${main.name}’s chat settings, then resume here.`
+      : `Paused. Open ${main.name}’s chat settings, turn on Feed and chats, then resume here.`,
     failed: "Paused after several attempts. Resume to try at the next scheduled time.",
   }[state];
   return (
-    <article className={cardClass} aria-label={task.prompt}>
+    <article className={cardClass} aria-label={task.meetingQuery ? `Meeting prep · ${task.meetingQuery}` : task.prompt}>
       <PrivateFeedByline bot={main} kind="Private brief" working={state === "running"}>
         {result && <time className="sm:ml-auto text-muted-foreground" dateTime={new Date(result.at).toISOString()}>{stamp(result.at, task.zone)}</time>}
       </PrivateFeedByline>
+      {task.meetingQuery && <p className="mt-2 text-sm text-muted-foreground">Meeting prep · <bdi>{task.meetingQuery}</bdi></p>}
       <h3 className="mt-2 text-[17px] font-semibold leading-snug">{task.prompt}</h3>
       {result && <BriefText key={result.at} text={result.text} />}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 border-t border-border pt-2 text-sm">

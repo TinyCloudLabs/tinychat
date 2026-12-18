@@ -178,7 +178,7 @@ const control = Bun.serve({
     if (pathname.startsWith("/feed-tasks/")) {
       try {
         if (feedTasks) return await feedTasks.scheduler.control(req);
-        const enrolled = feedOwners.has(decodeURIComponent(pathname.slice("/feed-tasks/".length)));
+        const enrolled = feedOwners.has(decodeURIComponent(pathname.replace(/^\/feed-tasks\/(?:v2\/)?/, "")));
         return new Response(null, { status: enrolled ? 503 : 404 });
       } catch { return new Response(null, { status: 503 }); }
     }

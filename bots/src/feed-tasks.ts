@@ -5,7 +5,7 @@ import { isRecord } from "./guards";
 import type { GrantStore } from "./secret-store";
 
 type Cadence = "daily" | "weekdays" | "once";
-interface Schedule { id: string; prompt: string; cadence: Cadence; time: string; zone: string }
+interface Schedule { id: string; prompt: string; meetingQuery?: string; cadence: Cadence; time: string; zone: string }
 interface Task extends Schedule {
   state: "scheduled" | "running" | "retrying" | "done" | "access" | "paused" | "failed";
   nextAt: number | null;
@@ -49,14 +49,20 @@ export function nextFeedRun(schedule: Pick<Schedule, "time" | "zone" | "cadence"
 }
 
 function parseSchedule(input: Record<string, unknown>): Schedule | undefined {
-  const { id, prompt, cadence, time, zone } = input;
+  const { id, prompt, meetingQuery, cadence, time, zone } = input;
   if (typeof id !== "string" || !idPattern.test(id)
     || typeof prompt !== "string" || !prompt.trim() || prompt.length > 240 || /[\p{Cc}]/u.test(prompt)
+    || (meetingQuery !== undefined && (typeof meetingQuery !== "string" || meetingQuery.trim().length < 2
+      || meetingQuery.length > 80 || /[\p{Cc}]/u.test(meetingQuery)))
     || (cadence !== "once" && cadence !== "daily" && cadence !== "weekdays")
     || typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)
     || typeof zone !== "string" || !/^[A-Za-z][A-Za-z0-9_+/-]{0,63}$/.test(zone)) return;
-  return { id, prompt: prompt.trim(), cadence, time, zone };
+  return { id, prompt: prompt.trim(), cadence, time, zone,
+    ...(meetingQuery === undefined ? {} : { meetingQuery: meetingQuery.trim() }) };
 }
+
+// A Feed-only gateway must never reinterpret a meeting assignment after a downgrade.
+const recordVersion = (tasks: Task[]) => tasks.some(task => task.meetingQuery !== undefined) ? 2 : 1;
 
 export class FeedAccessEnded extends Error {}
 export interface FeedTaskWorker {
@@ -81,10 +87,10 @@ export class FeedTaskScheduler {
   ) {
     // One sealed file per owner, written before any success response or model call.
     for (const { id, botId, record } of store.load()) {
-      if (!isRecord(record) || record.v !== 1 || typeof record.owner !== "string" ||
+      if (!isRecord(record) || typeof record.owner !== "string" ||
         !OWNER_DID.test(record.owner) || id !== botId || botIdFor(record.owner) !== id ||
         !Array.isArray(record.tasks) || record.tasks.length > LIMIT ||
-        !record.tasks.every(validSavedTask)) {
+        !record.tasks.every(validSavedTask) || record.v !== recordVersion(record.tasks)) {
         this.#unreadable.add(id);
         continue;
       }
@@ -95,7 +101,7 @@ export class FeedTaskScheduler {
 
   #save(owner: string, tasks: Task[]) {
     const id = botIdFor(owner);
-    if (tasks.length) this.store.save(id, id, { v: 1, owner, tasks });
+    if (tasks.length) this.store.save(id, id, { v: recordVersion(tasks), owner, tasks });
     else this.store.remove(id);
     this.#rows.set(owner, tasks);
     const active = this.#busy.get(owner);
@@ -117,9 +123,10 @@ export class FeedTaskScheduler {
   }
 
   async control(req: Request): Promise<Response> {
-    const match = /^\/feed-tasks\/([^/]+)$/.exec(new URL(req.url).pathname);
+    const match = /^\/feed-tasks\/(v2\/)?([^/]+)$/.exec(new URL(req.url).pathname);
     if (!match) return new Response(null, { status: 404 });
-    const owner = decodeURIComponent(match[1]!);
+    const mixed = !!match[1];
+    const owner = decodeURIComponent(match[2]!);
     if (!OWNER_DID.test(owner) || !this.allowed.has(owner)) return new Response(null, { status: 404 });
     const epoch = this.#erasures.get(owner);
     const input: unknown = req.method === "PUT" ? await req.json().catch(() => null) : null;
@@ -128,12 +135,13 @@ export class FeedTaskScheduler {
     if (req.method === "PUT") {
       if (!isRecord(input) || typeof input.id !== "string" || !idPattern.test(input.id)) return invalid();
       const found = tasks.find(t => t.id === input.id);
+      if (!mixed && (input.meetingQuery !== undefined || found?.meetingQuery !== undefined)) return invalid();
       if (input.action === "create") {
         const schedule = parseSchedule(input);
-        if (!schedule || Object.keys(input).length !== 6) return invalid();
+        if (!schedule || Object.keys(input).length !== (schedule.meetingQuery === undefined ? 6 : 7)) return invalid();
         if (found) {
           if (found.time !== schedule.time || found.zone !== schedule.zone || found.cadence !== schedule.cadence ||
-            found.prompt !== schedule.prompt) return invalid();
+            found.prompt !== schedule.prompt || found.meetingQuery !== schedule.meetingQuery) return invalid();
         } else {
           if (tasks.length >= LIMIT) return invalid();
           let nextAt;
@@ -153,7 +161,8 @@ export class FeedTaskScheduler {
         } else return invalid();
       }
     } else if (req.method !== "GET") return new Response(null, { status: 405 });
-    return Response.json({ tasks: (this.#rows.get(owner) ?? []).map(({ attempt, ...task }) => task) },
+    const visible = (this.#rows.get(owner) ?? []).filter(task => mixed || task.meetingQuery === undefined);
+    return Response.json({ tasks: visible.map(({ attempt: _attempt, ...task }) => task) },
       { headers: { "cache-control": "no-store" } });
   }
 
@@ -194,7 +203,8 @@ export class FeedTaskScheduler {
       if (!text || text.length > 4000) throw new Error("invalid_brief");
     } catch (error) {
       const delay = RETRIES_MS[due.attempt];
-      if (error instanceof FeedAccessEnded) replace(running, { ...running, state: "access", nextAt: null });
+      if (error instanceof FeedAccessEnded) replace(running, { ...running, state: "access", nextAt: null,
+        result: running.meetingQuery === undefined ? running.result : null });
       else if (delay === undefined) replace(running, { ...running, state: "failed", nextAt: null });
       else replace(running, { ...running, state: "retrying", nextAt: this.now() + delay });
       return;
