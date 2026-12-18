@@ -305,7 +305,7 @@ export const PendingSendContext = createContext<Set<() => void> | null>(null);
  * closes) `send` runs exactly once, unless the card's issuance was replaced meanwhile
  * (`guard.stale` at that moment): then nothing is written and `guard.onRefused` runs.
  */
-export function usePendingSend(guard: { stale: boolean; onRefused: (label: string) => void }) {
+export function usePendingSend(guard: { stale: boolean; cardWait?: boolean; onRefused: (label: string) => void }) {
   const [pending, setPending] = useState<{ label: string; seconds: number } | null>(null);
   // An answer waiting out its undo window is in memory only, and the page-close flush below would write it to this
   // origin's storage after the move cleared it. A held page does not move while one waits; once it is sent, it is held
@@ -334,7 +334,7 @@ export function usePendingSend(guard: { stale: boolean; onRefused: (label: strin
   const start = useCallback((label: string, run: () => void) => {
     // Flush any prior pending send on this same card before starting a new countdown, then notify the feed.
     flush();
-    wait?.begin();
+    if (latest.current.cardWait !== false) wait?.begin();
     send.current = { label, run };
     setPending({ label, seconds: UNDO_SECONDS });
     for (let elapsed = 1; elapsed < UNDO_SECONDS; elapsed++) {
