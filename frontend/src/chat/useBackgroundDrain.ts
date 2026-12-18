@@ -9,9 +9,10 @@
 //
 // The rules, restated in code:
 //
-//  - MOUNT NEVER UNLOCKS. The headless deps hard-wire `secrets.unlock` to a
-//    refusal that never touches the vault — the interactive unlock helper is
-//    not imported here at all. A locked vault counts what is waiting and stops.
+//  - MOUNT NEVER ASKS. The headless deps hard-wire the unlock step to a
+//    refusal that never asks for the connector keys' grant — the interactive
+//    unlock helper is not imported here at all. A session without the grant
+//    counts what is waiting and stops.
 //  - PACED, NEVER POLLED. Attempts are mount ∪ unlock events ∪ focus ticks at
 //    least `FOCUS_DEBOUNCE_MS` apart — nothing else. A module-level timestamp
 //    (`lastAttemptStartedAt`) absorbs remounts, re-renders and route changes:

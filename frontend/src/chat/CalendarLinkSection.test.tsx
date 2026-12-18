@@ -240,7 +240,7 @@ describe("Google OAuth route probe", () => {
 });
 
 describe("Google Meet disconnect while Calendar linking is connected", () => {
-  const tcw = { secrets: { isUnlocked: true, get: async () => ({ ok: true, data: "meet-browser-token" }) } } as unknown as TinyCloudWeb;
+  const tcw = { secrets: { get: async () => ({ ok: true, data: "meet-browser-token" }) } } as unknown as TinyCloudWeb;
   const disconnect = async (calendarLinkConnected: boolean) => {
     const bodies: Record<string, unknown> = {};
     const state = await revokeGoogleUpstream({ tcw, descriptor: google, backendUrl: "https://backend.example",
@@ -265,7 +265,7 @@ describe("Google Meet disconnect while Calendar linking is connected", () => {
   });
 
   test("a kept grant is reported even when no Meet token is left to send", async () => {
-    const empty = { secrets: { isUnlocked: true, get: async () => ({ ok: true, data: "" }) } } as unknown as TinyCloudWeb;
+    const empty = { secrets: { get: async () => ({ ok: true, data: "" }) } } as unknown as TinyCloudWeb;
     const state = await revokeGoogleUpstream({ tcw: empty, descriptor: google, backendUrl: "https://backend.example",
       sessionStore: session, calendarLinkConnected: async () => true,
       fetchImpl: (async () => Response.json({ status: "disconnected", upstreamRevoked: "not_applicable" })) as typeof fetch });

@@ -274,6 +274,29 @@ test('--since exempts only a PR that just flips pre.json to exit with its plan, 
   assert.match(check(root, '--since', 'main').stderr, /No changeset added since main/);
 });
 
+test('in the merge queue, the Release stable PR behind an unreleased change fails with the queue\'s remedy', t => {
+  const root = manifests(t);
+  initRepo(root);
+  commitAll(root, 'base');
+  git(root, 'checkout', '-q', '-b', 'gh-readonly-queue/main/pr-2');
+  // A pull request ahead in the queue (or merged moments before, with its beta still to come) adds a changeset.
+  write(root, '.changeset/ahead.md', changesetFile({ '@tinychat/frontend': 'patch' }, 'Ahead in the queue'));
+  commitAll(root, 'feat: ahead (#1)');
+  write(root, '.changeset/pre.json', '{\n  "mode": "exit",\n  "tag": "beta"\n}\n');
+  write(root, '.changeset/release-stable.json', '{"versions":{},"changesets":[]}\n');
+  commitAll(root, 'chore(release): release stable (#2)');
+
+  const queued = check(root, '--since', 'main', '--merge-group');
+  assert.equal(queued.status, 1);
+  assert.match(queued.stderr, /no beta has released \.changeset\/ahead\.md yet/);
+  assert.match(queued.stderr, /merge queue group .* must not merge/);
+  assert.match(queued.stderr, /queue the PR again/);
+  assert.doesNotMatch(queued.stderr, /already merged/);
+
+  // The same tree outside the queue (main after a merge) still names the recovery PR.
+  assert.match(check(root, '--since', 'main').stderr, /If the Release stable PR is already merged, open a PR/);
+});
+
 test('--since flags a major web/desktop bump that will need a confirmed release', t => {
   const root = manifests(t);
   initRepo(root);

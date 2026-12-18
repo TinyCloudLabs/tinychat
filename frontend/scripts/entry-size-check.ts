@@ -2,7 +2,7 @@
 // fetched, parsed and evaluated before the first paint on every launch (on iOS it was one 10 MB chunk and a
 // 216–279 ms main-thread block). Screens load from their own chunks (src/shell/lazyTab.tsx) and the TinyCloud SDK's
 // WASM is a separate asset (src/lib/sdkWasmAsset.ts); this fails the build when either regresses, or when crypto-browserify
-// is back in the entry chunk (src/lib/stablelibBrowserCrypto.ts, TC-2935).
+// is back in the entry chunk (TC-2935).
 //
 // Run after `vite build`: bun frontend/scripts/entry-size-check.ts [dist dir, default frontend/dist]
 import { readFileSync, statSync } from "node:fs";
@@ -48,7 +48,7 @@ const file = path.join(dist, src);
 const size = statSync(file).size;
 const entry = readFileSync(file, "latin1");
 const inlinedWasm = entry.includes('"AGFzbQ');
-// crypto-browserify's own stub message: present whenever its index module is bundled (src/lib/stablelibBrowserCrypto.ts).
+// crypto-browserify's own stub message: present whenever its index module is bundled.
 const cryptoBrowserify = entry.includes("sorry, createCredentials is not implemented yet");
 console.log(`Entry chunk ${src}: ${size.toLocaleString("en")} bytes (budget ${ENTRY_CHUNK_BUDGET.toLocaleString("en")})`);
 if (inlinedWasm) {
@@ -56,7 +56,7 @@ if (inlinedWasm) {
   process.exit(1);
 }
 if (cryptoBrowserify) {
-  console.log("::error title=Entry chunk carries crypto-browserify::The Node crypto polyfill is in the entry chunk; nothing the browser runs at boot needs it (see src/lib/stablelibBrowserCrypto.ts).");
+  console.log("::error title=Entry chunk carries crypto-browserify::The Node crypto polyfill is in the entry chunk; nothing the browser runs at boot needs it.");
   process.exit(1);
 }
 if (size > ENTRY_CHUNK_BUDGET) {

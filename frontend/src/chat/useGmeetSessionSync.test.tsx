@@ -55,6 +55,7 @@ import {
 import { readStoredGmeetSyncLog } from "@/lib/connectors/gmeetSyncLogStore";
 import { installDom } from "@/test/dom";
 import type { ConnectorConnection, ConnectorDescriptor } from "@/lib/connectors/types";
+import { connectorGrant } from "@/lib/connectors/connectorGrant.fixture";
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -123,15 +124,16 @@ function syncOk(patch: Partial<GmeetSyncSummary> = {}) {
 }
 
 /**
- * A vault whose reads are COUNTED. `secrets.isUnlocked` is the property the
- * production gate reads; `get` is what a real `getConnectorKey` calls, so a
- * test that expects "zero secret reads" is checking the real path.
+ * A vault whose reads are COUNTED. `unlocked` is whether the session holds the
+ * connector keys' grant, which the production gate reads; `get` is what a real
+ * `getConnectorKey` calls, so a test that expects "zero secret reads" is
+ * checking the real path.
  */
 function vault(options: { unlocked: boolean; token?: string | null }) {
   let getCalls = 0;
   const tcw = {
+    ...connectorGrant(options.unlocked).fields,
     secrets: {
-      isUnlocked: options.unlocked,
       get: async () => {
         getCalls++;
         const token = options.token === undefined ? REFRESH_TOKEN : options.token;
@@ -708,8 +710,8 @@ describe("persisted run log provenance", () => {
     try {
       const tcw = {
         did: "did:example:session-sync-build",
+        ...connectorGrant(false).fields,
         secrets: {
-          isUnlocked: false,
           get: async () => ({ ok: false, error: { code: "LOCKED", message: "locked" } }),
         },
       } as unknown as TinyCloudWeb;

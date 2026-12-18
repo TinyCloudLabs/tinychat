@@ -10,7 +10,8 @@
  *  - a changeset names anything other than the release units, or bumps the backend `major`;
  *  - desktop/package.json, Cargo.toml and Cargo.lock disagree, or tauri.conf.json does not read package.json.
  * With --since <ref> (PR check) it also requires the branch to add a changeset, except for the Release stable PR,
- * whose only changes are .changeset/pre.json -> "exit" and its recorded plan.
+ * whose only changes are .changeset/pre.json -> "exit" and its recorded plan. In a merge queue run (--merge-group) the
+ * errors name the queue's remedy instead of the one for an already merged Release stable PR.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -37,7 +38,7 @@ function workspaceDirs(root) {
   return dirs;
 }
 
-function checkRelease(root, { since } = {}) {
+function checkRelease(root, { since, mergeGroup = false } = {}) {
   const errors = [];
   const notices = [];
   const unitNames = new Set(UNITS.map(unit => unit.name));
@@ -93,7 +94,11 @@ function checkRelease(root, { since } = {}) {
   const hasPlan = existsSync(join(root, STABLE_PLAN));
   const recorded = hasPlan ? readRecordedPlan(root, errors) : undefined;
   if (pre?.mode === 'exit') {
-    const recover = `If the Release stable PR is already merged, open a PR that sets .changeset/pre.json back to {"mode": "pre", "tag": "${PRE_TAG}"} (\`bunx changeset pre enter ${PRE_TAG}\`), deletes ${STABLE_PLAN} and adds an empty changeset; otherwise wait for the Release workflow to refresh the PR (it does after every push to main).`;
+    // In the merge queue nothing is merged yet: main (or a pull request ahead in the queue) carries a change the
+    // Release workflow has not released as a beta, and merging this group would leave main unable to release stable.
+    const recover = mergeGroup
+      ? 'This merge queue group puts the Release stable PR together with changes it was not reviewed with, so it must not merge. Wait for the Release workflow to release them as a beta and refresh the Release stable PR (it does after every push to main), then queue the PR again; queue pull requests that add a changeset after the stable release.'
+      : `If the Release stable PR is already merged, open a PR that sets .changeset/pre.json back to {"mode": "pre", "tag": "${PRE_TAG}"} (\`bunx changeset pre enter ${PRE_TAG}\`), deletes ${STABLE_PLAN} and adds an empty changeset; otherwise wait for the Release workflow to refresh the PR (it does after every push to main).`;
     const fresh = changesets.filter(changeset => !changeset.admitted && changeset.releases?.length).map(changeset => changeset.file);
     if (fresh.length) {
       errors.push(`Stable releases only ship what a beta already released, but no beta has released ${fresh.join(', ')} yet. ${recover}`);
@@ -170,8 +175,8 @@ function readRecordedPlan(root, errors) {
   return plan;
 }
 
-const { values } = parseArgs({ options: { root: { type: 'string' }, since: { type: 'string' } } });
-const { errors, notices } = checkRelease(resolve(values.root ?? repoRoot), { since: values.since });
+const { values } = parseArgs({ options: { root: { type: 'string' }, since: { type: 'string' }, 'merge-group': { type: 'boolean' } } });
+const { errors, notices } = checkRelease(resolve(values.root ?? repoRoot), { since: values.since, mergeGroup: values['merge-group'] === true });
 const annotate = process.env.GITHUB_ACTIONS === 'true';
 for (const notice of notices) console.log(annotate ? `::notice::${notice}` : `notice: ${notice}`);
 for (const error of errors) console.error(annotate ? `::error::${error}` : `error: ${error}`);

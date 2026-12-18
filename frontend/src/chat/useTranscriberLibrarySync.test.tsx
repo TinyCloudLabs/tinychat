@@ -16,6 +16,7 @@ import { Database } from "bun:sqlite";
 import { CONNECTOR_SCHEMA } from "@tinyboilerplate/core";
 import { harnessSessionStore } from "@/harness/stubs";
 import { setTranscriberPassDeadlineForTests, syncTranscriberLibrary, useTranscriberLibrarySync, type TranscriberLibrarySaver } from "./useTranscriberLibrarySync";
+import { connectorGrant } from "@/lib/connectors/connectorGrant.fixture";
 
 const globals = {
   window: (globalThis as { window?: unknown }).window,
@@ -70,8 +71,8 @@ async function mount(props: Parameters<typeof Probe>[0]) {
 }
 const row = (id: string) => ({ id, status: "completed" });
 function setup(locked = false) {
-  const secrets = { isUnlocked: !locked };
-  const tcw = { did: "did:test:sync", secrets } as unknown as TinyCloudWeb;
+  const grant = connectorGrant(!locked);
+  const tcw = { did: "did:test:sync", ...grant.fields, secrets: {} } as unknown as TinyCloudWeb;
   const identity = { address: "0xaccount-a", token: "token", expired: false };
   const sessionStore = {
     getToken: () => identity.token, getAddress: () => identity.address, isExpired: () => identity.expired,
@@ -86,7 +87,7 @@ function setup(locked = false) {
     list: async () => ({ status: "ok", value: { meetings: rows } }),
     transcript: async () => ({ status: "error" }),
   } as unknown as TranscriberClient;
-  return { tcw, sessionStore, identity, secrets, savedIds, rows, saver, client, backendUrl: "https://example.test" };
+  return { tcw, sessionStore, identity, grant, savedIds, rows, saver, client, backendUrl: "https://example.test" };
 }
 
 test("snapshot uses the already-fetched transcriber list and existing saved-id scan", async () => {
@@ -386,7 +387,7 @@ test("meetings imported while secrets were locked are new after unlock", async (
     expect(changes).toEqual([]);
     f.savedIds.push("remote-while-locked");
     f.rows.push(row("remote-while-locked"));
-    f.secrets.isUnlocked = true;
+    f.grant.held = true;
     await act(async () => notifySecretsUnlockedForTests());
     expect(changes).toEqual([{ source: TRANSCRIBER_MEETING_SOURCE, sourceId: "remote-while-locked" }]);
     await act(async () => { fire("focus"); });
@@ -598,7 +599,7 @@ test("a saved-id scan longer than the deadline still saves a new meeting, and la
   for (let n = 0; n < savedCount; n++) insert.run(`row-${n}`, TRANSCRIBER_MEETING_SOURCE, `m-${n}`);
   let kvGets = 0;
   const tcw = {
-    did: `did:test:scan-${crypto.randomUUID()}`, secrets: { isUnlocked: true },
+    did: `did:test:scan-${crypto.randomUUID()}`, secrets: {},
     sql: { db: () => ({
       query: async (q: string, p: never[] = []) => ({ ok: true, data: { rows: sql.query(q).values(...p) } }),
       execute: async (q: string, p: never[] = []) => ({ ok: true, data: sql.query(q).run(...p) }),
@@ -658,7 +659,7 @@ test("a tab applies other tabs' confirmed and unconfirmed announcements to its n
   for (let n = 0; n < 3; n++) insert.run(`row-${n}`, TRANSCRIBER_MEETING_SOURCE, `m-${n}`);
   const reads: string[] = [];
   const tcw = {
-    did: `did:test:peers-${crypto.randomUUID()}`, secrets: { isUnlocked: true },
+    did: `did:test:peers-${crypto.randomUUID()}`, secrets: {},
     sql: { db: () => ({
       query: async (q: string, p: never[] = []) => ({ ok: true, data: { rows: sql.query(q).values(...p) } }),
       execute: async (q: string, p: never[] = []) => ({ ok: true, data: sql.query(q).run(...p) }),
