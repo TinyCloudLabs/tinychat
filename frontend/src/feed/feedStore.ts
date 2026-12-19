@@ -33,7 +33,8 @@ import { enrichTypedEntry } from "./loadTypedFeed";
 import { redactedCard, redactedState } from "./redactedCard";
 import { keptEarlierRevisions } from "./earlierRevisions";
 import { courierMessage, isCourierPublisher } from "./feedData";
-import { AgentHistoryReader, MissingFeedRegistrySchema, OUTPUT_TALLY, readRegistry, readTally, REGISTRY_TALLY, RESPONSES_TALLY, type AgentRead, type RegistryRead } from "./feedRead";
+import { AgentHistoryReader, MissingFeedRegistrySchema, OUTPUT_TALLY, readRegistry, readTally, REGISTRY_TALLY, RESPONSES_TALLY, type AgentCursorCheckpoint, type AgentRead, type RegistryRead } from "./feedRead";
+import { initialFeedStreamState, transitionFeedStream, type FeedStreamEvent, type FeedStreamState } from "./feedStreamMachine";
 import { ownerCardKey } from "./feedIdentity";
 import { privateFeedDatabase, parseOwnerJSON } from "./privateFeedDatabase";
 import { clearHeldAnswers, clearUnsentAnswer, heldAnswers, holdAnswer, isHeld, recordUnsentAnswer, releaseAnswer, unsentAnswers, type HeldAnswer } from "./answerOutbox";
@@ -182,10 +183,14 @@ function rebuildAnswer(held: HeldAnswer, card: FeedCard, courier = false): { res
     payload: { type: "sitrep.answer", version: 1, data: jsonValue(action.value) },
   };
 }
-/** What the device keeps of the feed between opens: the last loaded snapshot and its agents. */
+const STREAM_CONFIG = { retryMs: RETRY_MS, stableMs: STABLE_MS, freshMs: FRESH_MS };
+
+/** What the device keeps of the feed between opens: the last loaded snapshot, its agents, and delta cursors. */
 interface LocalFeed {
   snapshot: HomeFeedSnapshot;
   sources: FeedSource[];
+  fingerprint?: string;
+  agentCursors?: Record<string, AgentCursorCheckpoint>;
 }
 
 const sourcesByClient = new WeakMap<TinyCloudWeb, { account: string; source: HomeFeedSource }>();
@@ -223,7 +228,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
   let sources: FeedSource[] = [];
   const listeners = new Set<() => void>();
   let controller: AbortController | undefined;
-  let streamKey = "";
+  let streamState: FeedStreamState = initialFeedStreamState();
   let streamHooks: FeedHooks | undefined;
   let wakeTimer: number | undefined;
   let renewal: number | undefined;
@@ -232,27 +237,25 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
   const checkingReady = new WeakSet<AbortController>();
   let readiness = 0;
   let shownReadiness = 0;
-  let streamError: Error | undefined;
   let retryTimer: number | undefined;
-  /** Failed streams since the last one that stayed ready STABLE_MS: the step of RETRY_MS the next retry waits. */
-  let retries = 0;
-  /** When the current stream first became ready. */
-  let readyAt: number | undefined;
   let localReads = 0;
   /** A device copy or a registry read has named the agents the stream covers. */
   let sourcesKnown = false;
   /** The device copy's read, which names the agents the first load reads beside the registry. */
   let localRead: Promise<HomeFeedSnapshot | null> | undefined;
+  let localMeta: LocalFeed | null = null;
+  let lastPersistedFingerprint: string | undefined;
   let warm: HomeFeedSnapshot | null = null;
   let historyQueued = false;
   const agentReaders = new Map<string, AgentHistoryReader>();
-  let hiddenAt: number | undefined;
   let hiddenTimer: number | undefined;
   // The fingerprint of the snapshot the Feed shows: its load read it from the
   // same SQLite snapshots as the rows, so the Feed holds exactly the writes it
   // counts. `feedLoad` is the Feed's load in flight, if any.
   let shown: string | undefined;
   let feedLoad: { focused?: HomeFeedEntry; run: Promise<HomeFeedSnapshot> } | undefined;
+
+  const keyOfSource = (source: FeedSource) => JSON.stringify([source.sourceId, source.agentDid, source.output.database, source.responses.database]);
 
   // Reads repair a confirmed missing table. Writes can also be the first to need the schema.
   function ensureSchema(): Promise<void> {
@@ -288,50 +291,19 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     }, 50);
   }
 
-  function stop() {
-    controller?.abort(); controller = undefined;
-    window.clearTimeout(retryTimer); retryTimer = undefined; retries = 0; readyAt = undefined;
+  function releaseSubscriptionTimers() {
+    window.clearTimeout(hiddenTimer); hiddenTimer = undefined;
+    window.clearInterval(renewal); renewal = undefined;
+    document.removeEventListener("visibilitychange", foreground);
+    window.removeEventListener("online", reconnect);
   }
 
-  // A failed stream is never replaced by the reload its failure wakes (that
-  // `connect()` keeps the failed controller), only by this timer, the renewal,
-  // a foreground, an `online` event or the owner's Try again. A hidden page
-  // skips its turn: coming back reconnects.
-  function retryLater() {
-    window.clearTimeout(retryTimer);
-    retryTimer = window.setTimeout(() => {
-      retryTimer = undefined;
-      if (document.visibilityState === "hidden") return;
-      const failed = controller;
-      connect(true);
-      // Skipped at connect's first guard (the device copy is still being read, or the agents are not known yet):
-      // nothing else would try before the renewal, so wait the next step.
-      if (controller === failed) retryLater();
-    }, RETRY_MS[Math.min(retries++, RETRY_MS.length - 1)]);
-  }
-
-  /** A new stream at once, the backoff from its first step: the owner asked, or the browser is back online. */
-  function reconnect() {
-    retries = 0;
-    connect(true);
-  }
-
-  function connect(force = false) {
-    // The device's copy names the agents to subscribe to; wait for it rather
-    // than open a stream that its answer would replace. Without a copy (a new
-    // device) the first load's registry read names them.
-    if (!listeners.size || document.visibilityState === "hidden" || localReads || !sourcesKnown) return;
+  function openSubscriptionStream() {
     const resources = [HOME_FEED_RESOURCE, THREADS_SQL_DB_NAME, ...sources.flatMap((source) => [source.output.database, source.responses.database])];
-    const nextKey = JSON.stringify(resources);
     const hooks: FeedHooks = tcw.hooks;
-    if (!force && controller && !controller.signal.aborted && streamKey === nextKey && streamHooks === hooks) return;
-    controller?.abort();
-    window.clearTimeout(retryTimer); retryTimer = undefined;
-    readyAt = undefined;
+    streamHooks = hooks;
     const request = new AbortController();
     controller = request;
-    streamKey = nextKey;
-    streamHooks = hooks;
     void (async () => {
       try {
         const subscriptions = resources.map((pathPrefix) => ({ space, service: "sql" as const, pathPrefix }));
@@ -344,14 +316,95 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         if (!request.signal.aborted) throw new Error("Home feed notifications disconnected");
       } catch (error) {
         if (!request.signal.aborted) {
-          streamError = error instanceof Error ? error : new Error(String(error));
-          wake();
-          if (readyAt !== undefined && Date.now() - readyAt >= STABLE_MS) retries = 0;
-          readyAt = undefined;
-          if (listeners.size) retryLater();
+          dispatchStream({
+            type: "stream_error",
+            error: error instanceof Error ? error : new Error(String(error)),
+            now: Date.now(),
+            hasListeners: listeners.size > 0,
+          });
         }
       }
     })();
+  }
+
+  function dispatchStream(event: FeedStreamEvent) {
+    const { state, effects } = transitionFeedStream(streamState, event, STREAM_CONFIG);
+    streamState = state;
+    for (const effect of effects) {
+      switch (effect.type) {
+        case "clear_retry_timer":
+          window.clearTimeout(retryTimer); retryTimer = undefined;
+          break;
+        case "clear_hidden_timer":
+          window.clearTimeout(hiddenTimer); hiddenTimer = undefined;
+          break;
+        case "clear_idle_timer":
+          window.clearTimeout(idleStreamTimer); idleStreamTimer = undefined;
+          break;
+        case "abort_stream":
+          controller?.abort(); controller = undefined;
+          break;
+        case "open_stream":
+          openSubscriptionStream();
+          break;
+        case "schedule_retry":
+          window.clearTimeout(retryTimer);
+          retryTimer = window.setTimeout(() => {
+            retryTimer = undefined;
+            const canConnect = listeners.size > 0 && !localReads && sourcesKnown;
+            dispatchStream({
+              type: "retry_timer_fired",
+              isHidden: document.visibilityState === "hidden",
+              canConnect,
+              hasActiveStream: Boolean(controller && !controller.signal.aborted),
+            });
+          }, effect.delayMs);
+          break;
+        case "schedule_hidden_stop":
+          hiddenTimer = window.setTimeout(() => {
+            hiddenTimer = undefined;
+            dispatchStream({ type: "hidden_grace_expired", isHidden: document.visibilityState === "hidden" });
+          }, effect.delayMs);
+          break;
+        case "schedule_idle_release":
+          idleStreamTimer = window.setTimeout(() => {
+            idleStreamTimer = undefined;
+            dispatchStream({ type: "idle_grace_expired" });
+          }, effect.delayMs);
+          break;
+        case "release_subscriptions":
+          releaseSubscriptionTimers();
+          break;
+        case "reconnect_check":
+          connect(effect.force);
+          break;
+        case "wake":
+          wake();
+          break;
+      }
+    }
+  }
+
+  function reconnect() {
+    dispatchStream({ type: "reconnect", now: Date.now() });
+  }
+
+  function connect(force = false) {
+    // The device's copy names the agents to subscribe to; wait for it rather
+    // than open a stream that its answer would replace. Without a copy (a new
+    // device) the first load's registry read names them.
+    const canConnect = listeners.size > 0 && document.visibilityState !== "hidden" && !localReads && sourcesKnown;
+    const resources = [HOME_FEED_RESOURCE, THREADS_SQL_DB_NAME, ...sources.flatMap((source) => [source.output.database, source.responses.database])];
+    const nextKey = JSON.stringify(resources);
+    const hooks: FeedHooks = tcw.hooks;
+    dispatchStream({
+      type: "connect_attempt",
+      force,
+      streamKey: nextKey,
+      sameHooks: streamHooks === hooks,
+      hasActiveStream: Boolean(controller && !controller.signal.aborted),
+      canConnect,
+    });
   }
 
   /**
@@ -387,9 +440,8 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     readiness++;
     if (checkingReady.has(request)) return;
     checkingReady.add(request);
-    const recovering = streamError !== undefined;
-    streamError = undefined;
-    readyAt ??= Date.now();
+    const recovering = streamState.streamError !== undefined;
+    dispatchStream({ type: "stream_ready", now: Date.now() });
     try {
       // Only a possible gap needs a tally. Let the initial load establish its baseline and
       // let a notification already queued for this view cover the same invalidation.
@@ -410,21 +462,9 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
 
   function foreground() {
     if (document.visibilityState === "hidden") {
-      hiddenAt ??= Date.now();
-      window.clearTimeout(hiddenTimer);
-      hiddenTimer = window.setTimeout(() => {
-        hiddenTimer = undefined;
-        if (document.visibilityState === "hidden") stop();
-      }, FRESH_MS);
+      dispatchStream({ type: "visibility_hidden", now: Date.now() });
     } else {
-      window.clearTimeout(hiddenTimer); hiddenTimer = undefined;
-      const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
-      hiddenAt = undefined;
-      // A stream that outlived a short absence missed nothing, and one that
-      // broke reconnects and checks. After a long one, or once the stream has
-      // failed for good, start a new stream: its ready runs the single
-      // freshness check.
-      connect(away > FRESH_MS || streamError !== undefined);
+      dispatchStream({ type: "visibility_visible", now: Date.now() });
     }
   }
 
@@ -476,8 +516,14 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       if (options?.hold) holdAnswer(space, heldAnswerOf(entry, response, payload));
       const release = () => { if (options?.hold) releaseAnswer(space, { sourceId: entry.source.sourceId, ...response }); };
       if (approval) {
-        const latest = unwrap(await listFeedCards(db(entry.source.output.database))).find((card) => card.cardId === response.cardId);
-        if (!latest || latest.revision !== response.revision || latest.issuanceId !== response.issuanceId) throw new Error("Approval was re-issued; open its current issuance");
+        const latestRes = await db(entry.source.output.database).query(
+          "SELECT revision, issuance_id FROM feed_cards WHERE card_id = ? ORDER BY sequence DESC LIMIT 1",
+          [response.cardId],
+        );
+        const row = unwrap(latestRes).rows[0] as [unknown, unknown] | undefined;
+        if (!row || Number(row[0]) !== response.revision || String(row[1]) !== response.issuanceId) {
+          throw new Error("Approval was re-issued; open its current issuance");
+        }
       }
       const result = await appendFeedResponse(db(entry.source.output.database), db(entry.source.responses.database), response, payload);
       // A definitive refusal clears the hold; a failed transport keeps it, so the answer still goes at the next launch.
@@ -603,20 +649,25 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     const local = loadedOnce ? null : await localRead?.catch(() => null);
     let startedReady = readiness;
     const agentReads = new Map<string, Promise<AgentRead>>();
-    const keyOfSource = (source: FeedSource) => JSON.stringify([source.sourceId, source.agentDid, source.output.database, source.responses.database]);
     const limitAgentRead = createConcurrencyLimiter(MAX_CONCURRENT_AGENT_READS);
-    const agentRead = (source: FeedSource) => {
+    const getOrCreateReader = (source: FeedSource) => {
       const key = keyOfSource(source);
+      let reader = agentReaders.get(key);
+      if (!reader) {
+        reader = new AgentHistoryReader(db(source.output.database), db(source.responses.database));
+        const warmCp = localMeta?.agentCursors?.[key];
+        if (warmCp) reader.setWarmCursor(warmCp);
+        agentReaders.set(key, reader);
+      }
+      return { key, reader };
+    };
+    const agentRead = (source: FeedSource) => {
+      const { key, reader } = getOrCreateReader(source);
       let read = agentReads.get(key);
       if (!read) {
-        let reader = agentReaders.get(key);
-        if (!reader) {
-          reader = new AgentHistoryReader(db(source.output.database), db(source.responses.database));
-          agentReaders.set(key, reader);
-        }
         // A shared read may have started before this stream's ready event.
         if (reader.reading) startedReady = -1;
-        read = limitAgentRead(() => reader!.read(recentOnly && !local));
+        read = limitAgentRead(() => reader.read(recentOnly && !local));
         read.catch(() => {}); // awaited below while the registry still lists the agent
         agentReads.set(key, read);
       }
@@ -682,11 +733,34 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     assertAccount();
     const fingerprint = JSON.stringify([registryRead.tally, savedSetting, ...reads.map((read) => read.tally)]);
     const historyPending = reads.some((read) => !read.complete);
-    const connectionError = streamError ? `Live updates unavailable: ${streamError.message}` : undefined;
+    const connectionError = streamState.streamError ? `Live updates unavailable: ${streamState.streamError.message}` : undefined;
     if (!focused && warm && !warm.focusedEntry && fingerprint === shown
         && historyPending === !!warm.historyPending && connectionError === warm.connectionError) {
       return { snapshot: warm, fingerprint, startedReady };
     }
+    const sourcesMatchMeta = Boolean(
+      localMeta
+      && localMeta.sources.length === registeredSources.length
+      && localMeta.sources.every((s, i) => keyOfSource(s) === keyOfSource(registeredSources[i]!)),
+    );
+    if (!focused && !historyPending && localMeta?.fingerprint !== undefined && localMeta.fingerprint === fingerprint && sourcesMatchMeta) {
+      loadedOnce = true;
+      return {
+        snapshot: { ...localMeta.snapshot, ...(connectionError ? { connectionError } : {}) },
+        fingerprint,
+        startedReady,
+      };
+    }
+    // Any agent that took the warm-cursor unchanged fast path must hydrate before assembly when registry/settings changed or a card is focused.
+    const hydratedReads = await Promise.all(registeredSources.map((source, index) => {
+      const read = reads[index]!;
+      if (!read.unchanged) return read;
+      const { key, reader } = getOrCreateReader(source);
+      const full = reader.ensureFull();
+      agentReads.set(key, full);
+      return full;
+    }));
+    const readByKey = new Map(registeredSources.map((source, index) => [keyOfSource(source), hydratedReads[index]!]));
     // Archives this session has not validated yet are read beside the agents'
     // rows; both are needed only to assemble entries.
     const ownerData = archives.project(registryRead.archives, registeredSources).then((imported) => ({ imported, privateState: privateOwnerStateFromRows(registryRead.ownerEvents, imported.scopes) }));
@@ -706,7 +780,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       events.set(key, history);
     }
     const perAgent = await Promise.all(registeredSources.map(async (source) => {
-      const read = await agentRead(source);
+      const read = readByKey.get(keyOfSource(source)) ?? await agentRead(source);
       const historyKey = (identity: FeedCardIdentity) => JSON.stringify([source.sourceId, identity.cardId, identity.revision, identity.issuanceId]);
       const { cards, history: storedCards } = read;
       const histories = new Map<string, FeedResponse[]>();
@@ -825,7 +899,23 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     // the user happens to have open or a transient connection error.
     assertAccount();
     const base = { entries, historicalEntries, settings: { defaultSelector }, sitrep };
-    if (!historyPending) void writeLocalProjection<LocalFeed>(tcw, "home-feed", localKey, { snapshot: base, sources: registeredSources });
+    if (!historyPending && fingerprint !== lastPersistedFingerprint) {
+      const agentCursors: Record<string, AgentCursorCheckpoint> = {};
+      for (const source of registeredSources) {
+        const key = keyOfSource(source);
+        const cp = agentReaders.get(key)?.exportCursor();
+        if (cp) agentCursors[key] = cp;
+      }
+      const nextLocal: LocalFeed = {
+        snapshot: base,
+        sources: registeredSources,
+        fingerprint,
+        ...(Object.keys(agentCursors).length ? { agentCursors } : {}),
+      };
+      localMeta = nextLocal;
+      lastPersistedFingerprint = fingerprint;
+      void writeLocalProjection<LocalFeed>(tcw, "home-feed", localKey, nextLocal);
+    }
     return {
       // Optional fields only when they hold something: the device copy (`base`) has none of them, so an unchanged load
       // compares equal to it on the first network load after a reopen and the Feed is not rendered a second time.
@@ -846,6 +936,8 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       localReads++;
       localRead = readLocalProjection<LocalFeed>(tcw, "home-feed", localKey).then((local) => {
         if (local) {
+          localMeta = local.value;
+          lastPersistedFingerprint = local.value.fingerprint;
           sourcesKnown = true;
           if (!loadedOnce && !sources.length) sources = local.value.sources;
         }
@@ -1052,29 +1144,18 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     subscribe(listener) {
       listeners.add(listener);
       if (listeners.size === 1) {
-        window.clearTimeout(idleStreamTimer); idleStreamTimer = undefined;
+        dispatchStream({ type: "first_listener_joined" });
         document.addEventListener("visibilitychange", foreground);
         window.addEventListener("online", reconnect);
         renewal ??= window.setInterval(() => { if (document.visibilityState !== "hidden") connect(true); }, RECONCILE_MS);
-        connect(streamError !== undefined);
+        connect(streamState.streamError !== undefined);
         if (needsRefresh || warm?.historyPending) wake();
       }
       return () => {
         listeners.delete(listener);
         if (listeners.size) return;
         window.clearTimeout(wakeTimer); wakeTimer = undefined;
-        const release = () => {
-          idleStreamTimer = undefined;
-          stop();
-          window.clearTimeout(hiddenTimer); hiddenTimer = undefined; hiddenAt = undefined;
-          window.clearInterval(renewal); renewal = undefined;
-          document.removeEventListener("visibilitychange", foreground);
-          window.removeEventListener("online", reconnect);
-        };
-        // Coalesce short tab switches into the current stream. A failed or still-connecting
-        // stream has no freshness to preserve.
-        if (readyAt !== undefined && !streamError) idleStreamTimer = window.setTimeout(release, FRESH_MS);
-        else release();
+        dispatchStream({ type: "last_listener_left" });
       };
     },
   };

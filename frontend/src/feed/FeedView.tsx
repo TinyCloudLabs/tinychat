@@ -10,21 +10,20 @@ import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
 import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
 import { connectorFeedSummary } from "./connectorFeedStatus";
+import { adaptiveFeedEnabled } from "./adaptive/flag";
 import {
-  adaptiveFeedEnabled,
   checkFeedOperatorReady,
-  isFeedPolicyClearPending,
   listRegisteredFeedAgents,
   readCourierHandshake,
   saveCourierHandshake,
   saveFeedOnboardingBrief,
   sendDirectMessageToFeedAgent,
-  syncFeedPolicy,
   syncOnboardingBriefToAgents,
-  useFeedPolicy,
-  type FeedOperatorStatus,
   type RegisteredFeedAgent,
-} from "./adaptive";
+} from "./adaptive/operatorStore";
+import { isFeedPolicyClearPending, syncFeedPolicy } from "./adaptive/store";
+import { useFeedPolicy } from "./adaptive/useFeedPolicy";
+import type { FeedOperatorStatus } from "./adaptive/types";
 import { botPath } from "@/bots/botPath";
 import { mainBotBridgeStore, useMainBotBridge } from "@/bots/mainBotBridge";
 import { botsNavStore, useBotsNav, type BotsNavState } from "@/bots/botsNav";
@@ -47,8 +46,7 @@ import {
   writeFeedSyncCheckedAt,
 } from "../lib/feedSyncCheck";
 import { inBackground } from "../lib/localFirst/requestLanes";
-import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/useBackgroundDrain";
-import { getConnectorStartupSummary } from "@/lib/connectors/connectorStore";
+import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/backgroundDrainRecord";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import type { ConnectorConnection } from "@/lib/connectors/types";
 import {
@@ -589,6 +587,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     let alive = true;
     void inBackground(async () => {
       const available = CONNECTORS.filter((c) => c.status === "available");
+      const { getConnectorStartupSummary } = await import("@/lib/connectors/connectorStore");
       const connSummary = await getConnectorStartupSummary(tcw).catch(() => ({ ok: false as const }));
       if (!alive) return;
       const byId: Record<string, ConnectorConnection | null | undefined> = {};
