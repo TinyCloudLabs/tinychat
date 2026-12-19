@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.3-beta.0
+
+### Patch Changes
+
+- 4e1d9d7: Answer the meetings connection check and TrustBot history approvals faster.
+
 ## 0.18.2
 
 ### Patch Changes
