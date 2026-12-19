@@ -138,6 +138,7 @@ test("one agent's failed write doesn't stop the others", async () => {
 
 test("upgradeDefaultCardMd upgrades untouched prior defaults and preserves custom, cleared, and mismatched rows", async () => {
   expect(PRIOR_DEFAULT_VERSIONS.has("ce089aab8391")).toBe(true);
+  expect(PRIOR_DEFAULT_VERSIONS.has("edd58e7f7603")).toBe(true);
 
   const priorText = "# old default card.md";
   const priorHash = cardMdVersion(priorText);
