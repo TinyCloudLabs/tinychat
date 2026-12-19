@@ -13,7 +13,7 @@ const text = BOT_VIEW_STRINGS.chatView;
 
 export function ChatViewSetting({ account, api = defaultBotsApi }: { account: string | null; api?: BotsApi }) {
   const [saved, setView] = useSavedChatView(account);
-  const admitted = useBotsAdmitted(account ? api : null);
+  const admitted = useBotsAdmitted(account ? api : null, account);
   const id = useId();
   if (!account || admitted !== true) return null;
   // Admitted accounts default to Bots unless they explicitly chose Classic.

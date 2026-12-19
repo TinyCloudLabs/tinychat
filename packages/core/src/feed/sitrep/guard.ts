@@ -49,6 +49,13 @@ const PATTERNS: ReadonlyArray<[reason: string, pattern: RegExp]> = [
 // this the one place that enforces it.
 const LINK_IN_TEXT = /\bhttps?:[\\/]{2}[^\s<>"'`]+/gi;
 
+/**
+ * Whether the URL parser can take `text` on its own, with no base: it must start with a scheme. The parser first strips
+ * leading control characters and spaces, and tabs and newlines anywhere, so those may stand before or inside it. Almost
+ * every string of a card is plain words, and a refused parse costs a thrown error each.
+ */
+const ABSOLUTE_URL = /^[\u0000-\u0020]*[a-z][a-z0-9+.\-\t\n\r]*:/i;
+
 function parsedLinks(text: string): string[] {
   const out: string[] = [];
   const add = (candidate: string) => {
@@ -58,7 +65,7 @@ function parsedLinks(text: string): string[] {
       // not a link
     }
   };
-  add(text);
+  if (ABSOLUTE_URL.test(text)) add(text);
   for (const match of text.matchAll(LINK_IN_TEXT)) add(match[0].replace(/[.,;:!?)\]}]+$/, ""));
   return out;
 }

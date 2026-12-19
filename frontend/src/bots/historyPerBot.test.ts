@@ -98,7 +98,9 @@ test("Main's grant request remains byte for byte and its cache cannot suppress a
   await ensureSiblingHistoryGrant(tcw, KEY);
   await ensureSiblingHistoryGrant(tcw, KEY);
   await ensureBotHistoryGrant(tcw);
-  expect(fetchSpy).toHaveBeenCalledTimes(4);
+  // One status read serves both grants for the same session token.
+  expect(fetchSpy).toHaveBeenCalledTimes(3);
+  expect(String(fetchSpy.mock.calls[2]?.[0])).toEndWith(`/api/bots/${KEY}/history/grant`);
   expect(delegations).toHaveLength(2);
   expect(delegations[1]?.[1][0]?.path).toBe(SIBLING_DIRECTORY);
 });

@@ -45,9 +45,10 @@ test("replacement grants still reach the bot and node revoke failures log only a
       expect(response.status).toBe(204);
     }
     expect(retirements).toEqual([replaced.cid, replaced.cid, replaced.cid]);
-    expect(pushes).toEqual([
+    // The replaced grant's revoke runs beside the new extend, so only the set of pushes is fixed.
+    expect([...pushes].sort()).toEqual([
       ["extend", active.cid], ["revoke", replaced.cid], ["extend", active.cid], ["extend", active.cid],
-    ]);
+    ].sort());
     const event = "bot_history_replaced_grant_revoke_failed";
     expect(warning.mock.calls).toEqual([
       [JSON.stringify({ event, count: 1 })], [JSON.stringify({ event, count: 2 })],
