@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ExternalLinkIcon, KeyRoundIcon, XIcon } from "lucide-react";
 import { isTauriDesktop, openExternalInTauri } from "./inAppLink";
@@ -7,6 +7,12 @@ import {
   OPENKEY_ORIGIN,
   parseOpenKeyApprovalMessage,
 } from "./openKeyApprovalEmbed";
+import {
+  initialOpenKeyModalState,
+  transitionOpenKeyModal,
+  type OpenKeyModalEvent,
+  type OpenKeyModalPhase,
+} from "./openKeyApprovalMachine";
 
 const DEFAULT_FRAME_HEIGHT = 480;
 const MIN_FRAME_HEIGHT = 320;
@@ -43,7 +49,6 @@ export function OpenKeyApprovalModal({
 }: OpenKeyApprovalModalProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const settledRef = useRef(false);
   const onApprovedRef = useRef(onApproved);
   const onDeclinedRef = useRef(onDeclined);
   const onCloseRef = useRef(onClose);
@@ -51,9 +56,26 @@ export function OpenKeyApprovalModal({
   onDeclinedRef.current = onDeclined;
   onCloseRef.current = onClose;
 
-  const [ready, setReady] = useState(false);
-  const [slow, setSlow] = useState(false);
-  const [frameHeight, setFrameHeight] = useState(DEFAULT_FRAME_HEIGHT);
+  const [modalState, dispatch] = useReducer(
+    transitionOpenKeyModal,
+    requestId,
+    (id) => initialOpenKeyModalState(id, DEFAULT_FRAME_HEIGHT),
+  );
+  const stateRef = useRef<OpenKeyModalPhase>(modalState);
+  const send = useCallback((event: OpenKeyModalEvent): OpenKeyModalPhase => {
+    const next = transitionOpenKeyModal(stateRef.current, event);
+    stateRef.current = next;
+    dispatch(event);
+    return next;
+  }, []);
+  const handleClose = useCallback(() => {
+    send({ type: "close" });
+    onCloseRef.current();
+  }, [send]);
+
+  const ready = modalState.phase === "ready" || modalState.phase === "settled";
+  const slow = modalState.phase === "slow";
+  const frameHeight = modalState.frameHeight;
 
   const parentOrigin = typeof window === "undefined" ? "" : window.location.origin;
   const host = useMemo(() => {
@@ -78,21 +100,27 @@ export function OpenKeyApprovalModal({
   }, [opener]);
 
   useEffect(() => {
-    if (ready) return;
-    const timer = window.setTimeout(() => setSlow(true), READY_TIMEOUT_MS);
+    if (stateRef.current.requestId !== requestId) {
+      send({ type: "reset", requestId, defaultHeight: DEFAULT_FRAME_HEIGHT });
+    }
+  }, [requestId, send]);
+
+  useEffect(() => {
+    if (modalState.phase !== "connecting") return;
+    const timer = window.setTimeout(() => send({ type: "ready_timeout" }), READY_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [ready]);
+  }, [modalState.phase, send]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCloseRef.current();
+        handleClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [handleClose]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -103,29 +131,35 @@ export function OpenKeyApprovalModal({
 
       switch (msg.type) {
         case "openkey:approval:ready":
-          setReady(true);
-          setSlow(false);
+          send({ type: "ready" });
           break;
         case "openkey:approval:resize":
-          setFrameHeight(clampFrameHeight(msg.height));
+          send({ type: "resize", height: clampFrameHeight(msg.height) });
           break;
         case "openkey:approval:close":
-          onCloseRef.current();
+          handleClose();
           break;
-        case "openkey:approval:result":
-          if (settledRef.current) return;
-          settledRef.current = true;
-          if (msg.outcome === "approved") {
-            onApprovedRef.current(msg.code ?? msg.shortCode ?? msg.fullCode);
-          } else {
-            onDeclinedRef.current();
+        case "openkey:approval:result": {
+          const wasSettled = stateRef.current.phase === "settled";
+          const next = send({
+            type: "result",
+            outcome: msg.outcome,
+            ...(msg.outcome === "approved" ? { code: msg.code ?? msg.shortCode ?? msg.fullCode } : {}),
+          });
+          if (!wasSettled && next.phase === "settled") {
+            if (next.outcome === "approved") {
+              onApprovedRef.current(next.code);
+            } else {
+              onDeclinedRef.current();
+            }
           }
           break;
+        }
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [openkeyOrigin, requestId]);
+  }, [openkeyOrigin, requestId, send, handleClose]);
 
   if (typeof document === "undefined") return null;
 
@@ -142,7 +176,7 @@ export function OpenKeyApprovalModal({
       data-openkey-approval-backdrop=""
       className="fixed inset-0 z-[80] flex items-end justify-center bg-black/45 sm:items-center sm:p-4"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) handleClose();
       }}
     >
       <div
@@ -172,7 +206,7 @@ export function OpenKeyApprovalModal({
               ref={closeButtonRef}
               type="button"
               aria-label="Close OpenKey approval"
-              onClick={onClose}
+              onClick={handleClose}
               className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.08]"
             >
               <XIcon aria-hidden className="size-4" />
