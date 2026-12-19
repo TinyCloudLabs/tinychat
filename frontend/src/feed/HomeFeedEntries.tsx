@@ -1392,7 +1392,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const entries = snapshot?.entries ?? [];
     const current = typedContexts(entries, snapshot?.sitrep, clock);
     const retained = new Map<string, ReturnType<typeof current>>();
-    const cardKey = (candidate: HomeFeedEntry) => JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId]);
+    const cardKeys = new Map<HomeFeedEntry, string>();
+    const cardKey = (candidate: HomeFeedEntry) => {
+      let key = cardKeys.get(candidate);
+      if (key === undefined) { key = JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId]); cardKeys.set(candidate, key); }
+      return key;
+    };
     // How many current entries each card has, and which entries are current: the fallback below can be skipped for a
     // current entry that is the only one of its card and has no related entries (it would rebuild the same set).
     const perCard = new Map<string, number>();
@@ -1526,9 +1531,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     }
     const replaces = (newer: HomeFeedEntry, older: HomeFeedEntry) => {
       if (newer === older || newer.state.card.revision <= older.state.card.revision) return false;
+      // `expired` last: for an older typed revision it has to project the card beside the whole Feed.
       return lineageKey(newer) === lineageKey(older)
-        || expired(older)
-        || (isTypedPayload(older) && closesRecord(newer));
+        || (isTypedPayload(older) && closesRecord(newer))
+        || expired(older);
     };
     return all.filter((entry) => {
       const peers = groups.get(`${entry.source.sourceId}\0${entry.state.card.cardId}`);

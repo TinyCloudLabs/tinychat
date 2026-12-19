@@ -11,6 +11,7 @@ import { BotAvatar, MAIN_BOT } from "./BotAvatar";
 import { botChatApi as defaultChatApi, type BotChatApi } from "./botChatApi";
 import type { BotMessage, BotsApi } from "./botsApi";
 import type { CreateBotInput } from "./botRosterApi";
+import { conversationCopy } from "./conversationCopy";
 import type { ColourId, ShapeId } from "./botShapes";
 import { BotView, type MainBotControls, type ViewBot } from "./BotView";
 import { SIBLING_BOT_KEY } from "./botHistoryPath";
@@ -63,6 +64,8 @@ export interface BotHistoryAccess {
   authorize(onApproval?: (waiting: boolean) => void): Promise<void>;
   /** Hands the backend this bot's permission to save into its own directory; never asks the owner. */
   grant(key: string, bot?: ControllerBot): Promise<void>;
+  /** True when this session already granted the bot, so its conversation can be listed while the grant is checked. */
+  granted?(key: string, bot?: ControllerBot): Promise<boolean>;
   /** Whether this bot's history is saved at all; omitted means every bot's is. A bot that saves none is never authorised, granted, read or asked for a notice. */
   saves?(key: string, bot?: ControllerBot): boolean;
   read(key: string, signal?: AbortSignal, onListed?: () => void, bot?: ControllerBot): Promise<BotMessage[]>;
@@ -186,13 +189,19 @@ export function BotsChat<Bot extends ControllerBot>({
       await history.grant(key, bot);
       return true;
     };
-    const listConversation: NonNullable<BotChatSource["listConversation"]> = async (signal, onSnapshot) => {
-      // The service can read its journal without waking the sandbox once the history grant arrives.
+    const listRecent = (signal?: AbortSignal) => chatApi.listConversation
+      ? chatApi.listConversation(key, signal)
+      : chatApi.listMessages(key, signal).then((messages) => ({ messages, activity: [] }));
+    const listConversation: NonNullable<BotChatSource["listConversation"]> = async (signal, onSnapshot, onRecent) => {
+      // A bot granted before reads its journal without waking the sandbox, so its recent conversation
+      // shows while the grant is checked and the archive opens. A first grant still comes before the list.
+      const early = !history || history.saves?.(key, bot) === false || await history.granted?.(key, bot).catch(() => false)
+        ? listRecent(signal)
+        : undefined;
+      early?.then((local) => { if (!signal?.aborted) onRecent?.(local); }, () => {});
       const canReadArchive = prepared ?? await authorize();
       signal?.throwIfAborted();
-      const local = chatApi.listConversation
-        ? await chatApi.listConversation(key, signal)
-        : { messages: await chatApi.listMessages(key, signal), activity: [] };
+      const local = await (early?.catch(() => listRecent(signal)) ?? listRecent(signal));
       if (!canReadArchive) return local;
       const archived = await history!.read(key, signal, () => onSnapshot?.(local), bot);
       return { ...local, messages: [...new Map([...archived, ...local.messages].map((message) => [message.id, message])).values()] };
@@ -200,11 +209,13 @@ export function BotsChat<Bot extends ControllerBot>({
     return {
       list: async (signal) => (await listConversation(signal)).messages,
       listConversation,
+      // A bot that saves no history keeps none on this device either.
+      copy: account && history && history.saves?.(key, bot) !== false ? conversationCopy(account, key) : undefined,
       send: (text, onEvent, signal, options) => chatApi.send(key, text, onEvent, signal, options),
       prepare: async () => { prepared = await authorize(); },
       onNoReply: key === "main" ? () => refreshRequests.current() : undefined,
     };
-  }, [chatApi, history, controller.roster]);
+  }, [account, chatApi, history, controller.roster]);
   const chats = useBotChats(sourceFor);
   useEffect(() => { onChats?.(chats); }, [chats, onChats]);
   useEffect(() => () => onChats?.(null), [onChats]);

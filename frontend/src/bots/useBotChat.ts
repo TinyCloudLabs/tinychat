@@ -7,6 +7,7 @@ import { isDeclinedReply } from "./askText";
 import type { BotConversation } from "./botChatApi";
 import { BotsNoReply, type AccessOffer, type BotActivity, type BotMessage, type BotStep, type MainEvent, type SendOptions } from "./botsApi";
 import { chatFailure, historyFailure } from "./chatFailure";
+import { turnMessageId, withRecent, type ConversationCopy } from "./conversationCopy";
 import { measureReply } from "./replyTiming";
 import type { ReadArea } from "./trustbotReadAreas";
 import type { AppReply, ChatLine, MainChatState, MainTurn } from "./useMainChat";
@@ -35,11 +36,17 @@ const appMark = (reply: AppReply | undefined, continuation?: true) => reply
 /** How the view reaches one bot. */
 export interface BotChatSource {
   list(signal?: AbortSignal): Promise<BotMessage[]>;
-  /** May release the recent conversation once both its messages and all archive keys are fixed. */
-  listConversation?(signal?: AbortSignal, onSnapshot?: (recent: BotConversation) => void): Promise<BotConversation>;
+  /**
+   * May release the recent conversation once both its messages and all archive keys are fixed.
+   * `onRecent` shows the recent conversation while the archive is still opening; `onSnapshot` marks the point
+   * where the archive's keys are fixed, so a new send can no longer appear partway through the read.
+   */
+  listConversation?(signal?: AbortSignal, onSnapshot?: (recent: BotConversation) => void, onRecent?: (recent: BotConversation) => void): Promise<BotConversation>;
   send(text: string, onEvent: (event: MainEvent) => void, signal?: AbortSignal, options?: SendOptions): Promise<void>;
   /** Runs before each send, ahead of the earlier messages (the history permission, for instance). */
   prepare?(): Promise<void>;
+  /** This device's sealed copy of the conversation, shown until the first read answers. Absent: none is kept. */
+  copy?: ConversationCopy;
   /** Called when an app-originated reply got 409 no_reply (already delivered elsewhere). */
   onNoReply?(): void;
 }
@@ -110,6 +117,10 @@ interface Entry {
   activity: ActivityItem[];
   appReplies: AppReply[];
   cleared: number;
+  /** The conversation as last loaded, with the turns finished since: what this device's copy holds. */
+  kept?: BotConversation;
+  /** Turns finished here that no load has brought yet: the owner's message, then the bot's. */
+  finished: [BotMessage, BotMessage][];
 }
 
 interface TurnOptions {
@@ -162,7 +173,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
   const entry = (key: string): Entry => {
     let found = entries.get(key);
     if (!found) {
-      found = { state: EMPTY, history: null, turn: null, draft: "", activity: NO_ACTIVITY, appReplies: [], cleared: 0 };
+      found = { state: EMPTY, history: null, turn: null, draft: "", activity: NO_ACTIVITY, appReplies: [], cleared: 0, finished: [] };
       entries.set(key, found);
     }
     return found;
@@ -226,13 +237,35 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
           target.activity = [...anchored, ...live];
           update(key, (current) => ({ ...current, history, lines: [...listed, ...pending] }));
         };
+        // Shown only: a send still waits for the snapshot of the service's own copy.
+        let copied: BotConversation | null = null;
+        let answered = false;
+        if (source.copy && !target.kept) {
+          void source.copy.read().then((copy) => {
+            if (!copy || answered || generation !== target.cleared) return;
+            copied = copy;
+            install(copy, "loading");
+          }, () => {});
+        }
+        const showRecent = (recent: BotConversation) => {
+          if (!recent.messages.length && !recent.activity.length) return;
+          answered = true;
+          install(copied && recent.messages.length ? withRecent(copied, recent) : recent, "loading");
+        };
         const result = source.listConversation
           ? await source.listConversation(signal, (recent) => {
-              if (recent.messages.length || recent.activity.length) install(recent, "loading");
+              showRecent(recent);
               release();
-            })
+            }, showRecent)
           : { messages: await source.list(signal), activity: [] };
+        answered = true;
         install(result, "loaded");
+        if (signal.aborted || generation !== target.cleared) return;
+        // A turn that finished during the read may not be in it.
+        const ids = new Set(result.messages.map((message) => message.id));
+        target.finished = target.finished.filter(([, reply]) => !ids.has(reply.id));
+        target.kept = { ...result, messages: [...result.messages, ...target.finished.flat()] };
+        source.copy?.write(target.kept);
       } catch (cause) {
         if (signal.aborted) return;
         const history = historyFailure(cause);
@@ -328,6 +361,20 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
             unseen: state.unseen || viewing !== key,
           }));
           settleActivity(key, userId);
+          const at = new Date().toISOString();
+          const turn: [BotMessage, BotMessage] = [
+            {
+              id: turnMessageId(event.messageId), role: "user", text, at,
+              ...(appReply ? { origin: "app" as const, decision: appReply.decision, ...(appReply.secret ? { secret: appReply.secret } : {}) }
+                : continuation ? { origin: "app" as const, decision: "access_granted" as const } : {}),
+            },
+            { id: event.messageId, role: "bot", text: reply, at },
+          ];
+          target.finished.push(turn);
+          if (target.kept) {
+            target.kept = { ...target.kept, messages: [...target.kept.messages, ...turn] };
+            source.copy?.write(target.kept);
+          }
         } else setTurn(key, (turn) => ({ ...turn, state: "error", error: event.code }));
       };
       for (let attempt = 0; ; attempt++) {
@@ -402,6 +449,9 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
       target.awaitingResume = false;
       target.history = Promise.resolve();
       target.snapshot = undefined;
+      target.finished = [];
+      target.kept = { messages: [], activity: [] };
+      sourceFor(key).copy?.write(target.kept);
       update(key, (state) => ({ ...state, lines: [], turn: null, history: "loaded", followUps: [] }));
       setActivity(key, NO_ACTIVITY);
     },

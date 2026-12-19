@@ -38,7 +38,7 @@ export function ChatSlot({ classic, account, tcw, active, onReconnect, api = def
   const [saved] = useSavedChatView(account);
   // Admitted accounts default to Bots unless they explicitly switched back to Classic in Settings.
   const wantsBots = account !== null && saved !== "classic";
-  const admitted = useBotsAdmitted(wantsBots ? api : null);
+  const admitted = useBotsAdmitted(wantsBots ? api : null, account);
   const bots = wantsBots && admitted === true;
   const classicActive = !wantsBots || admitted === false;
   useEffect(() => {

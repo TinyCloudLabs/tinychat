@@ -16,7 +16,7 @@ import { BOTS_STRINGS } from "./botsStrings";
 import { bindBotHistoryContext, checkBotHistoryContext, isContextBindingOf } from "./historyContext";
 
 /** Records fetched and decrypted at once. Each decrypt is a round trip to the node (TC-3054). */
-export const HISTORY_READ_CONCURRENCY = 4;
+export const HISTORY_READ_CONCURRENCY = 8;
 
 export interface BotHistoryContextReport {
   /** Records whose full record context was present and matched. */
