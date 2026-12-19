@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./feed/ranker": {
+      "bun": "./src/feed/ranker/index.ts",
+      "types": "./dist/feed/ranker/index.d.ts",
+      "import": "./dist/feed/ranker/index.js"
+    },
     "./feed/sitrep": {
       "bun": "./src/feed/sitrep/index.ts",
       "types": "./dist/feed/sitrep/index.d.ts",
