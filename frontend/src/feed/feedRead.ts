@@ -203,6 +203,13 @@ async function pagedRows(database: FeedReadDatabase, sql: string, kinds: readonl
   return { rows, tally: currentTally, after, before };
 }
 
+export interface AgentCursorCheckpoint {
+  outputAfter: number[];
+  outputTally: unknown[];
+  responsesAfter: number[];
+  responsesTally: unknown[];
+}
+
 export interface AgentRead {
   /** The newest stored revision of each card, newest first (`listFeedCards`). */
   cards: FeedCard[];
@@ -219,6 +226,8 @@ export interface AgentRead {
   /** The output tally, then the responses tally. */
   tally: unknown[];
   complete: boolean;
+  /** True when the warm delta checkpoint matched (zero rows fetched, zero Zod parses). */
+  unchanged?: boolean;
 }
 
 const sameIdentity = (a: FeedCardIdentity, b: FeedCardIdentity) => a.cardId === b.cardId && a.revision === b.revision && a.issuanceId === b.issuanceId;
@@ -236,16 +245,79 @@ export function readAgent(output: FeedReadDatabase, responses: FeedReadDatabase)
   return new AgentHistoryReader(output, responses).read();
 }
 
+function talliesMatch(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((val, i) => val === b[i]);
+}
+
+async function probeDeltaUnchanged(
+  database: FeedReadDatabase,
+  sql: string,
+  kinds: readonly string[],
+  after: number[],
+  expectedTally: unknown[],
+): Promise<{ unchanged: boolean; tally: unknown[] }> {
+  const result = unwrap(await database.query(sql, after));
+  let hasData = false;
+  let tally: unknown[] = [];
+  for (const row of result.rows as unknown[][]) {
+    if (kinds.includes(String(row[0]))) {
+      hasData = true;
+      break;
+    }
+    tally = row;
+  }
+  const offset = kinds.length === 2 ? 7 : 2;
+  const trimmedTally = tally.slice(offset, offset + expectedTally.length);
+  return {
+    unchanged: !hasData && talliesMatch(trimmedTally, expectedTally),
+    tally: trimmedTally,
+  };
+}
+
 /** Keeps append cursors and validated rows for the life of the signed-in feed. */
 export class AgentHistoryReader {
   private outputRows?: HistoryRows & { index: ReturnType<typeof indexOutput> };
   private responseRows?: HistoryRows & { index: ReturnType<typeof indexResponses> };
   private projection?: AgentRead;
   private pending?: { recentOnly: boolean; run: Promise<AgentRead> };
+  private warmCursor?: AgentCursorCheckpoint;
 
   constructor(private readonly output: FeedReadDatabase, private readonly responses: FeedReadDatabase) {}
 
   get reading(): boolean { return this.pending !== undefined; }
+
+  setWarmCursor(checkpoint: AgentCursorCheckpoint | undefined): void {
+    if (this.outputRows || this.responseRows || !checkpoint) return;
+    if (
+      !Array.isArray(checkpoint.outputAfter) || checkpoint.outputAfter.length !== 2
+      || !Array.isArray(checkpoint.outputTally) || checkpoint.outputTally.length !== OUTPUT_TALLY.length
+      || !Array.isArray(checkpoint.responsesAfter) || checkpoint.responsesAfter.length !== 1
+      || !Array.isArray(checkpoint.responsesTally) || checkpoint.responsesTally.length !== RESPONSES_TALLY.length
+    ) return;
+    this.warmCursor = checkpoint;
+  }
+
+  exportCursor(): AgentCursorCheckpoint | null {
+    if (this.projection?.unchanged && this.warmCursor) return this.warmCursor;
+    if (!this.outputRows || !this.responseRows || !this.projection?.complete) return null;
+    if (this.outputRows.before.some((c) => c !== null) || this.responseRows.before.some((c) => c !== null)) return null;
+    return {
+      outputAfter: this.outputRows.after.slice(),
+      outputTally: this.outputRows.tally.slice(7, 7 + OUTPUT_TALLY.length),
+      responsesAfter: this.responseRows.after.slice(),
+      responsesTally: this.responseRows.tally.slice(2, 2 + RESPONSES_TALLY.length),
+    };
+  }
+
+  /** Hydrate full rows if a prior read hit the warm-cursor unchanged fast path. */
+  ensureFull(): Promise<AgentRead> {
+    if (this.outputRows && this.responseRows && this.projection && !this.projection.unchanged) {
+      return Promise.resolve(this.projection);
+    }
+    this.warmCursor = undefined;
+    return this.read(false);
+  }
 
   read(recentOnly = false): Promise<AgentRead> {
     if (this.pending) {
@@ -258,6 +330,29 @@ export class AgentHistoryReader {
   }
 
   private async refresh(recentOnly: boolean): Promise<AgentRead> {
+    if (!this.outputRows && !this.responseRows && this.warmCursor && !recentOnly) {
+      const cp = this.warmCursor;
+      const [outProbe, resProbe] = await Promise.all([
+        probeDeltaUnchanged(this.output, OUTPUT_SQL, ["c", "h"], cp.outputAfter, cp.outputTally),
+        probeDeltaUnchanged(this.responses, RESPONSES_SQL, ["r"], cp.responsesAfter, cp.responsesTally),
+      ]);
+      if (outProbe.unchanged && resProbe.unchanged) {
+        const sentinel: AgentRead = {
+          cards: [],
+          history: [],
+          responses: [],
+          handling: () => undefined,
+          payload: () => undefined,
+          cardState: () => undefined,
+          tally: [...outProbe.tally, ...resProbe.tally],
+          complete: true,
+          unchanged: true,
+        };
+        return this.projection = sentinel;
+      }
+      // Either new rows arrived or a tally rolled back: drop warm cursor and hydrate cleanly.
+      this.warmCursor = undefined;
+    }
     const [outputRead, responsesRead] = await Promise.all([
       pagedRows(this.output, OUTPUT_SQL, ["c", "h"], this.outputRows, recentOnly),
       pagedRows(this.responses, RESPONSES_SQL, ["r"], this.responseRows, false),
@@ -268,7 +363,7 @@ export class AgentHistoryReader {
     // Build both indexes before advancing either cursor so a failed read can retry.
     const output = this.outputRows?.rows === outputRead.rows ? this.outputRows.index : indexOutput(outputRead);
     const responses = this.responseRows?.rows === responsesRead.rows ? this.responseRows.index : indexResponses(responsesRead);
-    const previous = this.projection;
+    const previous = this.projection && !this.projection.unchanged ? this.projection : undefined;
     const projection = previous && this.outputRows?.index === output && this.responseRows?.index === responses
       ? (complete === previous.complete && JSON.stringify(tally) === JSON.stringify(previous.tally) ? previous : { ...previous, complete, tally })
       : projectAgent(output, responses, tally, complete);

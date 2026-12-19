@@ -213,7 +213,8 @@ export default defineConfig(({ command, mode }) => {
       transformIndexHtml(_html, ctx) {
         if (isCallPromptPage(ctx)) return;
         const env = loadEnv(mode, rootDir, "VITE_");
-        const origins = [env.VITE_TINYCLOUD_HOST, env.VITE_BACKEND_URL].flatMap((value) => {
+        const openkeyOrigin = env.VITE_OPENKEY_HOST || "https://openkey.so";
+        const origins = [env.VITE_TINYCLOUD_HOST, env.VITE_BACKEND_URL, openkeyOrigin].flatMap((value) => {
           try { return value ? [new URL(value).origin] : []; } catch { return []; }
         });
         // The SDK's fetches are CORS without credentials: `crossorigin` makes the preconnected socket the one they use.
