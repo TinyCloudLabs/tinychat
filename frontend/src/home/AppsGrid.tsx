@@ -5,7 +5,7 @@
 // cards under a pointer. Presentational; AppsPage feeds it the registry and the account's pins.
 import { useRef, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRightIcon, PinIcon, PlusIcon } from "lucide-react";
+import { ArrowUpRightIcon, GlobeIcon, PinIcon, PlusIcon } from "lucide-react";
 
 import { AppTileIcon, type GlyphId } from "@/apps/icons";
 import { PinToast, usePinToast } from "@/apps/PinToast";
@@ -17,6 +17,7 @@ import {
   APPS_SECTION_PINNED_NOTE,
   APPS_SECTION_SECURITY,
   APPS_SECTION_WORKSPACE,
+  OPEN_SITE_TITLE,
   pinApp,
   unpinApp,
 } from "@/apps/strings";
@@ -46,6 +47,8 @@ export interface GridTile {
 
 /** Wider column on desktop so 3-column category rows never truncate captions. */
 const LAUNCHER_COLUMN = "mx-auto w-full max-w-[52rem] px-4 medium:px-6 expanded:px-8";
+
+const HEADER_ACTION = "tap-transparent inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** How long a touch rests on a tile before it pins or unpins the app. */
 export const LONG_PRESS_MS = 500;
@@ -95,9 +98,11 @@ export interface AppsGridProps {
   onUnpin: (pin: PinId) => void;
   /** Shows Add an app in the header (ONE_ADD_APP_ENABLED). */
   addApp: boolean;
+  /** Shows Open a site in the header. */
+  openSite?: boolean;
 }
 
-export function AppsGrid({ tiles, pins, canPin, onPin, onUnpin, addApp }: AppsGridProps) {
+export function AppsGrid({ tiles, pins, canPin, onPin, onUnpin, addApp, openSite = false }: AppsGridProps) {
   const [message, showMessage] = usePinToast();
   // The tap that ends a long press opens nothing, wherever it lands: pinning adds/updates the Pinned shelf above the
   // directory, so the finger is often over another card by then. Infinity while that finger is still down (its release
@@ -127,21 +132,28 @@ export function AppsGrid({ tiles, pins, canPin, onPin, onUnpin, addApp }: AppsGr
     .filter((tile): tile is GridTile => tile !== undefined);
   const groups = categorizeTiles(tiles);
 
-  const addAppAction = addApp ? (
-    <Link
-      to={PATHS.addApp}
-      className="tap-transparent inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <PlusIcon aria-hidden className="size-3.5 text-muted-foreground" />
-      <span>{ADD_APP_TITLE}</span>
-    </Link>
+  const headerActions = addApp || openSite ? (
+    <div className="flex shrink-0 items-center gap-2">
+      {openSite ? (
+        <Link to={PATHS.openSite} className={HEADER_ACTION}>
+          <GlobeIcon aria-hidden className="size-3.5 text-muted-foreground" />
+          <span>{OPEN_SITE_TITLE}</span>
+        </Link>
+      ) : null}
+      {addApp ? (
+        <Link to={PATHS.addApp} className={HEADER_ACTION}>
+          <PlusIcon aria-hidden className="size-3.5 text-muted-foreground" />
+          <span>{ADD_APP_TITLE}</span>
+        </Link>
+      ) : null}
+    </div>
   ) : undefined;
 
   let animIndex = 0;
 
   return (
     <div className="relative h-full overflow-y-auto" data-scroll-root>
-      <PageHeader title={APPS_LAUNCHER_TITLE} className={LAUNCHER_COLUMN} trailing={addAppAction} />
+      <PageHeader title={APPS_LAUNCHER_TITLE} className={LAUNCHER_COLUMN} trailing={headerActions} />
       <div
         className={`${LAUNCHER_COLUMN} flex flex-col gap-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2`}
         onPointerDownCapture={() => { swallowTapUntil.current = 0; }}
