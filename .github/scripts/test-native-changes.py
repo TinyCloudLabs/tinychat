@@ -128,6 +128,46 @@ class NativeInputsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(output.read_text(), f"native={native}\nfrontend={frontend}\n")
 
+    def test_merge_queue_and_push_inputs(self):
+        # A merge-queue entry selects macOS work by the same path rules as a PR and
+        # always keeps the required frontend suite; pushes select everything.
+        script = textwrap.dedent(WORKFLOW.read_text().split("        run: |\n", 1)[1])
+        cases = [
+            ("merge_group", "native", "backend/src/health.ts", "false", "true"),
+            ("merge_group", "native", "docs/deployment.md", "false", "true"),
+            ("merge_group", "native", "frontend/src/App.tsx", "true", "true"),
+            ("merge_group", "native", "README.md", "true", "true"),
+            ("merge_group", "desktop", "backend/src/health.ts", "false", "true"),
+            ("merge_group", "desktop", "desktop/src-tauri/Cargo.lock", "true", "true"),
+            ("merge_group", "desktop", "mobile/ios/App/Package.resolved", "false", "true"),
+            ("merge_group", "mobile", "mobile/ios/App/Package.resolved", "true", "true"),
+            ("merge_group", "mobile", "desktop/src-tauri/Cargo.lock", "false", "true"),
+            ("merge_group", "metal", "desktop/src-tauri/Cargo.lock", "true", "true"),
+            ("merge_group", "metal", "frontend/src/App.tsx", "false", "true"),
+            ("merge_group", "webkit", "frontend/src/index.css", "true", "true"),
+            ("merge_group", "webkit", "desktop/src-tauri/Cargo.lock", "false", "true"),
+            ("push", "native", "backend/src/health.ts", "true", "true"),
+            ("push", "desktop", "docs/deployment.md", "true", "true"),
+            ("push", "metal", "backend/src/health.ts", "true", "true"),
+        ]
+        with tempfile.TemporaryDirectory(prefix="native-input-fixtures-") as directory:
+            cwd = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            stream = bytearray(b"commit refs/heads/base\nmark :1\ncommitter CI <ci@example.invalid> 1 +0000\ndata 4\nbase\n\n")
+            for index, (_, _, path, _, _) in enumerate(cases, 2):
+                stream.extend(f"commit refs/heads/case{index}\ncommitter CI <ci@example.invalid> 2 +0000\ndata 4\ncase\nfrom :1\nM 100644 inline {json.dumps(path)}\ndata 1\nx\n\n".encode())
+            subprocess.run(["git", "fast-import", "--quiet"], cwd=cwd, input=stream, check=True)
+            for index, (event, component, path, native, frontend) in enumerate(cases, 2):
+                with self.subTest(event=event, component=component, path=path):
+                    output = cwd / "output"
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=cwd, env={
+                        **os.environ, "EVENT": event, "COMPONENT": component, "BASE": "base", "HEAD": f"case{index}",
+                        "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(cwd / "summary"),
+                    }, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(), f"native={native}\nfrontend={frontend}\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voiceprint-renewal-write"
+description = "Enables the voiceprint_renewal_write command without any pre-configured scope."
+commands.allow = ["voiceprint_renewal_write"]
+
+[[permission]]
+identifier = "deny-voiceprint-renewal-write"
+description = "Denies the voiceprint_renewal_write command without any pre-configured scope."
+commands.deny = ["voiceprint_renewal_write"]

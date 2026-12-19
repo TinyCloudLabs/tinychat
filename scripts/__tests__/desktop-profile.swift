@@ -1,0 +1,78 @@
+
+// Executed with the trusted profile resolver and -DPROFILE_TEST on unsigned macOS CI.
+// This process has no Apple credentials, Keychain access or network dependency.
+#if PROFILE_TEST
+import Foundation
+import CryptoKit
+
+private func profileTests() async throws {
+    let key = P256.Signing.PrivateKey()
+    let jwt = try Connect(signer: key, keyID: "test", issuer: "example").token().split(separator: ".")
+    let input = Data(jwt.prefix(2).joined(separator: ".").utf8)
+    let encoded = jwt[2].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    let signature = try P256.Signing.ECDSASignature(rawRepresentation: Data(base64Encoded: encoded + "==")!)
+    precondition(key.publicKey.isValidSignature(signature, for: input))
+
+    typealias JSON = [String: Any]
+    let teamID = "ABCDE12345", identifier = "xyz.tinycloud.exo"
+    let cert = Data([1, 2, 3]), other = Data([4, 5, 6])
+    func profile(_ app: String = identifier, leaf: Data = cert, expiry: Date = .distantFuture, team: String = teamID) throws -> JSON {
+        let plist: JSON = ["ProvisionsAllDevices": true, "ExpirationDate": expiry, "DeveloperCertificates": [leaf],
+                           "Entitlements": ["com.apple.application-identifier": "\(teamID).\(app)", "com.apple.developer.team-identifier": team]]
+        let bytes = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        return ["id":"profile", "attributes":["profileState":"ACTIVE", "profileType":"MAC_APP_DIRECT", "profileContent":bytes.base64EncodedString()]]
+    }
+    let valid = try profile(), expired = try profile(expiry: .distantPast)
+    let wrong = try [profile("another.app"), profile(leaf: other), profile(team: "ZZZZZ99999"), expired]
+    let bundle: JSON = ["id":"mac", "attributes":["identifier":identifier, "platform":"UNIVERSAL"]]
+    func certificateRow(_ id: String, _ der: Data) -> JSON {
+        ["id":id, "attributes":["certificateType":"DEVELOPER_ID_APPLICATION_G2", "certificateContent":der.base64EncodedString()]]
+    }
+    var writes = 0
+    func exercise(existing: [JSON], bundles: [JSON] = [bundle], issued: JSON = valid, includeSigner: Bool = true) async throws -> Data {
+        let provisioner = Provisioner(team: teamID, certificate: cert, request: { path, query, body in
+            var rows: [JSON], links: JSON = [:]
+            switch path {
+            case "bundleIds": rows = bundles
+            case "bundleIds/mac/profiles":
+                if query.contains(URLQueryItem(name:"cursor", value:"second")) { rows = existing }
+                else { rows = wrong; links["next"] = "https://example.invalid/ignored?cursor=second" }
+            case "certificates":
+                rows = [certificateRow("old", other)]
+                if includeSigner { rows.append(certificateRow("current", cert)) }
+            case "profiles":
+                let request = try JSONSerialization.jsonObject(with: body!) as! JSON
+                let data = request["data"] as! JSON
+                let relationships = data["relationships"] as! JSON
+                let ids = (relationships["certificates"] as! JSON)["data"] as! [[String:String]]
+                let app = (relationships["bundleId"] as! JSON)["data"] as! [String:String]
+                precondition(ids == [["type":"certificates", "id":"current"]] && app == ["type":"bundleIds", "id":"mac"])
+                precondition((data["attributes"] as! JSON)["profileType"] as? String == "MAC_APP_DIRECT")
+                writes += 1
+                return try JSONSerialization.data(withJSONObject: ["data":issued])
+            default: fatalError("Unexpected operation")
+            }
+            precondition(body == nil)
+            return try JSONSerialization.data(withJSONObject: ["data":rows, "links":links])
+        }, decodeCMS: { $0 })
+        return try await provisioner.resolve()
+    }
+    let reused = try await exercise(existing: [valid])
+    precondition(writes == 0)
+    let issued = try await exercise(existing: [])
+    precondition(writes == 1 && reused == issued)
+    for bundles in [[], [bundle, bundle]] {
+        do { _ = try await exercise(existing: [], bundles: bundles); fatalError("Missing or ambiguous App ID accepted") }
+        catch is ProvisionError {}
+    }
+    do { _ = try await exercise(existing: [], includeSigner: false); fatalError("Mismatched signing identity accepted") }
+    catch is ProvisionError {}
+    precondition(writes == 1)
+    for mismatch in wrong {
+        do { _ = try await exercise(existing: [], issued: mismatch); fatalError("Invalid issued profile accepted") }
+        catch is ProvisionError {}
+    }
+    print("Developer ID: signed token, profile reuse, issuance, certificate binding, team, App ID and expiry checks passed")
+}
+try await profileTests()
+#endif

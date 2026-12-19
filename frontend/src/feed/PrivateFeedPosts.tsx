@@ -6,6 +6,7 @@ import { type NavBot, useBotsNav } from "@/bots/botsNav";
 import { mainBotBridgeStore, useMainBotBridge } from "@/bots/mainBotBridge";
 import { Button } from "@/components/ui/button";
 import { cardClass, focusRing } from "./cardKit";
+import { splitPyramidBody } from "./pyramidCard";
 import { requestFeedPosts, type FeedPostsRequest } from "./feedPostsApi";
 import { PrivateFeedConflict } from "./privateFeedRequest";
 
@@ -216,10 +217,14 @@ function PrivateCard({ post, bot, blocked, save, condensed }: { post: Post; bot?
   const details = useId();
   const pending = post.state === "pending";
   const { label, icon: TopicIcon, layout } = readingFormats[post.topic];
-  // A long recap should leave room for the rest of the Feed. Never approve a truncated draft.
+  // Pyramid preview: keep non-condensed cards glanceable (point -> supporting facts) and unfold on tap.
+  // Never approve a truncated draft.
   const body = post.body.replace(/\r\n?/g, "\n");
-  const preview = condensed ? body : Array.from(body.split("\n", 6).join("\n")).slice(0, 420).join("");
-  const clipped = !reading && preview !== body;
+  const split = condensed ? null : splitPyramidBody(body, { title: post.title });
+  const pyramidTrimmed = Boolean(split?.more);
+  const rawPreview = condensed ? body : (pyramidTrimmed ? split!.visible : Array.from(body.split("\n", 6).join("\n")).slice(0, 420).join(""));
+  const hasMore = !condensed && (pyramidTrimmed || rawPreview !== body);
+  const clipped = !reading && hasMore;
   const date = new Date(post.publishedAt ?? post.createdAt);
   const byline = (
     <PrivateFeedByline bot={bot} compact={condensed} kind={pending ? "For review" : undefined}>
@@ -245,8 +250,8 @@ function PrivateCard({ post, bot, blocked, save, condensed }: { post: Post; bot?
         {(!condensed || reading) && <>
           <div className={layout}>
             {!condensed && <h3 dir="auto" className={`leading-snug ${post.topic === "article" ? "font-display text-2xl font-medium" : "text-lg font-semibold"}`}>{post.title}</h3>}
-            <p dir="auto" className="mt-1.5 max-w-prose whitespace-pre-wrap text-base leading-relaxed">{clipped ? `${preview}…` : body}</p>
-            {preview !== body && <button type="button" className={quiet} aria-expanded={reading} onClick={() => setReading(!reading)}>
+            <p dir="auto" className="mt-1.5 max-w-prose whitespace-pre-wrap text-base leading-relaxed">{clipped ? `${rawPreview}…` : body}</p>
+            {hasMore && <button type="button" className={quiet} aria-expanded={reading} onClick={() => setReading(!reading)}>
               {reading ? "Show less" : "Read full post"}
             </button>}
           </div>

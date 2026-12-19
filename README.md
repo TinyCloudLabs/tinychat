@@ -27,12 +27,13 @@ contact sheet.
 
 `mobile.yml`, `desktop.yml`, `transcript-eval.yml` and `frontend.yml` always report
 their aggregate checks: **Mobile checks**, **Desktop checks**, **Metal checks** and
-**WebKit checks**. A skipped native job is accepted only on a pull request whose
-input detector succeeded and found no matching paths. Failed, cancelled or
+**WebKit checks**. A skipped native job is accepted only on a pull request or
+merge-queue entry whose input detector succeeded and found no matching paths. Failed, cancelled or
 unexpectedly skipped builds fail the aggregate check; existing job names remain
 unchanged.
 
-`.github/workflows/native-changes.yml` compares the whole PR with its merge base,
+`.github/workflows/native-changes.yml` compares the whole PR with its merge base
+(a merge-queue entry with the queue's base commit),
 including deleted files and both sides of renames. Native inputs include all of
 `mobile/`, `desktop/`, `ios/`, `android/`, `frontend/`, `packages/`, `patches/`,
 `scripts/`, `test/`, `.github/`, `agent-skills/` and `agent-setup/`. Every root-level
@@ -48,14 +49,15 @@ Swift/Rust-only, backend-source-only and documentation-only PRs skip WebKit.
 Run the real-git input fixtures with
 `python3 .github/scripts/test-native-changes.py`; PR input jobs run them too.
 
-All macOS checks run without path selection on `merge_group`, every push to
-`main` or `release/**`, and the repository's `exo-desktop@*`,
+Merge-queue entries select macOS work with the same rules, so an entry with no
+native input leaves the shared macOS runners to releases; the full frontend suite
+still runs there because it is a required check. All macOS checks run without path
+selection on every push to `main` or `release/**`, and the repository's `exo-desktop@*`,
 `@tinychat/frontend@*` and `@tinychat/backend@*` release tags. Signing and release
 publication remain in their existing workflows. These four CI workflows cancel
 superseded PR runs and superseded pushes to `main`, grouped by workflow and PR/ref.
 Manual, scheduled, tag, release-branch and merge-queue runs stay independent and
-are not cancelled. Main currently has no merge queue; enabling one is a
-repository-admin decision. The latest main push still runs the full checks.
+are not cancelled. The latest main push still runs the full checks.
 
 ## Local TLS
 
@@ -403,7 +405,8 @@ repeats both. The build job, with no environment and no secret, compiles and
 bundles the app (`tauri build --no-bundle`, `tauri bundle`, ad-hoc sealed) and
 hands it over as an artifact. The sign job runs no project code and no
 `node_modules` binary: it imports the Developer ID certificate into a temporary
-keychain, signs the app inside-out with `codesign` (no `--deep`; hardened
+keychain, obtains the Keychain provisioning profile from Apple for betas,
+and signs the app inside-out with `codesign` (no `--deep`; hardened
 runtime; `desktop/src-tauri/Entitlements.plist` from the workflow commit, with
 `com.apple.security.device.audio-input`), notarizes and staples it with
 `notarytool`, builds the DMG with `hdiutil` and signs, notarizes and staples
@@ -431,7 +434,7 @@ Environment secrets (`desktop-release`):
 | `APPLE_TEAM_ID` | the 10-character Team ID |
 | `APPLE_API_KEY` | App Store Connect API key ID |
 | `APPLE_API_ISSUER` | App Store Connect issuer ID (UUID) |
-| `APPLE_API_PRIVATE_KEY` | full contents of `AuthKey_<key id>.p8` (as is, collapsed onto one line, or base64); the sign job writes it to a temp file after signing the app and deletes it before uploading |
+| `APPLE_API_PRIVATE_KEY` | full contents of `AuthKey_<key id>.p8` (as is, collapsed onto one line, or base64); the sign job writes it to a temp file for beta provisioning and notarization and deletes it before uploading |
 
 One-time setup (repo admin). Restrict the environment to `main` **first** and
 check it before adding any secret (it had no branch policy on 2026-10-04):
@@ -457,7 +460,7 @@ gh secret set APPLE_SIGNING_IDENTITY --env desktop-release --repo $repo --body '
 gh secret set APPLE_TEAM_ID --env desktop-release --repo $repo --body '<TEAMID>'
 
 # 3. App Store Connect > Users and Access > Integrations > App Store Connect API > Team Keys:
-# a team key (Developer role is enough for notarytool; the shared Admin key KLLY4KJK58 is used), note the Key ID
+# a team key with Certificates, Identifiers & Profiles access for beta signing and notarytool access, note the Key ID
 # and Issuer ID, download AuthKey_<id>.p8 (once).
 gh secret set APPLE_API_KEY --env desktop-release --repo $repo --body '<Key ID>'
 gh secret set APPLE_API_ISSUER --env desktop-release --repo $repo --body '<Issuer ID>'

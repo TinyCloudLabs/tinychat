@@ -1,7 +1,9 @@
 import { createRoot } from "react-dom/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { VoiceprintInviteButton } from "../capture/library/VoiceprintInviteButton";
+import { SuggestSpeakerNamesSettings } from "../chat/SuggestSpeakerNamesSettings";
 import { voiceprintDelegationKey } from "../lib/speakerNaming/voiceprintDelegationStore";
+import { beginStorageAccountSession } from "../lib/storageStatus";
+import { useLocalThreadStorage } from "../lib/threadStore";
 
 // A local web contact and a different contact from the old preview-capable
 // registration. Only the former belongs to the production web connection.
@@ -24,6 +26,8 @@ const tcw = {
   },
 } as unknown as TinyCloudWeb;
 
+useLocalThreadStorage(tcw);
+beginStorageAccountSession(tcw, tcw.did!, null);
 createRoot(document.getElementById("root")!).render(
-  <VoiceprintInviteButton tcw={tcw} variant="inline" openkeyHost="https://openkey.so" />,
+  <SuggestSpeakerNamesSettings tcw={tcw} openkeyHost="https://openkey.so" />,
 );

@@ -185,7 +185,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require successful Metal checks or an intentional non-native PR skip
+      - name: Require successful Metal checks or an intentional non-native PR or merge-queue skip
         env:
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.metal-paths.result }}
@@ -195,6 +195,6 @@ jobs:
           [[ "$CHANGES" == success ]]
           case "$NATIVE:$EVENT" in
             true:*) [[ "$METAL" == success ]] ;;
-            false:pull_request) [[ "$METAL" == skipped ]] ;;
+            false:pull_request|false:merge_group) [[ "$METAL" == skipped ]] ;;
             *) exit 1 ;;
           esac

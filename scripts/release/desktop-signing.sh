@@ -17,6 +17,8 @@
 #   desktop-signing.sh keychain <dir>
 #       a temporary keychain <dir>/exo-signing.keychain-db holding APPLE_CERTIFICATE (base64 .p12), which must provide
 #       the codesigning identity APPLE_SIGNING_IDENTITY; prints its path. Delete it with `security delete-keychain`
+#   desktop-signing.sh provision <app> <entitlements> <dir>
+#       embed the Developer ID profile and prepare <dir>/Entitlements.plist for the app's private Keychain group
 #   desktop-signing.sh sign <app> <entitlements> <identity> [keychain]
 #       sign inside-out without --deep: every nested Mach-O file and code bundle, deepest first, then the app with the
 #       entitlements; hardened runtime throughout, secure timestamp unless the identity is "-" (ad-hoc). Then verifies
@@ -156,6 +158,27 @@ keychain() {
   echo "$keychain"
 }
 
+provision() {
+  local app=$1 source=$2 dir=${3:?usage: desktop-signing.sh provision <app> <entitlements> <dir>} id profile
+  [[ ${APPLE_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]] || fail "APPLE_TEAM_ID must be the 10-character Team ID"
+  id="$APPLE_TEAM_ID.$BUNDLE_ID"
+  profile="$app/Contents/embedded.provisionprofile"
+  [ ! -e "$profile" ] && [ ! -L "$profile" ] || fail "the build must not supply a provisioning profile"
+  cp "$source" "$dir/Entitlements.plist"
+  # Only the beta channel enables Voiceprints. Stable releases retain their original entitlements.
+  [[ ${EXO_VERSION:?missing validated release version} == *-beta.* ]] || return 0
+  [ -n "${EXO_KEYCHAIN:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ] ||
+    fail "Developer ID signing identity required for Keychain provisioning"
+  security find-certificate -c "$APPLE_SIGNING_IDENTITY" -p "$EXO_KEYCHAIN" |
+    openssl x509 -outform DER >"$dir/developer-id.der" || fail "cannot export the public signing certificate"
+  EXO_SECRETS="$dir" xcrun swift "$here/desktop-profile.swift"
+
+  # Claim only our own App ID (the default private access group), never the profile's wildcards.
+  /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $id" \
+    -c "Add :com.apple.developer.team-identifier string $APPLE_TEAM_ID" "$dir/Entitlements.plist"
+  mv "$dir/desktop.provisionprofile" "$profile"
+}
+
 is_macho() {
   case "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
     cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | bebafeca) return 0 ;;
@@ -274,12 +297,14 @@ case "${1:-}" in
   provenance) provenance "${2:-}" ;;
   unpack) unpack "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}" ;;
   keychain) keychain "${2:-}" ;;
+  provision) provision "${2:-}" "${3:-}" "${4:-}" ;;
   sign) sign "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
   dmg) dmg "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
   write-key) exec "$here/ios-signing.sh" write-key "${2:-}" ;;
   notarize) notarize "${2:-}" "${3:-}" ;;
   *)
     echo "usage: desktop-signing.sh check | provenance <sha> | unpack <zip> <dir> <name> <version> <short> <build> | keychain <dir>" \
+      "| provision <app> <entitlements> <dir>" \
       "| sign <app> <entitlements> <identity> [keychain] | dmg <app> <dmg> <identity> [keychain] | write-key <dir>" \
       "| notarize <app|dmg> <key>" >&2
     exit 2

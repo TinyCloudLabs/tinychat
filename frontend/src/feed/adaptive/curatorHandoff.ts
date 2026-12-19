@@ -108,6 +108,7 @@ export function buildAgentOnboardingPrompt({
         (connectedSources.length ? ` (${connectedSources.join(", ")})` : " (meetings, calendar, notes, health, overnight feed agents)") +
         ", report honestly what is connected vs. missing, and immediately publish a First Edition across my active windows (don't wait for tomorrow).",
       "- Make sure it looks good: author cards using concise `payload.dsl` (or `payload.blocks`: carousel, timer, metrics, schedule, excerpt, digest) with `display.windows`, `display.topic`, `display.slot`, and `display.dedupeKey`, verify payloads and images, then set up your recurring daily cadence.",
+      "- Follow the Pyramid Principle on every card: put the point at the top (`title` + distinct 1-sentence `payload.summary`), 2–3 concise supporting facts in `body`, deeper context and references after `---` under `**Details**` (or in a Pyramid-ordered `payload.brief`) so cards unfold progressively, and any decision at the bottom.",
     );
   }
 

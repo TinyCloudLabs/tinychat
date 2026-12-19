@@ -11,6 +11,7 @@ import {
 import { createFirefliesImportGrantsTeardown } from "@/lib/connectors/firefliesImportGrantsApi";
 import { createAccountEraseClient, type AccountEraseClient, type AccountEraseResult } from "@/lib/accountEraseApi";
 import { openOpenKeyAccountDeletion } from "@/lib/openOpenKeyAccountDeletion";
+import { disconnectVoiceprints } from "@/lib/speakerNaming/voiceprintSession";
 import { clearOwnerRegistryRecord, registryClearRetryable, registryClearSupported, type RegistryClearClient } from "@/lib/registryConsent/clear";
 
 export const ERASE_ROW = "Delete OpenKey account";
@@ -123,6 +124,7 @@ export function EraseAccountButton(props: {
       }
       revoked.current = { unconfirmed };
     }
+    await disconnectVoiceprints();
     const result = await eraser.erase();
     if (result.status !== "complete") {
       setState({ phase: "blocked", message: eraseFailureMessage(result) });
