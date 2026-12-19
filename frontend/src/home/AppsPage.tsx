@@ -87,6 +87,7 @@ function OneAppsPage({ accountDid, pendingMeetings, tcw }: { accountDid: string 
         onPin={pin}
         onUnpin={unpin}
         addApp={ONE_ADD_APP_ENABLED}
+        openSite
       />
     );
   }

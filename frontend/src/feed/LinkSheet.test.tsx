@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import type { Window as HappyWindow } from "happy-dom";
 import { installDom } from "@/test/dom";
 
@@ -110,4 +111,20 @@ test("marks the iframe container data-vaul-no-drag and shows a slow-frame hint a
   } finally {
     window.setTimeout = originalSetTimeout;
   }
+});
+
+test("a tinycloud.site link offers to open with the person's TinyCloud, and leads to Open a site with its address", async () => {
+  restore = installDom();
+  (window as unknown as HappyWindow).happyDOM.settings.disableIframePageLoading = true;
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<MemoryRouter><FeedLink href="https://notes.tinycloud.site/day?d=1">Notes</FeedLink><LinkSheetHost /></MemoryRouter>));
+  await click(host.querySelector("a")!);
+  const open = [...sheet()!.querySelectorAll("a")].find((a) => a.textContent === "Open with your TinyCloud")!;
+  const to = new URL(open.getAttribute("href")!, "https://tinycloud.one");
+  expect(to.pathname).toBe("/chat/apps/site");
+  expect(to.searchParams.get("site")).toBe("notes.tinycloud.site/day?d=1");
+  await click(open);
+  expect(sheet()).toBeNull();
 });

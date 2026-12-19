@@ -234,6 +234,7 @@ const AppsPage = lazyTab("Apps", () => import("./home/AppsPage").then((m) => m.A
 const ONE_APPS_ENABLED = import.meta.env.VITE_ONE_APPS === "true";
 const FramedAppScreen = lazyTab("Apps", () => import("./apps/FramedAppScreen").then((m) => m.FramedAppScreen));
 const OneAppScreen = lazyTab("Apps", () => import("./apps/FramedAppScreen").then((m) => m.OneAppScreen));
+const OpenSitePage = lazyTab("Apps", () => import("./apps/OpenSitePage").then((m) => m.OpenSitePage));
 const AddAppPage = lazyTab("Apps", () => import("./apps/AddAppPage").then((m) => m.AddAppPage));
 const SettingsPage = lazyTab("Settings", () => import("./chat/SettingsPage").then((m) => m.SettingsPage));
 const AboutPage = lazyTab("How it works", () => import("./chat/AboutPage").then((m) => m.AboutPage));
@@ -2009,6 +2010,8 @@ export function App() {
               feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} backendUrl={BACKEND_URL} sessionStore={sessionStoreRef.current} onReconnect={authAction} calendar={calendarRef.current} />}
               apps={LOCAL_VALIDATION ? null : ONE_ADD_APP_ENABLED && screen.id === "addApp"
                 ? <AddAppPage />
+                : screen.id === "openSite"
+                ? <OpenSitePage tcw={tcw} />
                 : ONE_NAV_ENABLED && screen.appId
                 ? <OneAppScreen appId={screen.appId} tcw={tcw} accountDid={did} fallback={<AppsPage accountDid={did} pendingMeetings={pendingMeetings} tcw={tcw} />} />
                 : ONE_APPS_ENABLED && screen.appId

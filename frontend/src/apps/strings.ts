@@ -200,3 +200,62 @@ export const ADD_APP_PROMPT_LABEL = "Prompt";
 export const COPY_PROMPT = "Copy prompt";
 export const COPIED = "Copied";
 export const COPY_FAILED = "Copy unavailable. Select the prompt above and copy it manually.";
+
+// Open a site (apps/OpenSitePage.tsx): a tinycloud.site site opened with the account's TinyCloud.
+
+export const OPEN_SITE_TITLE = "Open a site";
+export const OPEN_SITE_WITH_ONE = "Open with your TinyCloud";
+export const OPEN_SITE_LEAD = "Open any tinycloud.site app with your TinyCloud, already signed in.";
+export const OPEN_SITE_ADDRESS = "Site address";
+export const OPEN_SITE_PLACEHOLDER = "name.tinycloud.site";
+export const OPEN_SITE_CONTINUE = "Continue";
+export const OPEN_SITE_OPEN = "Open";
+export const OPEN_SITE_RECENT = "Recent";
+export const OPEN_SITE_LOOKING = "Checking the site…";
+export const OPEN_SITE_OPENING = "Opening…";
+export const OPEN_SITE_SIGNED_OUT = "Sign in to TinyCloud One to open sites with your TinyCloud.";
+export const openSiteWants = (site: string) => `${site} will be able to:`;
+export const OPEN_SITE_FOR_A_DAY = "For up to 24 hours, in this browser.";
+export const OPEN_SITE_ASKS_OPENKEY = "OpenKey asks you to approve this once.";
+export const OPEN_SITE_PRIVATE = "This site is private. If it's yours, let TinyCloud One open it for you. You approve this once, and it covers all your sites for 30 days.";
+export const OPEN_SITE_ALLOW = "It's mine, let One open it";
+export const OPEN_SITE_SOMEONE_ELSES = "Open it normally";
+export const OPEN_SITE_NOT_YOURS = "This private site belongs to someone else. It asks you to sign in when it opens.";
+export const OPEN_SITE_READY = "Ready to open.";
+export const OPEN_SITE_POPUP_BLOCKED = "Your browser blocked the OpenKey window. Try again.";
+export const openSiteLink = (site: string) => `Open ${site}`;
+
+export const OPEN_SITE_ERRORS = {
+  address: "Enter a tinycloud.site address, like name.tinycloud.site.",
+  not_found: "There's no site at that address.",
+  unavailable: "That site isn't available right now.",
+  declined: "The site can't open with your TinyCloud without that approval.",
+  changed: "The site now asks for something different. Check the new list.",
+  signed_out: OPEN_SITE_SIGNED_OUT,
+  failed: "Couldn't open the site. Try again.",
+} as const;
+
+const SITE_SERVICE_WORDS: Readonly<Record<string, string>> = { "tinycloud.kv": "files", "tinycloud.sql": "tables", "tinycloud.duckdb": "tables" };
+const SITE_SPACE_WORDS: Readonly<Record<string, string>> = {
+  applications: "your app data",
+  secrets: "your secrets",
+  credentials: "your credentials",
+  public: "your public space",
+  account: "your account details",
+  agents: "what your agents keep in TinyCloud",
+};
+const READ_ACTIONS = new Set(["get", "list", "metadata", "read", "head", "select"]);
+const DELETE_ACTIONS = new Set(["del", "delete"]);
+
+/** One permission in plain words: what the site can do, and where. */
+export function describeSitePermission(entry: { service: string; space?: string; path: string; actions: readonly string[] }): { can: string; where: string } {
+  const verbs = [
+    ...(entry.actions.some((action) => READ_ACTIONS.has(action)) ? ["read"] : []),
+    ...(entry.actions.some((action) => !READ_ACTIONS.has(action) && !DELETE_ACTIONS.has(action)) ? ["change"] : []),
+    ...(entry.actions.some((action) => DELETE_ACTIONS.has(action)) ? ["delete"] : []),
+  ];
+  const can = `${joinNames(verbs)} ${SITE_SERVICE_WORDS[entry.service] ?? "data"}`;
+  const name = entry.space?.split(":").pop() ?? "";
+  const space = SITE_SPACE_WORDS[name] ?? `your "${name}" space`;
+  return { can: can.charAt(0).toUpperCase() + can.slice(1), where: entry.path === "" ? `Everything in ${space}` : `${entry.path} in ${space}` };
+}
