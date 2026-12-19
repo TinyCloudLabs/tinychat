@@ -3,6 +3,7 @@ import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { availableSnoozePresets, cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadClosed, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
 import { AnsweredPanel, ANSWER_FAILED_COPY, AnswerFailedLine, displayOptions, ErrorLine, fieldClass as inputClass, NOT_SENT_COPY, PendingAnswer, UNDO_SECONDS, usePendingSend, fineClass, focusRing, kindWord, optionText, pillClass as buttonClass, quietClass } from "./cardKit";
+import { splitPyramidBody } from "./pyramidCard";
 import { retryAfterHide } from "./retryAfterHide";
 import { CardWaitContext, useAnnounceWait } from "./cardWait";
 import { AnswerOptions, OWN_OPTION, OwnAnswerBox, type AnswerOption } from "./AnswerOptions";
@@ -449,21 +450,67 @@ export function SitrepCard(props: Props) {
   const snoozeOptions = (record.kind === "approval" ? availableSnoozePresets(now, record.expiresAt) : snoozePresets(now)).slice(0, 3);
   const cardRating = useCardRatingSlots({ entry, responses: props.ratingResponses ?? entry.responses ?? [], source, onRated: props.onRated });
   return <div className="text-[15px]" aria-label={`${kindWord(record.kind)} details`}>
-    {/* The brief (design mock, 11-17): what it is, then why now and what happens if you don't answer as two labelled
-        cells, then the facts behind it folded, then the links as chips. */}
-    {"context" in record && <div className="mt-3">
-      <p>{prose(record.context.background, record.repo)}</p>
-      {(record.context.whyNow || record.context.ifNoAnswer) && <div className="mt-3.5 grid gap-0.5 overflow-hidden rounded-xl cq:grid-cols-2 [&>:only-child]:col-span-full">
-        {record.context.whyNow && <div className="bg-muted px-3.5 pb-3 pt-[11px] text-sm leading-[1.45]"><span className="mb-[3px] block text-xs font-semibold leading-4 text-muted-foreground">Why now</span>{prose(record.context.whyNow, record.repo)}</div>}
-        {record.context.ifNoAnswer && <div className="bg-muted px-3.5 pb-3 pt-[11px] text-sm leading-[1.45]"><span className="mb-[3px] block text-xs font-semibold leading-4 text-muted-foreground">If you don’t answer</span>{prose(record.context.ifNoAnswer, record.repo)}</div>}
-      </div>}
-      {!!record.context.known.length && <Fold title="Known so far" count={`${record.context.known.length} ${record.context.known.length === 1 ? "fact" : "facts"}`}><ul className="mb-1.5 mt-0.5 grid list-disc gap-1.5 pl-5 text-sm leading-[1.45] marker:text-muted-foreground">{record.context.known.map((known, index) => <li key={index}>{prose(known, record.repo)}</li>)}</ul></Fold>}
-      {!!record.context.related.length && <p className="mt-2 text-sm">Earlier questions: {record.context.related.join(", ")}</p>}
-    </div>}
-    {/* An update's face: its outcome and what moved, the ship record, the links, then its history as one rail. */}
+    {/* Pyramid order: key decision drivers (Why now / If you don't answer) first, Background folded when layer 1-2 copy already explains the point, then Known so far folded, then link chips. */}
+    {"context" in record && (() => {
+      const hasLeadContext = Boolean(entry.state.card.body.trim() || record.context.whyNow || record.context.ifNoAnswer);
+      const hasBackgroundBlock = Boolean(record.context.background?.trim() || record.context.related.length);
+      return <div className="mt-3">
+        {(record.context.whyNow || record.context.ifNoAnswer) && <div className="grid gap-0.5 overflow-hidden rounded-xl cq:grid-cols-2 [&>:only-child]:col-span-full">
+          {record.context.whyNow && <div className="bg-muted px-3.5 pb-3 pt-[11px] text-sm leading-[1.45]"><span className="mb-[3px] block text-xs font-semibold leading-4 text-muted-foreground">Why now</span>{prose(record.context.whyNow, record.repo)}</div>}
+          {record.context.ifNoAnswer && <div className="bg-muted px-3.5 pb-3 pt-[11px] text-sm leading-[1.45]"><span className="mb-[3px] block text-xs font-semibold leading-4 text-muted-foreground">If you don’t answer</span>{prose(record.context.ifNoAnswer, record.repo)}</div>}
+        </div>}
+        {hasBackgroundBlock && (hasLeadContext
+          ? <Fold title="Background" count="">
+            <div className="space-y-2 pb-1 text-sm leading-[1.45]">
+              {record.context.background?.trim() && <p>{prose(record.context.background, record.repo)}</p>}
+              {!!record.context.related.length && <p>Earlier questions: {record.context.related.join(", ")}</p>}
+            </div>
+          </Fold>
+          : <div className="mt-2.5 space-y-2">
+            {record.context.background?.trim() && <p>{prose(record.context.background, record.repo)}</p>}
+            {!!record.context.related.length && <p className="text-sm">Earlier questions: {record.context.related.join(", ")}</p>}
+          </div>)}
+        {!!record.context.known.length && <Fold title="Known so far" count={`${record.context.known.length} ${record.context.known.length === 1 ? "fact" : "facts"}`}><ul className="mb-1.5 mt-0.5 grid list-disc gap-1.5 pl-5 text-sm leading-[1.45] marker:text-muted-foreground">{record.context.known.map((known, index) => <li key={index}>{prose(known, record.repo)}</li>)}</ul></Fold>}
+      </div>;
+    })()}
+    {/* An update's face: its outcome and what moved, the ship record (with progressive unfolding), the links, then its history as one rail. */}
     {record.kind === "ship" && <p className="mt-2.5 text-[13px] leading-6 tabular-nums text-muted-foreground"><span className="mr-2 inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2.5 align-middle text-[12.5px] font-semibold text-foreground"><CheckIcon aria-hidden className="size-[13px]" />{record.status.charAt(0).toUpperCase() + record.status.slice(1)}</span><span className="whitespace-nowrap">{record.component} {record.prevVersion ? `${record.prevVersion} → ` : ""}{record.version}</span> · <span className="whitespace-nowrap">{shortTime(record.at, now)}</span></p>}
-    {record.kind === "ship" && entry.state.card.body && <section aria-label="Ship record" className="mt-3.5"><p className="mb-1 text-xs font-medium text-muted-foreground">{SHIP_RECORD}</p><p className="whitespace-pre-wrap">{prose(entry.state.card.body, record.repo)}</p></section>}
+    {record.kind === "ship" && entry.state.card.body && (() => {
+      const split = splitPyramidBody(entry.state.card.body, { title: entry.state.card.title });
+      return <section aria-label="Ship record" className="mt-3.5">
+        <p className="mb-1 text-xs font-medium text-muted-foreground">{SHIP_RECORD}</p>
+        {split.more
+          ? <>
+            {split.visible && <p className="whitespace-pre-wrap">{prose(split.visible, record.repo)}</p>}
+            <Fold title={split.moreLabel} count=""><p className="whitespace-pre-wrap pb-1 text-sm leading-relaxed">{prose(split.more, record.repo)}</p></Fold>
+          </>
+          : <p className="whitespace-pre-wrap">{prose(entry.state.card.body, record.repo)}</p>}
+      </section>;
+    })()}
     {!!record.links.length && <LinkChips links={record.links} tight={"context" in record && !!record.context.known.length} />}
+    {/* Supporting facts before decisions for non-ask typed records (incident, claim, hold, dependencies). */}
+    {expanded && (!!dependencies.length || record.blocks || record.kind === "incident" || record.kind === "work" || record.kind === "order" || record.kind === "claim" || record.kind === "hold" || record.kind === "progress") && (
+      <div className="mt-3.5 space-y-3">
+        {!!dependencies.length && <div className="text-sm"><p className="font-semibold">Waiting on</p><ul className="mt-1 space-y-1">{dependencies.map((ref, index) => { const resolved = graph.resolve(ref); return <li key={`${index}:${ref}`}>{resolved.record ? depTitle(resolved.record) : ref} · {resolved.state}</li>; })}</ul></div>}
+        {record.blocks && <p className="text-sm"><strong className="font-semibold">Holds up: </strong>{record.blocks}</p>}
+        {record.kind === "incident" && <dl className="space-y-2 text-sm"><div><dt className="font-semibold">Impact · {record.severity ?? "Unrated"}</dt><dd>{record.impact}</dd></div><div><dt className="font-semibold">Started</dt><dd>{stamp(record.startedAt)}{record.resolvedAt && ` · Resolved ${stamp(record.resolvedAt)}`}</dd></div></dl>}
+        {record.kind === "work" && <div className="space-y-2 text-sm"><p><strong className="font-semibold">Next: </strong>{record.next ?? "Not reported"}</p>{record.waitsOn && <p><strong className="font-semibold">Waiting on: </strong>{record.waitsOn}</p>}{!!record.askIds.length && <p>Answer its questions on their own cards.</p>}</div>}
+        {record.kind === "order" && <div className="space-y-2 text-sm"><blockquote className="whitespace-pre-wrap border-l border-border pl-4">{record.verbatim}</blockquote><p>{record.source} · {stamp(record.at)}</p>{record.appliesTo && <p>Applies to: {record.appliesTo}</p>}</div>}
+        {record.kind === "claim" && <div className="space-y-2 text-sm">
+          <p><FeedLink href={record.url} className="underline underline-offset-[3px]">{record.site}</FeedLink> · {record.location} · {record.severity}</p>
+          <blockquote className="border-l border-border pl-4">{record.quote}</blockquote><p><strong className="font-semibold">True today: </strong>{record.trueToday}</p>
+          <ul>{record.evidence.map((evidence, index) => <li key={`${index}:${evidence.ref}`}>{safeUrl(evidence.ref) ? <FeedLink href={evidence.ref} className="underline underline-offset-[3px]">{evidence.label}</FeedLink> : <span>{evidence.label}: {evidence.ref}</span>}</li>)}</ul>
+          {!!record.makeTrue.tc?.length && <p>To make it true: {record.makeTrue.tc.join(", ")}{record.makeTrue.effort && ` · ${record.makeTrue.effort}`}</p>}
+          {!!claims.length && <ol aria-label="Your decisions" className="space-y-1">{claims.map((decision) => <li key={decision.sourceKey}>{decision.value.choice === "keep" ? "Keep" : decision.value.choice === "remove" ? "Remove" : "Ignore"} · {stamp(decision.value.at)}{decision.value.note && ` · ${decision.value.note}`}</li>)}</ol>}
+        </div>}
+        {record.kind === "hold" && <div className="space-y-1 text-sm">
+          <p><strong className="font-semibold">On hold: </strong>{record.what}</p><p><strong className="font-semibold">Why: </strong>{record.cause}</p><p><strong className="font-semibold">Ends when: </strong>{record.exit}</p>{record.samWords && <blockquote className="border-l border-border pl-4">{record.samWords}</blockquote>}
+          <p className="text-muted-foreground">Released by {record.releasedBy}{record.expectedRelease && ` · Expected ${record.expectedRelease}`} · {record.unblockedByMode === "any" ? "Any blocker can clear it" : "Every blocker must clear"}</p>
+          {record.liftedAt && <p>Lifted {stamp(record.liftedAt)} · {record.liftReason}</p>}
+        </div>}
+        {record.kind === "progress" && <div className="space-y-2 text-sm"><p className="tabular-nums text-muted-foreground">Step {record.currentStep + 1} of {record.steps.length} · {prose(record.ticket)}</p><ol className="list-decimal space-y-1 pl-5">{record.steps.map((step, index) => <li key={`${index}:${step.name}`} aria-current={index === record.currentStep ? "step" : undefined}>{step.name} · {step.state}</li>)}</ol>{record.note && <p>{record.note}</p>}{record.eta && <p>Expected {stamp(record.eta)}</p>}<p className="text-muted-foreground">Updated by {record.updatedBy ?? record.owner} · {stamp(record.updatedAt)}</p></div>}
+      </div>
+    )}
     {update && <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">{HISTORY}</p><HistoryTimeline items={updateHistory} /></section>}
     {timing && !(record.kind === "ask" && asking) && <p className="mt-3 text-xs text-muted-foreground">{timing}</p>}
     {record.kind !== "ask" && record.kind !== "task" && hint && !isExpired && !closed && <p className="mt-2 text-[13px] font-medium text-warning">{hint.replace(/^expires/, "Expires")}</p>}
@@ -534,27 +581,8 @@ export function SitrepCard(props: Props) {
       {pendingLine}
     </div>}
 
-    {expanded && <div className="mt-4 space-y-3">
+    {expanded && (steer || !!owner.commands?.length || !!entry.historicalCommands?.length || !!owner.outboundNotes?.length || !!owner.unsupportedResponses?.length) && <div className="mt-4 space-y-3">
       {steer && !(isExpired && steer !== "done" && steer !== "closed-proceeding" && !(record.kind === "ask" && record.proceededAt)) && <div className="space-y-1 text-sm">{record.kind === "ask" && !isExpired && <p><>If you don't choose, {agent} goes ahead with <b className="font-semibold">{optionLabel(record.default) ?? "its plan"}</b>.</></p>}{!(isExpired && steer !== "done" && steer !== "closed-proceeding") && <p className="text-muted-foreground">{steer === "done" ? "It has gone ahead." : steer === "closed-proceeding" ? "The time to choose has passed; it is going ahead." : `You can still choose${record.kind === "ask" && record.decideBy ? ` until ${stamp(record.decideBy)}` : ""}.`}</p>}{record.kind === "ask" && record.proceededAt && !(asking && lateLine) && <p className="text-muted-foreground">Went ahead {stamp(record.proceededAt)}. A new answer can't undo that.</p>}</div>}
-      {!!dependencies.length && <div className="text-sm"><p className="font-semibold">Waiting on</p><ul className="mt-1 space-y-1">{dependencies.map((ref, index) => { const resolved = graph.resolve(ref); return <li key={`${index}:${ref}`}>{resolved.record ? depTitle(resolved.record) : ref} · {resolved.state}</li>; })}</ul></div>}
-      {record.blocks && <p className="text-sm"><strong className="font-semibold">Holds up: </strong>{record.blocks}</p>}
-      {record.kind === "incident" && <dl className="space-y-2 text-sm"><div><dt className="font-semibold">Impact · {record.severity ?? "Unrated"}</dt><dd>{record.impact}</dd></div><div><dt className="font-semibold">Started</dt><dd>{stamp(record.startedAt)}{record.resolvedAt && ` · Resolved ${stamp(record.resolvedAt)}`}</dd></div></dl>}
-      {record.kind === "work" && <div className="space-y-2 text-sm"><p><strong className="font-semibold">Next: </strong>{record.next ?? "Not reported"}</p>{record.waitsOn && <p><strong className="font-semibold">Waiting on: </strong>{record.waitsOn}</p>}{!!record.askIds.length && <p>Answer its questions on their own cards.</p>}</div>}
-      {/* An update's record (the ship's component and versions) is on its face and in Details. */}
-      {record.kind === "order" && <div className="space-y-2 text-sm"><blockquote className="whitespace-pre-wrap border-l border-border pl-4">{record.verbatim}</blockquote><p>{record.source} · {stamp(record.at)}</p>{record.appliesTo && <p>Applies to: {record.appliesTo}</p>}</div>}
-      {record.kind === "claim" && <div className="space-y-2 text-sm">
-        <p><FeedLink href={record.url} className="underline underline-offset-[3px]">{record.site}</FeedLink> · {record.location} · {record.severity}</p>
-        <blockquote className="border-l border-border pl-4">{record.quote}</blockquote><p><strong className="font-semibold">True today: </strong>{record.trueToday}</p>
-        <ul>{record.evidence.map((evidence, index) => <li key={`${index}:${evidence.ref}`}>{safeUrl(evidence.ref) ? <FeedLink href={evidence.ref} className="underline underline-offset-[3px]">{evidence.label}</FeedLink> : <span>{evidence.label}: {evidence.ref}</span>}</li>)}</ul>
-        {!!record.makeTrue.tc?.length && <p>To make it true: {record.makeTrue.tc.join(", ")}{record.makeTrue.effort && ` · ${record.makeTrue.effort}`}</p>}
-        {!!claims.length && <ol aria-label="Your decisions" className="space-y-1">{claims.map((decision) => <li key={decision.sourceKey}>{decision.value.choice === "keep" ? "Keep" : decision.value.choice === "remove" ? "Remove" : "Ignore"} · {stamp(decision.value.at)}{decision.value.note && ` · ${decision.value.note}`}</li>)}</ol>}
-      </div>}
-      {record.kind === "hold" && <div className="space-y-1 text-sm">
-        <p><strong className="font-semibold">On hold: </strong>{record.what}</p><p><strong className="font-semibold">Why: </strong>{record.cause}</p><p><strong className="font-semibold">Ends when: </strong>{record.exit}</p>{record.samWords && <blockquote className="border-l border-border pl-4">{record.samWords}</blockquote>}
-        <p className="text-muted-foreground">Released by {record.releasedBy}{record.expectedRelease && ` · Expected ${record.expectedRelease}`} · {record.unblockedByMode === "any" ? "Any blocker can clear it" : "Every blocker must clear"}</p>
-        {record.liftedAt && <p>Lifted {stamp(record.liftedAt)} · {record.liftReason}</p>}
-      </div>}
-      {record.kind === "progress" && <div className="space-y-2 text-sm"><p className="tabular-nums text-muted-foreground">Step {record.currentStep + 1} of {record.steps.length} · {prose(record.ticket)}</p><ol className="list-decimal space-y-1 pl-5">{record.steps.map((step, index) => <li key={`${index}:${step.name}`} aria-current={index === record.currentStep ? "step" : undefined}>{step.name} · {step.state}</li>)}</ol>{record.note && <p>{record.note}</p>}{record.eta && <p>Expected {stamp(record.eta)}</p>}<p className="text-muted-foreground">Updated by {record.updatedBy ?? record.owner} · {stamp(record.updatedAt)}</p></div>}
       {/* The card's links are chips under its brief, above. */}
       {owner.commands?.map((command) => { const handling = entry.responseHandling?.[command.eventId]; return <p key={command.eventId} role="status" className={fineClass}>Request saved{handling?.acknowledgement && ` · ${agent} got it`}{handling?.outcome && ` · ${handling.outcome.phase === "succeeded" ? "done" : handling.outcome.phase}`}</p>; })}
       {!!entry.historicalCommands?.length && <section aria-label="Historical owner commands" className="space-y-2 text-sm">
@@ -785,15 +813,33 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   const hasBareAction = !waiting && action && !linkVisible;
   const showActionBox = !waiting && (codeShown || hasConfirmFlowAction || hasBareAction || canReissue || linkVisible);
   const requesterName = approval.from.trim() || entry.source.label;
-  // Plain-English grants first, then the grouped approval action box, with Decline cleanly separated below.
+  const secondaryMetaCount =
+    (approval.target ? 1 : 0)
+    + (approval.names?.length ? 1 : 0)
+    + (approval.copiedNames?.length ? 1 : 0)
+    + (approval.keepNames?.length ? 1 : 0)
+    + (approval.nameWhy?.length ?? 0)
+    + (approval.issuedAt ? 1 : 0)
+    + (approval.redeemedAt ? 1 : 0);
+  // Plain-English grants and core timing first, verbose request details folded, grouped approval action box + Decline at the bottom.
   return <div role="group" aria-label="Approval request" className="mt-3.5 space-y-3 text-sm" onFocusCapture={() => { engagedOnce.current = true; }}>
     <p className="font-semibold text-foreground">Approval request</p>
     {superseded && <div role="status" className="space-y-2 rounded-xl bg-muted px-3 py-2.5"><p>This request was replaced. Use the new one below; a code for this one won't work there.</p><button type="button" className={`${buttonClass} bg-background`} disabled={busy} onClick={() => void openCurrent()}>Open the new request</button></div>}
     {showStatus && <TypedAnswerStatus entry={entry} owner={own} answer={answer} record={approval} />}
-    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && !approval.expiresAt && "Expired", `Issued ${stamp(approval.issuedAt)}`, approval.expiresAt && `${recordExpired ? "Expired" : "Expires"} ${stamp(approval.expiresAt)}`, isOpenKey && approval.codeExpected && !approval.expiresAt && !expired && "Link stays open", approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`, approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
+    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && !approval.expiresAt && "Expired", approval.expiresAt && `${recordExpired ? "Expired" : "Expires"} ${stamp(approval.expiresAt)}`, isOpenKey && approval.codeExpected && !approval.expiresAt && !expired && "Link stays open", approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
     <p className={fineClass}>Requested by <span className="font-medium text-foreground">{approval.from}</span>{sourceDiffers && <> · Verified source: <span className="font-medium text-foreground">{entry.source.label}</span></>}</p>
-    {approval.permissions && <p><strong className="font-semibold">Permissions: </strong>{approval.permissions}</p>}{approval.target && <p>Target: {approval.target}</p>}
-    {approval.names && <p>Names: {approval.names.join(", ")}</p>}{approval.copiedNames && <p>Already copied: {approval.copiedNames.join(", ")}</p>}{approval.keepNames && <p>Also retained: {approval.keepNames.join(", ")}</p>}{approval.warning && <p className="font-medium text-destructive">{approval.warning}</p>}{approval.nameWhy?.map((entry) => <p key={entry.name}>{entry.name}: {entry.why}</p>)}
+    {approval.permissions && <p><strong className="font-semibold">Permissions: </strong>{approval.permissions}</p>}
+    {approval.warning && <p className="font-medium text-destructive">{approval.warning}</p>}
+    {secondaryMetaCount > 0 && <Fold title="Request details" count={`${secondaryMetaCount} ${secondaryMetaCount === 1 ? "item" : "items"}`}>
+      <div className="space-y-1.5 pb-1 text-sm leading-[1.45]">
+        <p className={fineClass}>{[`Issued ${stamp(approval.issuedAt)}`, approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`].filter(Boolean).join(" · ")}</p>
+        {approval.target && <p>Target: {approval.target}</p>}
+        {approval.names && <p>Names: {approval.names.join(", ")}</p>}
+        {approval.copiedNames && <p>Already copied: {approval.copiedNames.join(", ")}</p>}
+        {approval.keepNames && <p>Also retained: {approval.keepNames.join(", ")}</p>}
+        {approval.nameWhy?.map((entry) => <p key={entry.name}>{entry.name}: {entry.why}</p>)}
+      </div>
+    </Fold>}
     {approval.steps && <Fold title="Steps" count={`${approval.steps.length} ${approval.steps.length === 1 ? "step" : "steps"}`} open><ol className="list-decimal space-y-1 pl-5">{approval.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></Fold>}
     {/* An approval signs with a passkey on its own page: the phone app's browser can, a frame on the web cannot. */}
     {showActionBox && <div className={approvalBoxClass} data-approval-actions={codeShown ? "code" : hasConfirmFlowAction ? "confirm" : canReissue ? "expired" : "plain"}>

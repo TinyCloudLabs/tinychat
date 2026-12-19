@@ -4,7 +4,8 @@ import type { SessionStore } from "@tinyboilerplate/client";
 import type { FeedSource } from "@tinycloud/sdk-services/feed";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { isHttpsUrl } from "@tinyboilerplate/core/feed/sitrep";
-import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
+import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, PyramidBody, quietClass } from "./cardKit";
+import { isDuplicateSummary } from "./pyramidCard";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
 import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
@@ -356,15 +357,15 @@ export function HomeCardView({ card, sample = true, connectedAgent, readBody, st
         </div>
       </div>
       {agent && about && <div className="mt-3"><AgentDetails connectedAgent={connected} name={card.author.name} via={card.author.via} profile={agent.profile} onOpen={onAuthor} /></div>}
-      {post && <p data-card-post className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty] cq:text-base cq:leading-6 lg:cq:text-[17px] lg:cq:leading-7">{post}</p>}
-      {afterPost}
-      {/* The card's task type, at the top right of its content, beside the title's first line (as on the row). */}
+      {/* Pyramid Layer 1 (the point at a glance): headline first, then distinct 1-sentence takeaway. */}
       {card.type
         ? card.title && card.render !== "article"
           ? <div className="mt-4 flex min-w-0 items-start gap-3"><h2 className="min-w-0 flex-1 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px] lg:cq:text-[24px]">{card.title}</h2><span className="mt-1 shrink-0"><TypeLabel type={card.type} /></span></div>
           : <div className="mt-4 flex justify-end"><TypeLabel type={card.type} /></div>
         : card.title && card.render !== "article" && <h2 className="mt-4 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px] lg:cq:text-[24px]">{card.title}</h2>}
-      {card.lead.text && <CardBody text={card.lead.text} className="mt-3.5 text-[14.5px] lg:cq:text-[17px] leading-[1.6] text-foreground/90" />}
+      {post && !isDuplicateSummary(card.render !== "article" ? card.title : undefined, post) && <p data-card-post className={`${card.title && card.render !== "article" ? "mt-1.5" : "mt-3"} whitespace-pre-wrap break-words text-[15px] leading-[22px] text-foreground/90 [text-wrap:pretty] cq:text-[15.5px] cq:leading-6 lg:cq:text-[17px] lg:cq:leading-7`}>{post}</p>}
+      {afterPost}
+      {card.lead.text && <PyramidBody text={card.lead.text} title={card.render !== "article" ? card.title : undefined} summary={post} className="mt-3 text-[14.5px] lg:cq:text-[16px] leading-[1.6] text-foreground/90" />}
       {sample && (card.render === "post" || card.render === "image") && <CardImage image={card.lead.image} alt={card.lead.text} />}
       {card.render === "thread" && card.replies?.map((reply, index) => (
         <div key={index} className="mt-3 min-w-0 border-l-2 border-border pl-4 text-sm">

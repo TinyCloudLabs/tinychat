@@ -113,17 +113,18 @@ async function openDraftCard() {
   return { feed, host, row: rowOf(host, "router")! };
 }
 
-test("the draft leads the card, its options sit right under it, and the summary follows them", async () => {
+test("the point and summary lead a draft card, the draft sits in the middle, and options sit at the bottom", async () => {
   const { row } = await openDraftCard();
+  const title = [...row.querySelectorAll("h2")].find((node) => node.textContent === "Post this to Router?")!;
+  const summary = row.querySelector<HTMLElement>("[data-card-post]")!;
   const block = row.querySelector<HTMLElement>("[data-card-draft]")!;
   expect(block).not.toBeNull();
   expect(block.getAttribute("aria-label")).toBe("Draft post: Router update");
   const options = [...row.querySelectorAll("fieldset")].find((node) => node.querySelector("legend")?.textContent === "Choose an option")!;
-  const summary = [...row.querySelectorAll("p")].find((node) => node.textContent === "Post this to Router? summary");
   const follows = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(follows(title, summary)).toBe(true);
+  expect(follows(summary, block)).toBe(true);
   expect(follows(block, options)).toBe(true);
-  expect(summary).toBeDefined();
-  expect(follows(options, summary!)).toBe(true);
   expect([...options.querySelectorAll("button[aria-pressed]")].map((node) => node.textContent?.split("Edit before")[0]).slice(0, 3)).toEqual(["Approve", "Edit", "Skip"]);
 });
 

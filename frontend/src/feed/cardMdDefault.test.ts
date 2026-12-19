@@ -28,10 +28,13 @@ for (const card of blocks) {
   });
 }
 
-test("the decision has a brief with the five sections, and the page has the image and questions the Feed needs", () => {
+test("the decision has a brief with the five sections in Pyramid order, and the page has the image and questions the Feed needs", () => {
   const decision = blocks.find((card) => card.kind === "decision")!;
   const brief = briefOf(decision.payload as Record<string, unknown>);
-  for (const section of ["Background", "Why now", "If you don't answer", "The options", "Recommendation"]) expect(brief?.markdown).toContain(`## ${section}\n`);
+  const ordered = ["Recommendation", "Why now", "The options", "If you don't answer", "Background & details"];
+  const positions = ordered.map((section) => brief?.markdown?.indexOf(`## ${section}\n`) ?? -1);
+  for (const pos of positions) expect(pos).toBeGreaterThanOrEqual(0);
+  for (let i = 1; i < positions.length; i++) expect(positions[i]!).toBeGreaterThan(positions[i - 1]!);
   const page = (blocks.find((card) => card.kind === "page")!.payload as { page: { image: unknown; questions: unknown } }).page;
   expect(typeof page.image).toBe("string");
   expect(Array.isArray(page.questions)).toBe(true);
@@ -46,9 +49,10 @@ test("the default text follows the public text rules", () => {
 test("CARD_MD_DEFAULT_VERSION matches the SHA-256 prefix and covers Pyramid titles, same-day update expiry, inline replies, and direct OpenKey approvals", () => {
   const hash = createHash("sha256").update(CARD_MD_DEFAULT, "utf8").digest("hex").slice(0, 12);
   expect(CARD_MD_DEFAULT_VERSION).toBe(hash);
-  expect(CARD_MD_DEFAULT_VERSION).toBe("edd58e7f7603");
+  expect(CARD_MD_DEFAULT_VERSION).toBe("b16bec4f091f");
 
-  // TC-4740: Pyramid Principle lead/title rules and standalone payload.summary
+  // Pyramid Principle: point -> supporting facts -> unfolding detail -> decision
+  expect(CARD_MD_DEFAULT).toContain("Follow the Pyramid Principle on every card");
   expect(CARD_MD_DEFAULT).toContain("Plain words first, takeaway at the top");
   expect(CARD_MD_DEFAULT).toContain("Every card stands alone");
   for (const card of blocks) {

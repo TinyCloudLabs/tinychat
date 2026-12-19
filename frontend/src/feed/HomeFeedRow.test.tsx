@@ -170,26 +170,26 @@ test("nothing is open until the owner taps a card, in Needs you", async () => {
   expect(buttons.every((button) => button?.getAttribute("aria-expanded") === "false")).toBe(true);
 });
 
-test("an open card reads the post, then the title, then the content", async () => {
+test("an open card reads the title, then the post, then the content (Pyramid order)", async () => {
   const host = await mount([entry("open", "Book the flight?", { summary: "Book the Thursday train, £24.50?", body: "The 08:15 is the last one with seats together." })]);
   await open(rowOf(host, "open"));
   const article = host.querySelector("article")!;
-  const post = article.querySelector("[data-card-post]")!;
   const title = [...article.querySelectorAll("h2")].find((node) => node.textContent === "Book the flight?")!;
+  const post = article.querySelector("[data-card-post]")!;
   const content = [...article.querySelectorAll("p")].find((node) => node.textContent === "The 08:15 is the last one with seats together.")!;
   expect(post.textContent).toBe("Book the Thursday train, £24.50?");
-  expect(post.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(title.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(title.compareDocumentPosition(post) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(post.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-test("an open typed card shows the record's post above its title", async () => {
+test("an open typed card shows its title above its record post (Pyramid order)", async () => {
   const host = await mount([entry("typed-open", "Ship the node update?", { typed: true, post: "Ship the node update now? It waits on your yes." })]);
   await open(rowOf(host, "typed-open"));
   const article = host.querySelector("article")!;
-  const post = article.querySelector("[data-card-post]")!;
   const title = [...article.querySelectorAll("h2")].find((node) => node.textContent === "Ship the node update?")!;
+  const post = article.querySelector("[data-card-post]")!;
   expect(post.textContent).toBe("Ship the node update now? It waits on your yes.");
-  expect(post.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(title.compareDocumentPosition(post) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test("an open card with no post does not repeat its title above itself", async () => {

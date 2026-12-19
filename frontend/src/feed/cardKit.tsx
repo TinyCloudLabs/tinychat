@@ -5,11 +5,13 @@
 // family's (#09090b ink, #71717a dim, #f4f4f5 muted, #e4e4e7 hairline) and
 // dark mode follows.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { CheckCheckIcon, CircleCheckIcon, Clock3Icon, HistoryIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckCheckIcon, ChevronDownIcon, CircleCheckIcon, Clock3Icon, HistoryIcon, TriangleAlertIcon } from "lucide-react";
 import { findSecrets, snoozePresets } from "@tinyboilerplate/core/feed/sitrep";
+import { BriefMarkdown } from "./BriefMarkdown";
 import { safeUrl } from "./feedData";
 import { CardWaitContext } from "./cardWait";
 import { FeedLink } from "./FeedLink";
+import { splitPyramidBody } from "./pyramidCard";
 
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import { APP_NAME } from "@/lib/homeSite";
@@ -142,32 +144,133 @@ function inline(text: string): ReactNode[] {
   return parts;
 }
 
-/** Inline card prose with safe clickable Markdown, http(s), and TinyCloud/tailnet links. */
+/** Inline card prose with safe clickable Markdown, http(s), and TinyCloud/tailnet links.
+ * Keeps `**bold**`, `*italic*`, and backticks literal so comments/replies follow the plain-text reply contract.
+ */
 export function InlineText({ text }: { text: string }) {
   return <>{inline(text)}</>;
 }
+
+const PROSE_INLINE_MD = /`([^`]+)`|\*\*(.+?)\*\*|__(.+?)__|\*([^*\s](?:[^*]*[^*\s])?)\*|_([^_\s](?:[^_]*[^_\s])?)_/g;
+const PROSE_WORD_CHAR = /[\p{L}\p{N}]/u;
+
+function renderProseFormatting(text: string, keyPrefix: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const pattern = new RegExp(PROSE_INLINE_MD.source, "g");
+  let last = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const [whole, code, strong, strongUnder, em, emUnder] = match;
+    if (
+      (strongUnder !== undefined || emUnder !== undefined)
+      && (PROSE_WORD_CHAR.test(text[match.index - 1] ?? "") || PROSE_WORD_CHAR.test(text[match.index + whole.length] ?? ""))
+    ) {
+      pattern.lastIndex = match.index + 1;
+      continue;
+    }
+    if (match.index > last) out.push(text.slice(last, match.index));
+    const key = `${keyPrefix}-${match.index}`;
+    if (code !== undefined) {
+      out.push(<code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.875em]">{code}</code>);
+    } else if (strong !== undefined || strongUnder !== undefined) {
+      out.push(<strong key={key} className="font-semibold text-foreground">{(strong ?? strongUnder)!}</strong>);
+    } else {
+      out.push(<em key={key}>{(em ?? emUnder)!}</em>);
+    }
+    last = match.index + whole.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+/** Inline card body prose: safe links plus inline **bold**, *italic*, and `code` (never raw HTML). */
+function cardProseInline(text: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(INLINE_LINK)) {
+    const groups = match.groups ?? {};
+    const rawHref = groups.mdAngleHref ?? groups.mdHref ?? groups.url ?? (groups.host ? `https://${groups.host}` : "");
+    const label = groups.mdLabel?.trim() || groups.host || rawHref;
+    const valid = safeUrl(rawHref) && findSecrets(rawHref).length === 0;
+    if (!valid && !groups.mdLabel) continue;
+    if (match.index > last) parts.push(...renderProseFormatting(text.slice(last, match.index), `t${last}`));
+    parts.push(valid
+      ? <FeedLink key={`l${match.index}`} href={rawHref} className="break-words underline underline-offset-[3px]">{label}</FeedLink>
+      : label);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push(...renderProseFormatting(text.slice(last), `t${last}`));
+  return parts;
+}
+
 const LIST_ITEM = /^\s*[-*•]\s+/;
+const ORDERED_ITEM = /^\s*\d{1,9}[.)]\s+/;
+const SUBHEADING = /^ {0,3}#{2,4}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 /**
- * A card body as React text: paragraphs, "- " lists and links ([label](https://…)
- * or a bare https URL). Only safe http(s) links become anchors; nothing is
+ * A card body as React text: subheadings, paragraphs, bullet/ordered lists,
+ * inline **bold** / *italic* / `code`, and safe http(s) links. Nothing is
  * parsed as HTML.
  */
 export function CardBody({ text, className }: { text: string; className?: string }) {
   const blocks: ReactNode[] = [];
   let paragraph: string[] = [];
   let items: string[] = [];
+  let ordered = false;
   const flush = () => {
-    if (paragraph.length) blocks.push(<p key={blocks.length} className="whitespace-pre-wrap">{inline(paragraph.join("\n"))}</p>);
-    if (items.length) blocks.push(<ul key={blocks.length} className="list-disc space-y-0.5 pl-5">{items.map((item, index) => <li key={index}>{inline(item)}</li>)}</ul>);
-    paragraph = []; items = [];
+    if (paragraph.length) blocks.push(<p key={blocks.length} className="whitespace-pre-wrap">{cardProseInline(paragraph.join("\n"))}</p>);
+    if (items.length) {
+      blocks.push(ordered
+        ? <ol key={blocks.length} className="list-decimal space-y-1 pl-5">{items.map((item, index) => <li key={index}>{cardProseInline(item)}</li>)}</ol>
+        : <ul key={blocks.length} className="list-disc space-y-1 pl-5">{items.map((item, index) => <li key={index}>{cardProseInline(item)}</li>)}</ul>);
+    }
+    paragraph = []; items = []; ordered = false;
   };
   for (const line of text.split(/\r?\n/)) {
-    if (LIST_ITEM.test(line)) { if (paragraph.length) flush(); items.push(line.replace(LIST_ITEM, "")); }
-    else if (!line.trim()) flush();
-    else { if (items.length) flush(); paragraph.push(line); }
+    const subheading = SUBHEADING.exec(line);
+    if (subheading) {
+      flush();
+      blocks.push(<h3 key={blocks.length} className="text-[14px] font-semibold leading-snug text-foreground">{cardProseInline(subheading[1]!.trim())}</h3>);
+    } else if (LIST_ITEM.test(line)) {
+      if (paragraph.length || (items.length && ordered)) flush();
+      ordered = false;
+      items.push(line.replace(LIST_ITEM, ""));
+    } else if (ORDERED_ITEM.test(line)) {
+      if (paragraph.length || (items.length && !ordered)) flush();
+      ordered = true;
+      items.push(line.replace(ORDERED_ITEM, ""));
+    } else if (!line.trim()) flush();
+    else {
+      if (items.length) flush();
+      paragraph.push(line);
+    }
   }
   flush();
   return <div className={`space-y-2 break-words ${className ?? ""}`}>{blocks}</div>;
+}
+
+/**
+ * Pyramid-structured card body: renders glanceable supporting facts upfront and
+ * folds overflow/details sections behind a closed disclosure toggle right above the decision.
+ */
+export function PyramidBody({ text, title, summary, className }: {
+  text: string;
+  title?: string;
+  summary?: string;
+  className?: string;
+}) {
+  const { visible, more, moreLabel } = splitPyramidBody(text, { title, summary });
+  if (!visible && !more) return null;
+  return <div className={className}>
+    {visible && <CardBody text={visible} />}
+    {more && <details data-pyramid-more="" className={`group ${visible ? "mt-2.5" : ""}`}>
+      <summary className="-mx-1.5 flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-[10px] px-1.5 text-[13px] font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 [&::-webkit-details-marker]:hidden">
+        <span>{moreLabel}</span>
+        <ChevronDownIcon aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="mt-1.5 rounded-xl border border-border/70 bg-muted/35 px-3.5 py-2.5 text-sm leading-relaxed">
+        <BriefMarkdown markdown={more} />
+      </div>
+    </details>}
+  </div>;
 }
 
 /** The answer, where the options were. It takes focus when it replaces them after a tap, so it is announced. */
