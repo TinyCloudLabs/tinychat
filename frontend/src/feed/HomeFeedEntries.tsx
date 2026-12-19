@@ -22,7 +22,7 @@ import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
 import { isReplyOnlyRevision } from "./replyOnlyRevision";
-import { AnsweredPanel, AnswerFailedLine, CardBody, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, PyramidBody, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { AnswerOptions, EditAnswerBox, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
 import type { BatchItem, BatchResult } from "./BatchApprove";
@@ -63,7 +63,7 @@ import { CardWaitContext, useAnnounceWait, type CardWait, type WaitReport } from
 import { OptionsToggle } from "./OptionsToggle";
 import { SendPills, type PillItem } from "./SendPills";
 import { HeldDrafts } from "./heldDrafts";
-import { BriefButton, BriefSheetHost, LazyBriefSheet } from "./BriefButton";
+import { BriefSheetHost, LazyBriefSheet, PyramidBrief } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
 import { openHtmlInApp, plainClick } from "./inAppLink";
 import { briefOf, isSafeKvKey } from "./brief";
@@ -659,7 +659,8 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
       <button type="button" onClick={() => revealReply(stripReply.key)} className={quietClass}>See reply</button>
     </div>}
     {draftFirst?.block}
-    {timingLine && !draftFirst && <p className="text-xs text-muted-foreground">{timingLine}</p>}
+    {draftFirst?.below}
+    {timingLine && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
     {/* After a late answer, until its agent takes it up. */}
     {expired && !locked && !info && saved && !asking && !answerTakenUp(target) && <p className="text-[13px] text-muted-foreground">You answered after it expired. {entry.source.label} may not act on it.</p>}
@@ -679,7 +680,6 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
       saving={saving ? choice : undefined} chosen={failed ? choice : undefined} disabled={locked} onChoose={(id, label) => choose(id, label)} onUndo={undo} onSendNow={countdown.flush}
       own={setupChoice ? undefined : { open: ownOpen, onOpen: (open) => { if (open) setEditing(null); setOwnOpen(open); }, box: <OwnAnswerBox text={text} disabled={locked || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
         state={choice === OWN_OPTION.id ? (saving ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void save(OWN_OPTION.id)} /> }} />}
-    {draftFirst && <>{draftFirst.below}{timingLine && <p className="text-xs text-muted-foreground">{timingLine}</p>}</>}
     {thread}
     {failed ? <AnswerFailedLine held={!!source.holdsAnswer?.(failed.target, failed.responseId)} /> : error && <ErrorLine>{error}</ErrorLine>}
     {/* The card's foot, one row, Details alone in the bottom-right corner: a decision has Ask me later and Drop this
@@ -2849,7 +2849,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     // written to the old identity).
     return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry, slotKey)} onFocusCapture={() => engage(entry, slotKey)}><HomeCardView card={draft ? { ...displayCard, lead: { ...displayCard.lead, text: "" } } : displayCard} sample={false} readBody={source.readBody} connectedAgent={entry.connectedAgent} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
       {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
-      {...(post && !draft ? { post } : {})}
+      {...(post ? { post } : {})}
       {...(options > 0 && !draft ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(slotKey)} onToggle={() => fold(entry, false, slotKey)} /> } : {})}
       {...(status ? { status } : {})} {...(arrival ? { arrival } : {})} seenControl={seenControl} collapse={collapse} inline stickyHeader={lifted} surface={cardSurface}>
       {retained && <div role={refusedLabel ? "alert" : "status"} className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{refusedLabel
@@ -2875,8 +2875,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       {!retained && held?.outcome === "sent" && <p role="status" className="mt-3 text-[13px] text-muted-foreground">{HELD_ANSWER_COPY.sent}</p>}
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
       {held?.outcome === "held" && <div role="status" className="mt-3 text-[13px]"><AnswerFailedLine held />{words && <p className="mt-1 text-foreground"><b className="font-semibold" {...(words.full ? { title: words.full, "aria-label": `“${words.full}”` } : {})}>{words.label}</b></p>}</div>}
-      {/* The agent's one-page brief, read in the app beside the decision. */}
-      {!draft && brief && <BriefButton brief={brief} readBody={source.readBody} className="mt-3" />}
+      {/* The agent's brief: unfolds inline right above the decision, with a sibling modal reader. */}
+      {!draft && brief && <PyramidBrief brief={brief} readBody={source.readBody} className="mt-3" />}
       {!draft && <ReportLink entry={entry} readBody={source.readBody} />}
       {adaptiveOn && adaptiveBlocksList.length > 0 && <div data-inline-blocks="">{adaptiveBlocksOf(entry, key)}</div>}
       {adaptiveOn && (() => {
@@ -2926,7 +2926,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
             attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
-              below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
+              below: (leadBelow || brief || entry.state.card.payload?.report)
+                ? <div className="space-y-3">{leadBelow && <PyramidBody text={leadBelow} title={displayCard.title} summary={post} className="text-sm leading-relaxed" />}{brief && <PyramidBrief brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>
+                : null,
             } } : {})} onSaved={onSaved} onRated={onRated} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}

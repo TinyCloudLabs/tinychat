@@ -82,7 +82,7 @@ export async function seedCardMd(db: FeedDatabase, now: Date = new Date()): Prom
 const TABLE_PROBE = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'card_md'";
 const INSERT_IF_MISSING = "INSERT OR IGNORE INTO card_md (id, text, version, updated_at) VALUES (1, ?, ?, ?)";
 
-export const PRIOR_DEFAULT_VERSIONS: ReadonlySet<string> = new Set(["ce089aab8391"]);
+export const PRIOR_DEFAULT_VERSIONS: ReadonlySet<string> = new Set(["ce089aab8391", "edd58e7f7603"]);
 
 /**
  * Upgrades an untouched prior default `card.md` row to the current bundled default when its stored text and version

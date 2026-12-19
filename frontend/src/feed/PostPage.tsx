@@ -15,6 +15,8 @@ import type { FeedResponse, FeedResponsePayload, NewFeedResponse } from "@tinycl
 import { Button } from "@/components/ui/button";
 import { NAV_LABEL_HOME } from "@/lib/homeStrings";
 import { ANSWER_FAILED_COPY, ANSWER_HELD_COPY, InlineText, NOT_SENT_COPY, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { briefOf } from "./brief";
+import { PyramidBrief } from "./BriefButton";
 import { retryAfterHide } from "./retryAfterHide";
 import { FeedLink } from "./FeedLink";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
@@ -246,6 +248,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
     : !sent ? `You can still answer. ${author} may no longer be waiting for it.`
     : !handling || (!handling.acknowledgement && !handling.outcome) ? `You answered after it expired. ${author} may not act on it.` : undefined;
   const title = entry.state.card.title;
+  const brief = briefOf(entry.state.card.payload);
   const fade = reduce ? { duration: 0 } : { duration: 0.2, ease: [0.2, 0, 0, 1] as const };
   const surface = { initial: { opacity: 0, y: reduce ? 0 : 24 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: reduce ? 0 : 24 }, transition: fade };
   return <Dialog.Root open={open} onOpenChange={(next) => { if (!next) leave(); }}>
@@ -271,6 +274,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
                     {/* The page's picture, unless its first question shows its own media (design critique #7). */}
                     {!page.questions[0]?.media?.length && <img src={page.image} alt={page.imageAlt} className="block aspect-video w-full rounded-xl border border-border bg-muted object-cover" />}
                     {status}
+                    {brief && <PyramidBrief brief={brief} readBody={source.readBody} />}
                     <div ref={firstNote} className="space-y-5">{page.questions.map((question, index) => <PageQuestionView key={question.id} question={question} index={index} count={page.questions.length}
                       answer={answers[question.id] ?? EMPTY_ANSWER} disabled={waiting || stale} closed={stale} onChange={(answer) => change(question.id, answer)} />)}</div>
                     <CardRatingBar entry={entry} responses={ratingResponses ?? entry.responses ?? []} source={source} onRated={onRated} />
