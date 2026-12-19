@@ -1,4 +1,5 @@
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Capacitor } from "@capacitor/core";
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { availableSnoozePresets, cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadClosed, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
@@ -19,6 +20,9 @@ import { isOwnerAction } from "./ownerActions";
 import { HISTORY, POSTED_TO_BOARD, SHIP_RECORD, SHOW_ME_AGAIN, SHOW_ME_LATER, WENT_LIVE } from "./updatesStrings";
 import { shortTime } from "./ShortTime";
 import { FeedLink } from "./FeedLink";
+import { plainClick } from "./inAppLink";
+import { isEmbeddableOpenKeyApprovalUrl, isValidApprovalCode } from "./openKeyApprovalEmbed";
+import { OpenKeyApprovalModal } from "./OpenKeyApprovalModal";
 
 /** Text with its links: URLs and GitHub refs underlined; a Linear ticket (TC-1234) in the link colour with a dotted underline, as the design mock's inline references. */
 function prose(text: string, repo?: string) {
@@ -654,6 +658,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   const { entry, approval } = binding;
   const codeInputId = useId();
   const [openedLink, setOpenedLink] = useState(false);
+  const [approvalModal, setApprovalModal] = useState<{ url: string; requestId: string; opener?: HTMLElement } | null>(null);
   const [code, setCode] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
   const [pendingAction, setPendingAction] = useState<"code" | "done" | "decline" | "reissue" | null>(null);
   // The go, a code or an approval step waits out the undo window like any answer. A card replaced meanwhile writes nothing.
@@ -748,7 +753,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
       : codeTooLong
         ? "That code is too long."
         : undefined;
-  const validCode = trimmedCode.length >= 4 && trimmedCode.length <= 12000 && !/\s/.test(trimmedCode) && !codeLooksLikeUrl;
+  const validCode = isValidApprovalCode(trimmedCode);
 
   function holdApproval(label: string, kind: "code" | "done" | "decline" | "reissue") {
     if (kind === "code" && (disabled || !validCode)) return;
@@ -762,7 +767,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
     // The latest render's `submit` runs when the window ends, so it sees what changed while it waited.
     countdown.start(label, () => { setSending(true); void submitLatest.current(issuedAt, kind).then((written) => { setSending(false); if (written) wait?.sent(); }); });
   }
-  async function submit(issuedAt: string, kind: "code" | "done" | "decline" | "reissue") {
+  async function submit(issuedAt: string, kind: "code" | "done" | "decline" | "reissue", codeOverride?: string) {
     // The undo window has ended. A request that expired, closed or was re-issued meanwhile is not written; the card says so.
     const needsLiveLink = kind === "code" || kind === "done";
     if (needsLiveLink && expiredAt(Date.now())) { setPendingAction(null); setNotSent(APPROVAL_EXPIRED); return; }
@@ -773,10 +778,11 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
       setNotSent(isOpenKey && (superseded || stale) ? `${entry.source.label} sent a newer approval link before this was sent. Nothing was sent.` : APPROVAL_CLOSED);
       return;
     }
-    if (busy || (kind === "code" && !validCode)) return;
+    const effectiveCode = (codeOverride ?? code).trim();
+    if (busy || (kind === "code" && !isValidApprovalCode(effectiveCode))) return;
     engagedOnce.current = true;
     setBusy(true); setError(undefined);
-    const codeText = kind === "code" ? trimmedCode : "";
+    const codeText = kind === "code" ? effectiveCode : "";
     const key = `${approval.issuedAt}:${kind}:${codeText}`;
     let draft = pending.current?.key === key ? pending.current : undefined;
     try {
@@ -796,9 +802,48 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   }
   const submitLatest = useRef(submit);
   submitLatest.current = submit;
+
+  async function submitDirect(kind: "code" | "done" | "decline", codeOverride?: string) {
+    const needsLiveLink = kind === "code" || kind === "done";
+    if (needsLiveLink && expiredAt(Date.now())) { setNotSent(APPROVAL_EXPIRED); return; }
+    const statusOk = needsLiveLink ? approval.status === "open" : (approval.status === "open" || approval.status === "expired");
+    if (stale || inactive || superseded || !statusOk) {
+      setNotSent(isOpenKey && (superseded || stale) ? `${entry.source.label} sent a newer approval link before this was sent. Nothing was sent.` : APPROVAL_CLOSED);
+      return;
+    }
+    const effectiveCode = (codeOverride ?? code).trim();
+    if (kind === "code" && !isValidApprovalCode(effectiveCode)) return;
+    if (kind === "done" && approval.codeExpected) return;
+    countdown.undo();
+    // Save the returned code into the field before writing so a network failure never loses it.
+    if (codeOverride !== undefined) setCode(codeOverride);
+    engagedOnce.current = true;
+    setError(undefined); setFailedId(undefined); setNotSent(undefined);
+    setPendingAction(kind);
+    wait?.begin();
+    setSending(true);
+    const written = await submitLatest.current(approval.issuedAt, kind, codeOverride);
+    setSending(false);
+    if (written) wait?.sent();
+  }
+
   const link = approval.url && safeUrl(approval.url) ? new URL(approval.url) : undefined;
   // Hide OpenKey approval links completely whenever expired, superseded, inactive, answered, or closed (Principle #22).
   const linkVisible = Boolean(link) && (!isOpenKey || (!expired && !superseded && !inactive && !answer && approval.status === "open"));
+  const canEmbedOpenKey = Boolean(link && isOpenKey && isEmbeddableOpenKeyApprovalUrl(link.href) && !Capacitor.isNativePlatform());
+  useEffect(() => {
+    if (!linkVisible && approvalModal) setApprovalModal(null);
+  }, [linkVisible, approvalModal]);
+  function handleOpenKeyLinkClick(event: MouseEvent<HTMLAnchorElement>) {
+    engagedOnce.current = true;
+    setOpenedLink(true);
+    if (canEmbedOpenKey && plainClick(event.nativeEvent)) {
+      event.preventDefault();
+      setError(undefined);
+      setNotSent(undefined);
+      setApprovalModal({ url: approval.url!, requestId: crypto.randomUUID(), opener: event.currentTarget });
+    }
+  }
   const codeShown = visibleForm && approval.codeExpected;
   const action = visibleForm && !approval.codeExpected;
   const canReissue = isOpenKey && entry.state.card.needsResponse && recordExpired && !superseded && !inactive && !answer && (approval.status === "open" || approval.status === "expired");
@@ -850,12 +895,12 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
             <span>{isOpenKey ? "Generate a code in OpenKey" : `Open ${link!.hostname} to get a code`}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; setOpenedLink(true); }} className={!openedLink && trimmedCode.length === 0 ? approvePrimaryClass : approveSecondaryClass}>
+            <FeedLink href={approval.url!} sheet={false} onClick={handleOpenKeyLinkClick} className={!openedLink && trimmedCode.length === 0 ? approvePrimaryClass : approveSecondaryClass}>
               {openedLink && <CheckIcon aria-hidden className="size-4" />}
               {openLinkLabel}
               <ExternalLinkIcon aria-hidden className="size-4" />
             </FeedLink>
-            <span className={fineClass}>{isOpenKey ? "Approve with your passkey to get a one-time code." : "Complete sign-in to get a one-time code."}</span>
+            <span className={fineClass}>{canEmbedOpenKey ? "Approves right here and sends the code back automatically." : isOpenKey ? "Approve with your passkey to get a one-time code." : "Complete sign-in to get a one-time code."}</span>
           </div>
         </div>}
         <div className={linkVisible ? "space-y-2 border-t border-black/[0.06] pt-3 dark:border-white/[0.08]" : "space-y-2"}>
@@ -867,17 +912,17 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
             <input id={codeInputId} aria-label="Approval code" type="text" inputMode="text" spellCheck={false} autoCapitalize="none" autoCorrect="off" autoComplete="off" placeholder={isOpenKey ? "Paste code from OpenKey" : "Paste approval code"} value={code} disabled={disabled} onInput={(event) => { engagedOnce.current = true; setCode(event.currentTarget.value); pending.current = undefined; }} onPaste={(event) => { const pasted = event.clipboardData?.getData("text"); if (typeof pasted === "string") { event.preventDefault(); engagedOnce.current = true; setCode(pasted.trim()); pending.current = undefined; } }} onKeyDown={(event) => { if (event.key === "Enter" && validCode && !disabled) { event.preventDefault(); holdApproval("your code", "code"); } }} className={approvalCodeInputClass} />
             <button type="button" disabled={disabled || !validCode} className={`${validCode || openedLink ? approvePrimaryClass : approveSecondaryClass} shrink-0`} onClick={() => holdApproval("your code", "code")}>{busy ? "Saving…" : "Send code"}</button>
           </div>
-          <p className={fineClass}>{isOpenKey ? "Paste the one-time code (or full code) OpenKey shows after you approve." : "Paste the one-time code with no spaces."}</p>
+          <p className={fineClass}>{canEmbedOpenKey ? "Sent automatically when you approve above, or paste a code from another device." : isOpenKey ? "Paste the one-time code (or full code) OpenKey shows after you approve." : "Paste the one-time code with no spaces."}</p>
           {codeValidationError && <p role="alert" className="text-sm font-medium text-destructive">{codeValidationError}</p>}
         </div>
       </> : hasConfirmFlowAction ? <>
         <p className={fineClass}>
           {openedLink
             ? (isOpenKey ? `Finished in OpenKey? Confirm below so ${requesterName} picks it up.` : `Finished on ${link!.hostname}? Confirm below so ${requesterName} picks it up.`)
-            : (isOpenKey ? "1. Open OpenKey to review and approve. 2. Confirm below when you're done." : `1. Open ${link!.hostname} to complete this step. 2. Confirm below when you're done.`)}
+            : (canEmbedOpenKey ? "Approve right here in OpenKey and this card updates automatically." : isOpenKey ? "1. Open OpenKey to review and approve. 2. Confirm below when you're done." : `1. Open ${link!.hostname} to complete this step. 2. Confirm below when you're done.`)}
         </p>
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-          <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; setOpenedLink(true); }} className={openedLink ? approveSecondaryClass : approvePrimaryClass}>
+          <FeedLink href={approval.url!} sheet={false} onClick={handleOpenKeyLinkClick} className={openedLink ? approveSecondaryClass : approvePrimaryClass}>
             {openedLink && <CheckIcon aria-hidden className="size-4" />}
             {openLinkLabel}
             <ExternalLinkIcon aria-hidden className="size-4" />
@@ -898,13 +943,38 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
         </div>
       ) : linkVisible ? (
         <div className="flex flex-wrap items-center gap-2">
-          <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; setOpenedLink(true); }} className={approveSecondaryClass}>
+          <FeedLink href={approval.url!} sheet={false} onClick={handleOpenKeyLinkClick} className={approveSecondaryClass}>
             {openLinkLabel}
             <ExternalLinkIcon aria-hidden className="size-4" />
           </FeedLink>
         </div>
       ) : null}
     </div>}
+    {approvalModal && linkVisible && (
+      <OpenKeyApprovalModal
+        url={approvalModal.url}
+        requestId={approvalModal.requestId}
+        opener={approvalModal.opener}
+        onApproved={(returnedCode) => {
+          setApprovalModal(null);
+          if (approval.codeExpected) {
+            const trimmed = returnedCode?.trim() ?? "";
+            if (isValidApprovalCode(trimmed)) {
+              void submitDirect("code", trimmed);
+            } else {
+              setError("Approved in OpenKey, but no code was returned. Paste the code below or open OpenKey again.");
+            }
+          } else {
+            void submitDirect("done");
+          }
+        }}
+        onDeclined={() => {
+          setApprovalModal(null);
+          void submitDirect("decline");
+        }}
+        onClose={() => setApprovalModal(null)}
+      />
+    )}
     {!waiting && showDecline && <div className="flex items-center">
       <button type="button" disabled={actionWindowDisabled} className={quietClass} onClick={() => holdApproval("your decline", "decline")}>Decline</button>
     </div>}
