@@ -16,6 +16,15 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.33.0-beta.0
+
+### Minor Changes
+
+- 2050c77: Trim `AppRoot` startup bundle size by removing duplicate SDK barrel imports and eager animation runtime code:
+  - Replace `motion/react` usage in `PrivateCloudCharacter` with pure CSS keyframes and a lightweight `prefers-reduced-motion` hook, removing the eager `motion-dom` animation runtime from the initial `AppRoot` chunk.
+  - Reuse `@tinycloud/web-sdk` re-exports in `webSignInPrefetch.ts`, `botHistoryKey.ts`, and via a scoped Vite build alias for `packages/client/dist/manifest.js`, inline two constant strings (`REGISTRY_SETUP_URL` and `BOT_HISTORY_KEY_PATH`), and dynamically load `renewalReceipt.ts`, `legacyKeyReseal.ts`, `@tinycloud/sdk-core` lookup helpers, and renewal proof helpers on demand.
+  - Split `registerPendingVoiceNotesRecovery` / `schedulePendingVoiceNotesRecovery` into `pendingVoiceNotesRecovery.ts` so `openkeyNativeRenewal.ts` no longer pulls `PendingVoiceNotesSaver.tsx` into `AppRoot`.
+
 ## 0.32.0
 
 ### Minor Changes
