@@ -1,9 +1,11 @@
-// `/chat/apps/site`: opens a tinycloud.site site with the account's TinyCloud (siteLaunch.ts). The person sees what the
-// site will be able to do before it gets anything; a site opened before, asking for the same, opens with one click.
-// `?site=<address>` (the Feed's link sheet) fills the address in and looks it up; opening is always a click.
+// `/chat/apps/sites`, Your sites: the account's own tinycloud.site sites, and any other site by its address, opened with
+// the account's TinyCloud (siteLaunch.ts). The person sees what a site will be able to do before it gets anything; a site
+// opened before, asking for the same, opens with one click. One approval in OpenKey lets One list and open the
+// account's sites for 30 days. `?site=<address>` (the Feed's link sheet) fills the address in and looks it up; opening
+// is always a click.
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { ExternalLinkIcon, GlobeIcon, Loader2Icon } from "lucide-react";
+import { ExternalLinkIcon, GlobeIcon, Loader2Icon, LockIcon } from "lucide-react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { Button } from "@/components/ui/button";
@@ -17,12 +19,15 @@ import { siteTargetOf, siteUrl, type SiteTarget } from "./siteAddress";
 import {
   allowOwnSites,
   finishLaunch,
+  listOwnSites,
   lookUpSite,
   permissionsFingerprint,
   readRecentSites,
   rememberSite,
   SiteLaunchError,
+  type OwnSite,
   type PreparedLaunch,
+  type PreparedRoot,
   type RecentSite,
   type SiteLaunchDeps,
   type SiteLookup,
@@ -51,6 +56,14 @@ import {
   OPEN_SITE_TITLE,
   openSiteLink,
   openSiteWants,
+  YOUR_SITES_ASK,
+  YOUR_SITES_EMPTY,
+  YOUR_SITES_FAILED,
+  YOUR_SITES_LABEL,
+  YOUR_SITES_LOADING,
+  YOUR_SITES_PRIVATE,
+  YOUR_SITES_RETRY,
+  YOUR_SITES_SHOW,
 } from "./strings";
 
 type View =
@@ -60,6 +73,13 @@ type View =
   | { kind: "ask"; lookup: Extract<SiteLookup, { kind: "ask" }> }
   /** The address is ready and needs a click of its own: someone else's private site, or a tab the browser refused. */
   | { kind: "link"; host: string; url: string; note: string };
+
+/** The account's own sites: loading, listed, the one approval that lists them, or a load that failed. */
+type Mine =
+  | { kind: "loading" }
+  | { kind: "sites"; sites: OwnSite[] }
+  | { kind: "ask"; root: PreparedRoot }
+  | { kind: "failed" };
 
 /** Where the site opens. `go` is false when the browser refused the tab. */
 interface Opener {
@@ -131,9 +151,23 @@ function OpenSite({ tcw, owner, deps: overrides }: { tcw: TinyCloudWeb; owner: {
     ...overrides,
   }), [tcw, overrides]);
   const [recent, setRecent] = useState<RecentSite[]>(() => readRecentSites(deps.storage, owner));
+  const [mine, setMine] = useState<Mine>({ kind: "loading" });
   /** Only the latest start may change the screen or open a site. */
   const run = useRef(0);
-  useEffect(() => () => { run.current++; }, []);
+  /** Only the latest load may change the list. */
+  const listRun = useRef(0);
+  useEffect(() => () => { run.current++; listRun.current++; }, []);
+
+  const loadMine = useCallback(async () => {
+    const mineNow = ++listRun.current;
+    setMine({ kind: "loading" });
+    try {
+      const listed = await listOwnSites(tcw, deps);
+      if (listRun.current === mineNow) setMine(listed);
+    } catch {
+      if (listRun.current === mineNow) setMine({ kind: "failed" });
+    }
+  }, [tcw, deps]);
 
   const start = useCallback((label: string) => {
     const mine = ++run.current;
@@ -195,8 +229,11 @@ function OpenSite({ tcw, owner, deps: overrides }: { tcw: TinyCloudWeb; owner: {
     }
   }, [tcw, deps, start, finish, fail]);
 
-  // The phone app's session can't sign, so a site opens there with its own sign-in.
+  // The phone app's session can't sign, so a site opens there with its own sign-in, and One can't list the account's sites.
   const signs = !isNativeOpenKeySession();
+  useEffect(() => {
+    if (signs) void loadMine();
+  }, [signs, loadMine]);
   const open = (target: SiteTarget, site?: RecentSite) => {
     if (!signs) return show(siteUrl(target), target.host, openerFor(platform));
     void lookUp(target, true, site?.approved, site ? openerFor(platform) : undefined);
@@ -225,15 +262,73 @@ function OpenSite({ tcw, owner, deps: overrides }: { tcw: TinyCloudWeb; owner: {
     const current = start(OPEN_SITE_OPENING);
     try {
       await allowOwnSites(tcw, lookup.root, deps);
+      // The same approval lists the account's sites.
+      void loadMine();
       if (current()) await lookUp(lookup.target, true, recent.find((site) => site.host === lookup.target.host)?.approved);
     } catch (cause) {
       if (current()) fail(cause, { kind: "ask", lookup });
     }
   };
 
+  /** The one OpenKey approval that lets One list (and open) the account's sites. */
+  const showMine = async (root: PreparedRoot) => {
+    ++listRun.current;
+    setError(null);
+    setMine({ kind: "loading" });
+    try {
+      await allowOwnSites(tcw, root, deps);
+    } catch (cause) {
+      setError(failureLine(cause));
+      return setMine({ kind: "ask", root });
+    }
+    await loadMine();
+  };
+
   const busy = view.kind === "busy";
+  const mineHosts = new Set(mine.kind === "sites" ? mine.sites.map((site) => site.host) : []);
+  const others = recent.filter((site) => !mineHosts.has(site.host));
   return (
     <>
+      {signs ? (
+        <section aria-label={YOUR_SITES_LABEL} aria-busy={mine.kind === "loading"} className="flex flex-col gap-2">
+          <h2 className="text-meta font-medium text-muted-foreground">{YOUR_SITES_LABEL}</h2>
+          {mine.kind === "loading" ? (
+            <p className="flex items-center gap-2 text-body text-muted-foreground">
+              <Loader2Icon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />{YOUR_SITES_LOADING}
+            </p>
+          ) : null}
+          {mine.kind === "ask" ? (
+            <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+              <p className="text-body text-foreground">{YOUR_SITES_ASK}</p>
+              <Button className="self-start" onClick={() => void showMine(mine.root)}>{YOUR_SITES_SHOW}</Button>
+            </div>
+          ) : null}
+          {mine.kind === "failed" ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-body text-foreground">{YOUR_SITES_FAILED}</p>
+              <Button variant="outline" onClick={() => void loadMine()}>{YOUR_SITES_RETRY}</Button>
+            </div>
+          ) : null}
+          {mine.kind === "sites" && mine.sites.length === 0 ? <p className="text-body text-muted-foreground">{YOUR_SITES_EMPTY}</p> : null}
+          {mine.kind === "sites" && mine.sites.length > 0 ? (
+            <ul className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border bg-card">
+              {mine.sites.map((site) => (
+                <li key={site.host}>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => open({ host: site.host, path: "/" }, recent.find((other) => other.host === site.host))}
+                    className="tap-transparent flex min-h-16 w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50"
+                  >
+                    <OwnSiteRow site={site} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+
       <form onSubmit={submit} className="flex flex-col gap-2">
         <label htmlFor={inputId} className="text-meta font-medium text-foreground">{OPEN_SITE_ADDRESS}</label>
         <div className="flex gap-2">
@@ -319,11 +414,11 @@ function OpenSite({ tcw, owner, deps: overrides }: { tcw: TinyCloudWeb; owner: {
         ) : null}
       </div>
 
-      {recent.length > 0 ? (
+      {others.length > 0 ? (
         <section aria-label={OPEN_SITE_RECENT} className="flex flex-col gap-2">
           <h2 className="text-meta font-medium text-muted-foreground">{OPEN_SITE_RECENT}</h2>
           <ul className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border bg-card">
-            {recent.map((site) => (
+            {others.map((site) => (
               <li key={site.host}>
                 <button
                   type="button"
@@ -339,6 +434,38 @@ function OpenSite({ tcw, owner, deps: overrides }: { tcw: TinyCloudWeb; owner: {
         </section>
       ) : null}
     </>
+  );
+}
+
+/** One of the account's sites: its preview (or a globe), its name and address, and whether it is private. */
+function OwnSiteRow({ site }: { site: OwnSite }) {
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-3">
+      {site.screenshotUrl ? (
+        <img
+          src={site.screenshotUrl}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          className="size-11 shrink-0 rounded-md border border-border object-cover object-top"
+        />
+      ) : (
+        <span aria-hidden className="grid size-11 shrink-0 place-items-center rounded-md border border-border bg-surface-2">
+          <GlobeIcon className="size-5 text-muted-foreground" />
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-body font-semibold text-foreground">{site.name}</span>
+          {site.gated ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-label text-muted-foreground">
+              <LockIcon aria-hidden className="size-3" />{YOUR_SITES_PRIVATE}
+            </span>
+          ) : null}
+        </span>
+        {site.name === site.host ? null : <span className="block truncate text-meta text-muted-foreground">{site.host}</span>}
+      </span>
+    </span>
   );
 }
 

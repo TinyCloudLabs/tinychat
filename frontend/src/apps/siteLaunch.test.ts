@@ -6,6 +6,7 @@ import {
   allowOwnSites,
   didKeyFromEd25519,
   finishLaunch,
+  listOwnSites,
   lookUpSite,
   permissionsFingerprint,
   readRecentSites,
@@ -217,6 +218,66 @@ describe("a private site", () => {
     answers["/api/v1/launch"] = () => ({ json: { manifest: { ...MANIFEST, permissions: [{ ...MANIFEST.permissions[0], path: "" }] }, gate: GATE } });
     expect(await codeOf(finishLaunch(tcw(), launch, deps()))).toBe("changed");
     expect(delegated).toEqual([]);
+  });
+});
+
+describe("your sites", () => {
+  const SHOT = "https://tinycloud.site/api/v1/sites/notes/screenshot";
+  beforeEach(() => {
+    answers["/api/v1/launch/sites"] = () => ({
+      json: {
+        ok: true,
+        sites: [
+          { host: "notes.tinycloud.site", name: "Notes", description: "Daily notes", gated: true, screenshotUrl: SHOT },
+          { host: "plain.tinycloud.site", name: "", gated: false, screenshotUrl: "https://elsewhere.example/shot.png" },
+          { host: "evil.example.com", name: "Not a site", gated: false },
+        ],
+      },
+    });
+  });
+
+  test("with no approval yet, asks for the one that lists and opens them", async () => {
+    const listed = await listOwnSites(tcw(), deps());
+    expect(listed.kind).toBe("ask");
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual(["/api/v1/launch/root"]);
+  });
+
+  test("after it, lists them with a signed one-time request; only tinycloud.site addresses and previews are kept", async () => {
+    await letOneIn();
+    calls = [];
+    const listed = await listOwnSites(tcw(), deps({ randomNonce: () => "abcdef0123456789abcdef0123456789" }));
+    expect(listed).toEqual({
+      kind: "sites",
+      sites: [
+        { host: "notes.tinycloud.site", name: "Notes", description: "Daily notes", gated: true, screenshotUrl: SHOT },
+        { host: "plain.tinycloud.site", name: "plain.tinycloud.site", description: null, gated: false, screenshotUrl: null },
+      ],
+    });
+    const { body } = calls.find((call) => call.url.endsWith("/api/v1/launch/sites"))!;
+    expect(body).toMatchObject({ nonce: "abcdef0123456789abcdef0123456789", issuedAt: "2026-12-19T12:00:00Z", root: { rootDid: ROOT_DID, nonce: "root-nonce" } });
+    const launcher = JSON.parse(values.get(`tinychat:site-launcher:v1:1:${ADDRESS.toLowerCase()}`)!) as { d: string };
+    const text = ["tinycloud.site launch list v1", "root: root-nonce", "nonce: abcdef0123456789abcdef0123456789", "issued: 2026-12-19T12:00:00Z"].join("\n");
+    expect(ed25519.verify(Buffer.from(String(body!.signature), "base64url"), new TextEncoder().encode(text), ed25519.getPublicKey(Buffer.from(launcher.d, "base64url")))).toBe(true);
+  });
+
+  test("each list uses a new nonce", async () => {
+    await letOneIn();
+    calls = [];
+    await listOwnSites(tcw(), deps());
+    await listOwnSites(tcw(), deps());
+    const nonces = calls.filter((call) => call.url.endsWith("/api/v1/launch/sites")).map((call) => call.body!.nonce);
+    expect(nonces).toHaveLength(2);
+    expect(nonces[0]).not.toBe(nonces[1]);
+  });
+
+  test("an approval the server no longer takes is asked for again; any other failure says so", async () => {
+    await letOneIn();
+    answers["/api/v1/launch/sites"] = () => ({ status: 401, json: { error: "launch_root_invalid" } });
+    expect((await listOwnSites(tcw(), deps())).kind).toBe("ask");
+    expect((await listOwnSites(tcw(), deps())).kind).toBe("ask");
+    await letOneIn();
+    answers["/api/v1/launch/sites"] = () => ({ status: 500, json: { error: "internal" } });
+    expect(await codeOf(listOwnSites(tcw(), deps()))).toBe("failed");
   });
 });
 

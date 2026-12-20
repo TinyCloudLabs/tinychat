@@ -14,7 +14,8 @@ import { gridTiles, pinnedFirst } from "./AppsPage";
 const restoreDom = installDom();
 afterAll(restoreDom);
 
-const TILES = gridTiles(0, oneAppsFor("web", true));
+// Only apps that pin re-sort; Your sites has no pin.
+const TILES = gridTiles(0, oneAppsFor("web", true)).filter((tile) => tile.pin);
 
 function PhoneGrid({ calls }: { calls: string[] }) {
   const [pins, setPins] = useState<PinId[]>([]);

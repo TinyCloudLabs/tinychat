@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 /** A navigation or launcher icon: a lucide icon or a One Apps glyph. Both take a class and aria-hidden. */
 export type AppIcon = LucideIcon | ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }>;
 
-export type GlyphId = "recording" | "secrets" | "credentials" | "drive" | "account" | "courier" | "ledger" | "share" | "connectors";
+export type GlyphId = "recording" | "secrets" | "credentials" | "drive" | "account" | "courier" | "ledger" | "share" | "connectors" | "sites";
 
 /** One restrained accent per app: deep editorial ink in Day, luminous muted tint in Night. */
 const ACCENTS: Readonly<Record<GlyphId, { light: string; dark: string }>> = {
@@ -23,6 +23,7 @@ const ACCENTS: Readonly<Record<GlyphId, { light: string; dark: string }>> = {
   ledger: { light: "#4f46e5", dark: "#818cf8" },
   share: { light: "#0284c7", dark: "#38bdf8" },
   account: { light: "#52525b", dark: "#a1a1aa" },
+  sites: { light: "#7c3aed", dark: "#a78bfa" },
 };
 
 const STROKE = {
@@ -136,6 +137,15 @@ function tileArtwork(id: GlyphId): ReactNode {
           <path d="M15.4 33.8c1.7-4 4.8-6.1 8.6-6.1s6.9 2.1 8.6 6.1" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="2.9" />
         </>
       );
+    case "sites":
+      return (
+        <>
+          <rect x="8.5" y="11" width="31" height="26" rx="3.5" {...STROKE} stroke="currentColor" strokeWidth="2.9" />
+          <path d="M8.5 18h31" {...STROKE} stroke="currentColor" strokeWidth="2.4" opacity="0.35" />
+          <circle cx="24" cy="27.5" r="5" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="2.9" />
+          <path d="M19 27.5h10" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="2.4" />
+        </>
+      );
   }
 }
 
@@ -215,6 +225,14 @@ function monoArtwork(id: GlyphId): ReactNode {
           <path d="M7.2 18.6a5.5 5.5 0 0 1 9.6 0" />
         </>
       );
+    case "sites":
+      return (
+        <>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+          <path d="M3.5 8.5h17" opacity="0.55" />
+          <circle cx="12" cy="14" r="2.75" />
+        </>
+      );
   }
 }
 
@@ -283,4 +301,5 @@ export const GLYPH_ICONS: Readonly<Record<GlyphId, AppIcon>> = {
   ledger: monoGlyph("ledger"),
   share: monoGlyph("share"),
   connectors: monoGlyph("connectors"),
+  sites: monoGlyph("sites"),
 };

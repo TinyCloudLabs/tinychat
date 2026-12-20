@@ -4,7 +4,7 @@
 //     Chat     /chat
 //     Connectors /chat/connectors
 //     Feed     /chat/feed (the first screen, entered from `/`)
-//     Apps     /chat/apps (One Apps: an app at /chat/apps/<appId>, Add an app at /chat/apps/add, Open a site at /chat/apps/site)
+//     Apps     /chat/apps (One Apps: an app at /chat/apps/<appId>, Add an app at /chat/apps/add, Your sites at /chat/apps/sites)
 //     Settings /chat/settings (global, behind the gear)
 //     How it works /chat/about (global, from Settings and the screens' hints)
 //
@@ -25,7 +25,7 @@ export const PATHS = {
   feed: "/chat/feed",
   apps: "/chat/apps",
   addApp: "/chat/apps/add",
-  openSite: "/chat/apps/site",
+  sites: "/chat/apps/sites",
   settings: "/chat/settings",
   about: ABOUT_PATH,
 } as const;
@@ -33,7 +33,7 @@ export const PATHS = {
 /** The places the navigation leads to, at every size. Settings is global, not one of them. */
 export type Destination = "capture" | "chat" | "connectors" | "feed" | "apps";
 
-export type ScreenId = "chat" | "capture" | "library" | "note" | "connectors" | "feed" | "apps" | "addApp" | "openSite" | "settings" | "about";
+export type ScreenId = "chat" | "capture" | "library" | "note" | "connectors" | "feed" | "apps" | "addApp" | "sites" | "settings" | "about";
 
 export interface Screen {
   id: ScreenId;
@@ -137,7 +137,7 @@ export function screenFor(pathname: string, addApp: boolean = ONE_ADD_APP_ENABLE
   if (path === PATHS.about) return { id: "about", destination: null, noteId: null };
   if (path === PATHS.feed || path.startsWith(`${PATHS.feed}/`)) return { id: "feed", destination: "feed", noteId: null };
   if (addApp && path === PATHS.addApp) return { id: "addApp", destination: "apps", noteId: null };
-  if (path === PATHS.openSite) return { id: "openSite", destination: "apps", noteId: null };
+  if (path === PATHS.sites) return { id: "sites", destination: "apps", noteId: null };
   if (path.startsWith(`${PATHS.apps}/`)) {
     const raw = path.slice(PATHS.apps.length + 1);
     let appId: string;

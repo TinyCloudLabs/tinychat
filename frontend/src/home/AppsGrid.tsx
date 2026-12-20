@@ -5,7 +5,7 @@
 // cards under a pointer. Presentational; AppsPage feeds it the registry and the account's pins.
 import { useRef, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRightIcon, GlobeIcon, PinIcon, PlusIcon } from "lucide-react";
+import { ArrowUpRightIcon, PinIcon, PlusIcon } from "lucide-react";
 
 import { AppTileIcon, type GlyphId } from "@/apps/icons";
 import { PinToast, usePinToast } from "@/apps/PinToast";
@@ -17,7 +17,6 @@ import {
   APPS_SECTION_PINNED_NOTE,
   APPS_SECTION_SECURITY,
   APPS_SECTION_WORKSPACE,
-  OPEN_SITE_TITLE,
   pinApp,
   unpinApp,
 } from "@/apps/strings";
@@ -31,8 +30,8 @@ import { PageHeader } from "@/shell/PageHeader";
 import { PATHS } from "@/shell/routes";
 
 export interface GridTile {
-  /** What pins the app to the navigation. */
-  pin: PinId;
+  /** What pins the app to the navigation; none for a screen that can't be pinned (Your sites). */
+  pin?: PinId;
   name: string;
   /** The short line under the name. */
   caption: string;
@@ -66,25 +65,25 @@ interface CategorySpec {
 const CATEGORIES: readonly CategorySpec[] = [
   { id: "workspace", title: APPS_SECTION_WORKSPACE, glyphs: ["recording", "connectors", "drive"] },
   { id: "security", title: APPS_SECTION_SECURITY, glyphs: ["secrets", "credentials", "account"] },
-  { id: "agents", title: APPS_SECTION_AGENTS, glyphs: ["courier", "ledger", "share"] },
+  { id: "agents", title: APPS_SECTION_AGENTS, glyphs: ["courier", "ledger", "share", "sites"] },
 ];
 
 function categorizeTiles(tiles: readonly GridTile[]): { id: string; title: string; items: GridTile[] }[] {
-  const claimed = new Set<PinId>();
+  const claimed = new Set<string>();
   const groups: { id: string; title: string; items: GridTile[] }[] = [];
   for (const cat of CATEGORIES) {
     const items: GridTile[] = [];
     for (const glyph of cat.glyphs) {
       for (const tile of tiles) {
-        if (tile.glyph === glyph && !claimed.has(tile.pin)) {
+        if (tile.glyph === glyph && !claimed.has(tileKey(tile))) {
           items.push(tile);
-          claimed.add(tile.pin);
+          claimed.add(tileKey(tile));
         }
       }
     }
     if (items.length > 0) groups.push({ id: cat.id, title: cat.title, items });
   }
-  const rest = tiles.filter((tile) => !claimed.has(tile.pin));
+  const rest = tiles.filter((tile) => !claimed.has(tileKey(tile)));
   if (rest.length > 0) groups.push({ id: "more", title: APPS_SECTION_MORE, items: rest });
   return groups;
 }
@@ -98,17 +97,19 @@ export interface AppsGridProps {
   onUnpin: (pin: PinId) => void;
   /** Shows Add an app in the header (ONE_ADD_APP_ENABLED). */
   addApp: boolean;
-  /** Shows Open a site in the header. */
-  openSite?: boolean;
 }
 
-export function AppsGrid({ tiles, pins, canPin, onPin, onUnpin, addApp, openSite = false }: AppsGridProps) {
+/** What keys a tile: its pin, or its screen when it can't be pinned. */
+const tileKey = (tile: GridTile): string => tile.pin ?? tile.path;
+
+export function AppsGrid({ tiles, pins, canPin, onPin, onUnpin, addApp }: AppsGridProps) {
   const [message, showMessage] = usePinToast();
   // The tap that ends a long press opens nothing, wherever it lands: pinning adds/updates the Pinned shelf above the
   // directory, so the finger is often over another card by then. Infinity while that finger is still down (its release
   // is heard on the window, even off the launcher), then a short deadline.
   const swallowTapUntil = useRef(0);
   const toggle = (tile: GridTile) => {
+    if (tile.pin === undefined) return;
     const pinned = pins.includes(tile.pin);
     if (pinned) onUnpin(tile.pin);
     else onPin(tile.pin);
@@ -132,14 +133,8 @@ export function AppsGrid({ tiles, pins, canPin, onPin, onUnpin, addApp, openSite
     .filter((tile): tile is GridTile => tile !== undefined);
   const groups = categorizeTiles(tiles);
 
-  const headerActions = addApp || openSite ? (
+  const headerActions = addApp ? (
     <div className="flex shrink-0 items-center gap-2">
-      {openSite ? (
-        <Link to={PATHS.openSite} className={HEADER_ACTION}>
-          <GlobeIcon aria-hidden className="size-3.5 text-muted-foreground" />
-          <span>{OPEN_SITE_TITLE}</span>
-        </Link>
-      ) : null}
       {addApp ? (
         <Link to={PATHS.addApp} className={HEADER_ACTION}>
           <PlusIcon aria-hidden className="size-3.5 text-muted-foreground" />
@@ -209,12 +204,12 @@ export function AppsGrid({ tiles, pins, canPin, onPin, onUnpin, addApp, openSite
               >
                 {group.items.map((tile) => (
                   <DirectoryCard
-                    key={tile.pin}
+                    key={tileKey(tile)}
                     tile={tile}
                     index={animIndex++}
-                    pinned={pins.includes(tile.pin)}
-                    onToggle={canPin ? () => toggle(tile) : null}
-                    onLongPress={canPin ? () => longPressed(tile) : null}
+                    pinned={tile.pin !== undefined && pins.includes(tile.pin)}
+                    onToggle={canPin && tile.pin !== undefined ? () => toggle(tile) : null}
+                    onLongPress={canPin && tile.pin !== undefined ? () => longPressed(tile) : null}
                   />
                 ))}
               </ul>
