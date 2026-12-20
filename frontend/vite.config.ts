@@ -77,6 +77,30 @@ function sdkWasmAsset({ worker = false } = {}): Plugin {
   };
 }
 
+/**
+ * `packages/client/dist/manifest.js` only uses `composeManifestRequest`, `loadManifest`, and `resolveManifest`,
+ * all of which `@tinycloud/web-sdk` already bundles and re-exports. Redirecting that single static import during
+ * production builds avoids duplicating `@tinycloud/sdk-core` inside `AppRoot` while keeping `packages/client`
+ * unit tests independent of `@tinycloud/web-sdk` stubs.
+ */
+function dedupClientManifestSdkCore(): Plugin {
+  return {
+    name: "tinychat-dedup-client-manifest-sdk-core",
+    apply: "build",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (
+        source === "@tinycloud/sdk-core"
+        && importer
+        && /[\\/]packages[\\/]client[\\/](dist|src)[\\/]manifest\.[jt]s$/.test(importer)
+      ) {
+        return this.resolve("@tinycloud/web-sdk", importer, { skipSelf: true });
+      }
+      return null;
+    },
+  };
+}
+
 /** A polyfill shim's file: the ESM build under `vite dev`, the CommonJS build (as before) for `vite build`. */
 function resolveShim(id: string, command: "serve" | "build"): string {
   return command === "serve" ? fileURLToPath(import.meta.resolve(id)) : requireFromApp.resolve(id);
@@ -181,6 +205,7 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     sdkWasmAsset(),
+    dedupClientManifestSdkCore(),
     {
       // index.html carries the Content-Security-Policy for the phone apps (TC-3878). `vite dev` injects an inline
       // React-refresh script and opens an HMR socket, which that policy blocks, and the phone live-reload shell

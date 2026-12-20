@@ -1,4 +1,3 @@
-import { encodeBase64Url, signCompactUcanAuthorization } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "./request-headers.js";
 
@@ -97,6 +96,7 @@ export async function renewalVerifyProof(input: {
   const { tcw, backendOrigin, address, nonce } = input;
   const session = tcw.session();
   if (!session) throw new Error("Not signed in");
+  const { encodeBase64Url, signCompactUcanAuthorization } = await import("@tinycloud/sdk-core");
   const delegationCid = tcw.accountAuthorizationCid();
   const proofMessage = `tinychat-renewal-verify|${backendOrigin}|${address.toLowerCase()}|${delegationCid}|${nonce}`;
   const holderProof = encodeBase64Url(await tcw.signSessionBytes(new TextEncoder().encode(proofMessage)));

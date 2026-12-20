@@ -1,7 +1,22 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
 
 import "./privateCloudCharacter.css";
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
+    setReduced(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return reduced;
+}
 
 export type CloudMood =
   | "greeting"
@@ -119,7 +134,7 @@ export const PrivateCloudCharacter = memo(function PrivateCloudCharacter({
   const palette = TINT_PALETTE[tint];
   const rawId = useId();
   const scope = useMemo(() => `pcc-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [rawId]);
-  const prefersReducedMotion = Boolean(useReducedMotion());
+  const prefersReducedMotion = usePrefersReducedMotion();
   const isTestEnv = Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT);
   const isStatic = prefersReducedMotion || Boolean(staticMotion) || isTestEnv;
 
@@ -225,58 +240,6 @@ export const PrivateCloudCharacter = memo(function PrivateCloudCharacter({
     }
   }, [interactive]);
 
-  // Distinct wrapper spring choreography per mood
-  const wrapperAnimate = isStatic
-    ? undefined
-    : reaction === "happyHop"
-      ? { y: [0, -7, 0, -3, 0], scale: [1, 1.06, 0.98, 1.02, 1], rotate: [0, -2, 2, 0] }
-      : reaction === "wink"
-        ? { rotate: [0, -5, 2, 0], scale: [1, 1.03, 1] }
-        : reaction === "shimmer"
-          ? { y: [0, -4, 0], rotate: [0, -5, -2, 0], scale: [1, 1.04, 1] }
-          : effectiveMood === "thinking"
-            ? { rotate: [0, -4.5, -2.5, -4.5, 0], y: [0, -2.5, -1, -2.5, 0] }
-            : effectiveMood === "working"
-              ? {
-                  rotate: [1, 2.2, 0.4, 1.8, 1],
-                  y: [0, -2.0, 0.4, -1.6, 0],
-                  scale: [1, 1.02, 0.995, 1.015, 1],
-                }
-              : effectiveMood === "listening"
-                ? { rotate: [0, 2, 0], y: [0, -1.6, 0] }
-                : effectiveMood === "greeting"
-                  ? {
-                      y: [0, -5, -1, -3.5, 0, -1.8, 0],
-                      rotate: [0, -5, 4, -1.5, 0, 0, 0],
-                      scale: [1, 1.035, 0.995, 1.015, 1, 1, 1],
-                    }
-                  : effectiveMood === "happy"
-                    ? { y: [0, -3.5, 0], scale: [1, 1.025, 1] }
-                    : { y: [0, 1.2, 0], scale: [1, 0.99, 1] };
-
-  const wrapperTransition = isStatic
-    ? undefined
-    : reaction
-      ? { duration: 0.95, ease: [0.22, 1, 0.36, 1] as const }
-      : effectiveMood === "working"
-        ? { duration: 2.4, repeat: Infinity, ease: "easeInOut" as const }
-        : effectiveMood === "thinking"
-          ? { duration: 5.4, repeat: Infinity, ease: "easeInOut" as const }
-          : effectiveMood === "listening"
-            ? { duration: 4.8, repeat: Infinity, ease: "easeInOut" as const }
-            : effectiveMood === "greeting"
-              ? {
-                  duration: 5.4,
-                  times: [0, 0.1, 0.22, 0.32, 0.42, 0.72, 1],
-                  repeat: Infinity,
-                  ease: "easeInOut" as const,
-                }
-              : {
-                  duration: effectiveMood === "resting" ? 6.8 : 3.2,
-                  repeat: Infinity,
-                  ease: "easeInOut" as const,
-                };
-
   const baseGaze =
     effectiveMood === "thinking"
       ? { x: gaze.x * 0.35 + 5, y: gaze.y * 0.35 - 3.8 }
@@ -289,7 +252,7 @@ export const PrivateCloudCharacter = memo(function PrivateCloudCharacter({
   const reactionClass = reaction && !isStatic ? `react-${reaction}` : "";
 
   return (
-    <motion.div
+    <div
       ref={containerRef}
       data-private-cloud-character=""
       data-cloud-tint={tint}
@@ -310,13 +273,12 @@ export const PrivateCloudCharacter = memo(function PrivateCloudCharacter({
             }
           : undefined
       }
-      animate={wrapperAnimate}
-      transition={wrapperTransition}
-      whileHover={interactive && !isStatic ? { scale: 1.05 } : undefined}
-      whileTap={interactive && !isStatic ? { scale: 0.95 } : undefined}
       style={{ width: dims.width, height: dims.height }}
       className={[
-        "relative inline-flex shrink-0 select-none items-center justify-center",
+        "pcc-wrapper relative inline-flex shrink-0 select-none items-center justify-center",
+        animatedClass,
+        reactionClass,
+        interactive && !isStatic ? "transition-transform duration-150 ease-out hover:scale-105 active:scale-95" : "",
         interactive
           ? "cursor-pointer rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 focus-visible:ring-offset-2"
           : "",
@@ -895,6 +857,6 @@ export const PrivateCloudCharacter = memo(function PrivateCloudCharacter({
           </g>
         </g>
       </svg>
-    </motion.div>
+    </div>
   );
 });

@@ -4,7 +4,7 @@ import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { connectWallet } from "@tinyboilerplate/client";
 import { APP_NAME } from "../lib/homeSite";
 import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
-import { renewedSessionEndMs } from "../lib/renewalReceipt";
+import type { renewedSessionEndMs } from "../lib/renewalReceipt";
 import { bindRuntimeSigner, isOwnerDecline, ownerMessageSigner, requestPermissionsDeclared, type OpenKeySignerConnection } from "../lib/openKeySigner";
 import { revokeWithOwnerSignature } from "../lib/ownerSignedRevoke";
 import { isReadOnlySession } from "../lib/replication/readOnlyAccountProvider";
@@ -128,7 +128,7 @@ export async function stepUpForApp(
   if (!session) return false;
   const { sameSession, declared } = await bindOpenKeySigner(tcw, session, connect);
   const signedEnd = Date.parse(/^Expiration Time:\s*(\S+)/im.exec(session.siwe)?.[1] ?? "");
-  const sessionEndMs = options.sessionEndMs ?? renewedSessionEndMs;
+  const sessionEndMs = options.sessionEndMs ?? (await import("../lib/renewalReceipt")).renewedSessionEndMs;
   const expiryMs = Math.min(((await sessionEndMs(tcw, session.address)) ?? signedEnd) - Date.now(), options.maxExpiryMs ?? Infinity);
   if (!Number.isFinite(expiryMs) || expiryMs <= 0) return false;
   const result = await requestPermissionsDeclared(tcw, permissions, { expiryMs }, declared);
