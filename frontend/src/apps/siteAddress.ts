@@ -27,7 +27,7 @@ export function siteTargetOf(input: string): SiteTarget | null {
 
 export const siteUrl = (target: SiteTarget): string => `https://${target.host}${target.path}`;
 
-/** One's screen for opening this site, with its address filled in. */
+/** One's Your sites screen, with this site's address filled in. */
 export function openSitePath(target: SiteTarget): string {
-  return `${PATHS.openSite}?site=${encodeURIComponent(`${target.host}${target.path === "/" ? "" : target.path}`)}`;
+  return `${PATHS.sites}?site=${encodeURIComponent(`${target.host}${target.path === "/" ? "" : target.path}`)}`;
 }

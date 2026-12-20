@@ -2017,7 +2017,7 @@ export function App() {
               feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} backendUrl={BACKEND_URL} sessionStore={sessionStoreRef.current} onReconnect={authAction} calendar={calendarRef.current} />}
               apps={LOCAL_VALIDATION ? null : ONE_ADD_APP_ENABLED && screen.id === "addApp"
                 ? <AddAppPage />
-                : screen.id === "openSite"
+                : screen.id === "sites"
                 ? <OpenSitePage tcw={tcw} />
                 : ONE_NAV_ENABLED && screen.appId
                 ? <OneAppScreen appId={screen.appId} tcw={tcw} accountDid={did} fallback={<AppsPage accountDid={did} pendingMeetings={pendingMeetings} tcw={tcw} />} />

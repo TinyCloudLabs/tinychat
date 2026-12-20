@@ -93,10 +93,10 @@ function links(markup: string, marker: string, close: string): string[] {
 const attr = (tag: string, name: string) => new RegExp(`${name}="([^"]*)"`).exec(tag)?.[1];
 
 describe("the Apps grid", () => {
-  test("lists the apps in order, then Connectors, each at its screen in One; iOS leaves Account out", () => {
+  test("lists the apps in order, then Connectors and Your sites, each at its screen in One; iOS leaves Account out", () => {
     const web = gridTiles(0, oneAppsFor("web", true));
-    expect(web.map((tile) => tile.name)).toEqual([...WEB_ORDER.map((id) => APP_NAMES[id]), CONNECTORS_NAME]);
-    expect(web.map((tile) => tile.path)).toEqual([...oneAppsFor("web", true).map(appRoute), PATHS.connectors]);
+    expect(web.map((tile) => tile.name)).toEqual([...WEB_ORDER.map((id) => APP_NAMES[id]), CONNECTORS_NAME, OPEN_SITE_TITLE]);
+    expect(web.map((tile) => tile.path)).toEqual([...oneAppsFor("web", true).map(appRoute), PATHS.connectors, PATHS.sites]);
     expect(web[0]!.path).toBe(PATHS.capture);
     const ios = gridTiles(0, oneAppsFor("ios", true)).map((tile) => tile.name);
     expect(ios).toEqual(web.map((tile) => tile.name).filter((name) => name !== APP_NAMES["xyz.tinycloud.account"]));
@@ -126,17 +126,19 @@ describe("the Apps grid", () => {
     const pinButtons = [...markup.matchAll(/<button [^>]*aria-label="([^"]*)"/g)].map((match) => match[1]);
     expect(pinButtons.filter((label) => label === unpinApp(APP_NAMES["xyz.tinycloud.tinydrive"]))).toHaveLength(2);
     for (const tile of tiles) {
-      if (tile.pin !== "app:xyz.tinycloud.tinydrive") expect(pinButtons).toContain(pinApp(tile.name));
+      if (tile.pin && tile.pin !== "app:xyz.tinycloud.tinydrive") expect(pinButtons).toContain(pinApp(tile.name));
     }
     expect(ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp />, PATHS.apps)).not.toContain("<button");
   });
 
-  test("with openSite, the header leads to Open a site; without it, nothing does", () => {
+  test("Your sites is an app in the directory, under Agents & Sharing, and needs no pin", () => {
     const tiles = gridTiles(0, oneAppsFor("web", true));
-    const grid = (openSite: boolean) => ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp={false} openSite={openSite} />, PATHS.apps);
-    expect(grid(true)).toContain(`href="${PATHS.openSite}"`);
-    expect(grid(true)).toContain(OPEN_SITE_TITLE);
-    expect(grid(false)).not.toContain(PATHS.openSite);
+    const sites = tiles.find((tile) => tile.path === PATHS.sites);
+    expect(sites).toMatchObject({ name: OPEN_SITE_TITLE, glyph: "sites" });
+    expect(sites?.pin).toBeUndefined();
+    const markup = ssr(<AppsGrid tiles={tiles} pins={[]} canPin onPin={noop} onUnpin={noop} addApp={false} />, PATHS.apps);
+    expect(directoryLinks(markup).map((tag) => attr(tag, "href"))).toContain(PATHS.sites);
+    expect(markup).not.toContain(pinApp(OPEN_SITE_TITLE));
   });
 
   test("with Add an app off, all apps are listed across categories and nothing leads to Add an app", () => {

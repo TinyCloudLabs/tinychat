@@ -155,6 +155,7 @@ export const APP_CAPTIONS: Readonly<Record<GlyphId, string>> = {
   ledger: "Where every task stands",
   share: "Share files by link",
   connectors: "Bring in your meetings",
+  sites: "Your tinycloud.site sites",
 };
 
 export const CONNECTORS_NAME = "Connectors";
@@ -201,12 +202,20 @@ export const COPY_PROMPT = "Copy prompt";
 export const COPIED = "Copied";
 export const COPY_FAILED = "Copy unavailable. Select the prompt above and copy it manually.";
 
-// Open a site (apps/OpenSitePage.tsx): a tinycloud.site site opened with the account's TinyCloud.
+// Your sites (apps/OpenSitePage.tsx): the account's tinycloud.site sites, and any site, opened with the account's TinyCloud.
 
-export const OPEN_SITE_TITLE = "Open a site";
+export const OPEN_SITE_TITLE = "Your sites";
 export const OPEN_SITE_WITH_ONE = "Open with your TinyCloud";
-export const OPEN_SITE_LEAD = "Open any tinycloud.site app with your TinyCloud, already signed in.";
-export const OPEN_SITE_ADDRESS = "Site address";
+export const OPEN_SITE_LEAD = "Your tinycloud.site sites, opened with your TinyCloud and already signed in.";
+export const OPEN_SITE_ADDRESS = "Open another site";
+export const YOUR_SITES_LABEL = "Your sites";
+export const YOUR_SITES_LOADING = "Loading your sites…";
+export const YOUR_SITES_ASK = "See all your sites here. You approve once in OpenKey, and TinyCloud One can list and open your sites for 30 days.";
+export const YOUR_SITES_SHOW = "Show my sites";
+export const YOUR_SITES_EMPTY = "You don't have any sites yet. Sites you or your agents publish to tinycloud.site show up here.";
+export const YOUR_SITES_FAILED = "Couldn't load your sites.";
+export const YOUR_SITES_RETRY = "Try again";
+export const YOUR_SITES_PRIVATE = "Private";
 export const OPEN_SITE_PLACEHOLDER = "name.tinycloud.site";
 export const OPEN_SITE_CONTINUE = "Continue";
 export const OPEN_SITE_OPEN = "Open";
