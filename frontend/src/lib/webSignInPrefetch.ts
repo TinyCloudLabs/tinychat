@@ -1,5 +1,5 @@
 import type { EIP1193Provider, requestNonce } from "@tinyboilerplate/client";
-import { validateManifest, type Manifest } from "@tinycloud/sdk-core";
+import { validateManifest, type Manifest } from "@tinycloud/web-sdk";
 import appManifest from "../../../manifest.json";
 
 // Web and backend deploy independently. Sign the grants shipped with this client.

@@ -4,7 +4,7 @@ import { logSession } from "./debugLog";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { SessionStore } from "@tinyboilerplate/client";
 import { voiceNoteSaveBusy, whenVoiceNoteSavesIdle } from "./voiceNotes/recorderSaves";
-import { schedulePendingVoiceNotesRecovery } from "../chat/PendingVoiceNotesSaver";
+import { schedulePendingVoiceNotesRecovery } from "../chat/pendingVoiceNotesRecovery";
 
 export const NATIVE_SESSION_ENDED_MESSAGE = "Your OpenKey session ended — sign in again.";
 export const NATIVE_STORAGE_MESSAGE = "Couldn't access secure storage on this device. Please try again.";

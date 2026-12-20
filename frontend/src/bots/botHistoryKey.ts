@@ -1,9 +1,7 @@
 // Thin SDK adapter for TinyChat's single seeded bot-history key (TC-3823, Route i).
 // Keeps every call into the TC-3823 js-sdk surface (`BOT_HISTORY_KEY_PATH` and
 // `NamedKeyClient.encrypt(..., { descriptor })`) behind one boundary.
-import type { ClientSession, TinyCloudWeb } from "@tinycloud/web-sdk";
-import { canonicalizeEncryptionJson } from "@tinycloud/sdk-core";
-import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
+import { canonicalizeEncryptionJson, type ClientSession, type TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { KeyDescriptor } from "@tinycloud/sdk-services/encryption/named-keys";
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
 import { getAppSessionStore } from "../lib/androidSessionStore";
@@ -11,7 +9,7 @@ import { getAddress } from "viem";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import { sessionAuthorityEnd } from "./botGrantLifetime";
 
-export { BOT_HISTORY_KEY_PATH };
+export const BOT_HISTORY_KEY_PATH = "secrets/scoped/tinychat-bot-history/bot-history";
 
 /** The descriptor and requested session window can last 30 days. The SDK
  * independently caps a secret-key approval at 7 days (TC-4601). */

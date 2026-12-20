@@ -1,9 +1,10 @@
 // TC-3547: the typed seam between TinyChat and the SDK's registry publish. The SDK's own signature prompt (wallet or
 // OpenKey) is the owner's consent; this file only calls it and reads the verdict.
 import type { OwnerRegistryRecordState, RegistryPublishOutcome, RegistryRepairOutcome } from "@tinycloud/web-sdk";
-import { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, lookupOwnerRegistryVerdict } from "@tinycloud/sdk-core";
 import { logSession } from "../debugLog";
 import { finishSetupRegistryPublishEnabled } from "./publishFlag";
+
+const DEFAULT_LOCATION_REGISTRY_URL = "https://registry.tinycloud.xyz";
 
 export type { OwnerRegistryRecordState, RegistryPublishOutcome, RegistryRepairOutcome };
 
@@ -51,12 +52,17 @@ type VerdictLookup = (subject: string, options: { registryUrl: string }) => Prom
  */
 export async function readRegistryUnregistered(
   tcw: Pick<RegistryPublishClient, "did"> | null | undefined,
-  lookup: VerdictLookup = lookupOwnerRegistryVerdict,
+  lookup?: VerdictLookup,
 ): Promise<boolean> {
   const subject = tcw?.did;
   if (!subject) return false;
   try {
-    const verdict = await lookup(subject, { registryUrl: DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL });
+    const verdict = lookup
+      ? await lookup(subject, { registryUrl: DEFAULT_LOCATION_REGISTRY_URL })
+      : await (async () => {
+          const { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, lookupOwnerRegistryVerdict } = await import("@tinycloud/sdk-core");
+          return lookupOwnerRegistryVerdict(subject, { registryUrl: DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL });
+        })();
     return verdict.status === "unregistered" && verdict.offline !== true;
   } catch {
     return false;

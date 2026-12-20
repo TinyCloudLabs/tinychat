@@ -1,11 +1,10 @@
 // TC-3547: where an owner goes when the SDK says this page cannot publish their registry record ("needs-one"). Only
 // TinyCloud One and Home publish; everywhere else the SDK signs nothing and the owner finishes setup on TinyCloud One.
 import { Browser } from "@capacitor/browser";
-import { AccountSetupRequiredError } from "@tinycloud/sdk-core";
 import { appPlatform } from "../platform";
 
 /** The SDK's own setup address (`https://tinycloud.one/?finish-setup=registry`). */
-export const REGISTRY_SETUP_URL: string = new AccountSetupRequiredError().setupUrl;
+export const REGISTRY_SETUP_URL = "https://tinycloud.one/?finish-setup=registry";
 
 /** False in the desktop app: it has no way to open an outside address, so a card that leads there would lead nowhere. */
 export function canOpenRegistrySetupLink(platform = appPlatform()): boolean {

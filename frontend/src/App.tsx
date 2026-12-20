@@ -21,6 +21,7 @@ import {
   createAndSignIn,
   createTinyCloudWeb,
   createApiClient,
+  loadRenewalReceipt,
   renewalVerifyProof,
   requestNonce,
   restoreTinyCloudWebSession,
@@ -33,7 +34,6 @@ import {
   OFFERED_CHAT_MODELS,
   offeredChatModelContextTokens,
 } from "@tinyboilerplate/core";
-import { desktopSignInWithRenewal, renewalRestoreFor, webSignInRenewal } from "./lib/renewalReceipt";
 import { baseSignInManifest, homeFeaturesToRequest, webRestoreManifest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
 import { reauthorizeHome } from "./lib/homeReauthorize";
 import { homeWorkBusyNow, useInFlightWork, type InFlightWork } from "./lib/inFlightWork";
@@ -340,6 +340,7 @@ export function App() {
     if (busy()) return "busy";
     const epoch = sessionEpochRef.current;
     const signedOut = () => signOutInFlightRef.current || sessionEpochRef.current !== epoch;
+    const { webSignInRenewal } = await import("./lib/renewalReceipt");
     const result = await reauthorizeHome({
       connect: () => connectWallet({ appName: APP_NAME, host: OPENKEY_HOST, passkeysSupported: openkeyPasskeysSupported() }),
       prefetch: createWebSignInPrefetch(BACKEND_URL, { requestNonce }),
@@ -916,8 +917,10 @@ export function App() {
       // Past the saved session's signed end, its own verified renewal receipt carries it. With the
       // bearer gone too, the receipt's account is the one restored, and the backend reissues the bearer from it.
       const platform = appPlatform();
+      const bearerAddress = sessionStoreRef.current.getAddress();
       const renewalRestore = !LOCAL_VALIDATION && (platform === "web" || platform === "tauri")
-        ? await renewalRestoreFor(sessionStoreRef.current.getAddress())
+        && (bearerAddress === null || loadRenewalReceipt(bearerAddress) !== null)
+        ? await import("./lib/renewalReceipt").then((m) => m.renewalRestoreFor(bearerAddress))
         : null;
       if (!mayCommitRestore()) return;
       // Stale sessions need explicit consent for this client's grants. Complete
@@ -1436,8 +1439,11 @@ export function App() {
         prefetch.nonceIssuedAt?.() ?? Date.now(),
       );
       // OpenKey offers renewal alongside sign-in on web and desktop.
-      const renewal = !LOCAL_VALIDATION && (platform === "web" || platform === "tauri")
-        ? webSignInRenewal(openkey, signInConfig.manifest, platform === "web" ? earlyVerify.observe : undefined)
+      const renewalModule = !LOCAL_VALIDATION && (platform === "web" || platform === "tauri")
+        ? await import("./lib/renewalReceipt")
+        : undefined;
+      const renewal = renewalModule
+        ? renewalModule.webSignInRenewal(openkey, signInConfig.manifest, platform === "web" ? earlyVerify.observe : undefined)
         : undefined;
       const signingProvider = prefetch.guardSigning(web3Provider);
       const { tcw: signedTcw, session } = LOCAL_VALIDATION
@@ -1447,8 +1453,8 @@ export function App() {
             await localTcw.clearPersistedSession(connectedAddress);
             return { tcw: localTcw, session: await localTcw.signIn({ nonce }) };
           })()
-        : platform === "tauri" && renewal
-          ? await desktopSignInWithRenewal(renewal.config, async (config) => {
+        : platform === "tauri" && renewal && renewalModule
+          ? await renewalModule.desktopSignInWithRenewal(renewal.config, async (config) => {
               if (config) return createAndSignIn(signingProvider, { ...signInConfig, nonce, ...config });
               prefetch?.cancel();
               prefetch = createWebSignInPrefetch(BACKEND_URL, {
