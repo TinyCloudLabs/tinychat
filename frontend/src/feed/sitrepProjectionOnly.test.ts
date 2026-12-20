@@ -40,4 +40,7 @@ test("one entry's group, asked for alone, matches the full projection for every 
   expect(withContext).toBeGreaterThanOrEqual(8);
   // Other groups are not built when one entry is asked for.
   expect(typedContexts(entries, undefined, NOW, entries[0])(entries[8]!)).toBeUndefined();
+  // Nor are the other cards of its own group: a History revision costs one projection, not one per card.
+  expect(full(entries[1]!)).toBeDefined();
+  expect(typedContexts(entries, undefined, NOW, entries[0])(entries[1]!)).toBeUndefined();
 });

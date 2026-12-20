@@ -14,6 +14,7 @@ import { addressToEntityId, TINYCHAT_AGENT_ID } from "../entity-id.js";
 import { createAgentChatHandler, type AgentChatConfig } from "./agent-chat.js";
 import { McpPortError } from "../mcp-meetings/port.js";
 import type { McpChatWiring } from "../mcp-meetings/config.js";
+import type { McpMeetingTools } from "../mcp-meetings/dispatch.js";
 import type { AgentGrantStore } from "../services/agent-grant-store.js";
 import {
   deserializePortableDelegationSet,
@@ -34,6 +35,11 @@ const MAX_TRANSCRIPT_EXPIRY_MS = SESSION_EXPIRATION_MS;
  * Bound on the MCP status call behind GET /session. Stays under the MCP port's own 10 s timeout.
  */
 const MCP_STATUS_TIMEOUT_MS = 8_000;
+/**
+ * How long GET /session reuses an owner's "active" answer. Display only: a chat turn asks the MCP itself, and a new
+ * or revoked grant reported through these routes clears the owner's entry at once.
+ */
+const ACTIVE_STATUS_REUSE_MS = 60_000;
 
 export interface AgentRoutesConfig {
   /** MCP chat wiring (MCP_CHAT_ENABLED). */
@@ -114,6 +120,23 @@ export function createAgentRouter(config: AgentRoutesConfig) {
     }));
   }
 
+  /** Owner DID -> its last "active" status (until `until`) or the status read in flight, shared by concurrent probes. */
+  const statusReads = new Map<string, { until: number; read: ReturnType<McpMeetingTools["status"]> }>();
+  const forgetStatus = (ownerDid: string) => statusReads.delete(ownerDid);
+  const readStatus = (mcp: NonNullable<ReturnType<typeof mcpWiring>>, ownerDid: string) => {
+    const now = Date.now();
+    const known = statusReads.get(ownerDid);
+    if (known && known.until > now) return known.read;
+    const entry = { until: Number.POSITIVE_INFINITY, read: mcp.mcpMeetings.status(ownerDid, AbortSignal.timeout(config.sessionStatusTimeoutMs ?? MCP_STATUS_TIMEOUT_MS)) };
+    statusReads.set(ownerDid, entry);
+    entry.read.then((status) => {
+      if (statusReads.get(ownerDid) !== entry) return;
+      if (status.status === "active") entry.until = Date.now() + ACTIVE_STATUS_REUSE_MS;
+      else statusReads.delete(ownerDid);
+    }, () => { if (statusReads.get(ownerDid) === entry) statusReads.delete(ownerDid); });
+    return entry.read;
+  };
+
   /** The MCP serves an account only when the operator's flag and account list say so. */
   const mcpWiring = (address: string) => {
     const mcp = config.mcp;
@@ -162,6 +185,7 @@ export function createAgentRouter(config: AgentRoutesConfig) {
       }
     }
     invalidate(addressToEntityId(user.address, agentId));
+    forgetStatus(mcp.mcpOwnerDidFor(user.address));
     const startedAt = performance.now();
     try {
       const accepted = await mcp.mcpGrants.accept(delegation);
@@ -199,7 +223,8 @@ export function createAgentRouter(config: AgentRoutesConfig) {
   router.post("/session/revoked", async (req: Request, res: Response) => {
     const user = requireUser(req, res);
     if (!user) return;
-    if (!mcpWiring(user.address) || !config.grants) {
+    const wiring = mcpWiring(user.address);
+    if (!wiring || !config.grants) {
       res.status(404).json({ error: "agent_unavailable" });
       return;
     }
@@ -209,6 +234,7 @@ export function createAgentRouter(config: AgentRoutesConfig) {
       res.status(400).json({ error: "invalid_body", message: "Request body must include 1 to 20 grantCids" });
       return;
     }
+    forgetStatus(wiring.mcpOwnerDidFor(user.address));
     try {
       await config.grants.store.remove(user.address, grantCids);
     } catch {
@@ -228,17 +254,15 @@ export function createAgentRouter(config: AgentRoutesConfig) {
       return;
     }
     const startedAt = performance.now();
+    // The grant ids are read beside the MCP's status, not after it.
+    const ids = config.grants ? config.grants.store.current(user.address).catch(() => {
+      // The ids are an addition: without them the owner's disconnect takes its other path.
+      console.error("[agent] grant_cid_read_failed route=get");
+      return [] as string[];
+    }) : Promise.resolve([] as string[]);
     try {
-      const status = await mcp.mcpMeetings.status(mcp.mcpOwnerDidFor(user.address), AbortSignal.timeout(config.sessionStatusTimeoutMs ?? MCP_STATUS_TIMEOUT_MS));
-      let grantCids: string[] = [];
-      if (config.grants) {
-        try {
-          grantCids = await config.grants.store.current(user.address);
-        } catch {
-          // The ids are an addition: without them the owner's disconnect takes its other path.
-          console.error("[agent] grant_cid_read_failed route=get");
-        }
-      }
+      const status = await readStatus(mcp, mcp.mcpOwnerDidFor(user.address));
+      const grantCids = await ids;
       res.status(200).json({ ...status, mcp: { serviceDid: mcp.mcpGrants.serviceDid, ...(grantCids.length > 0 ? { grantCids } : {}) } });
     } catch (error) {
       logMcpUnavailable("get", error, startedAt);

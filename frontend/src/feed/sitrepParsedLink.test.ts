@@ -20,6 +20,8 @@ const SPELLINGS: Record<string, string> = {
   "upper case host": `https://OPENKEY.SO/a/${KEY}`,
   "tab inside the link": `https://openkey.so/a/\t${KEY}`,
   "newline inside the link": `https://openkey.so/\na/${KEY}`,
+  "tab inside the scheme": `ht\ttps://openkey.so/a/${KEY}`,
+  "newline before the scheme's colon": `https\n://openkey.so/a/${KEY}`,
   "a path with no key characters after /a/": "https://openkey.so/a/%2e",
   "percent-encoded a": `https://openkey.so/%61/${KEY}`,
   "percent-encoded capital A": `https://openkey.so/%41/${KEY}`,
@@ -55,4 +57,8 @@ test("ordinary links, OpenKey's own pages and a real approval's consent page are
   }
   expect(linkify("PR https://github.com/TinyCloudLabs/tinychat/pull/769").some((part) => "href" in part)).toBe(true);
   expect(findRecordSecrets("approval", { url: "https://openkey.so/delegate?user_code=ABCD-1234" })).toEqual([]);
+});
+
+test("a link behind leading control characters and spaces, which the parser strips, is still read as a link", () => {
+  expect(findSecrets(`\u0000\u001f \n\tHTTPS:openkey.so\\a\\${KEY}`)).toHaveLength(1);
 });

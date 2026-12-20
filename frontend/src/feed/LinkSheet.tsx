@@ -10,8 +10,11 @@
 // Open in browser.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRightIcon, XIcon } from "lucide-react";
+import { Link, useInRouterContext } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
 import { buildSanitizedSrcdoc } from "@tinyboilerplate/core/html-sanitizer";
+import { openSitePath, siteTargetOf } from "@/apps/siteAddress";
+import { OPEN_SITE_WITH_ONE } from "@/apps/strings";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { fetchLinkPreview, type LinkPreviewResult } from "@/lib/linkPreviewApi";
 import {
@@ -106,6 +109,8 @@ export function LinkSheet({
   const activeUrl = navigatedUrl ?? url;
   const host = activeUrl ? displayHost(activeUrl) : title || "Document";
   const headerSubtitle = activeUrl || "In-app view";
+  // A tinycloud.site site opens from One with the person's TinyCloud, with no sign-in of its own.
+  const site = useInRouterContext() && activeUrl ? siteTargetOf(activeUrl) : null;
   const tauri = isTauriDesktop();
   const privateHost = Boolean(!isHtmlMode && activeUrl && isPrivateHost(activeUrl));
   const useTauriChildWebview = Boolean(
@@ -595,7 +600,9 @@ export function LinkSheet({
         <p aria-hidden className="truncate font-display text-headline">{headerTitle}</p>
         <p className="truncate text-meta text-muted-foreground">{headerSubtitle}</p>
       </div>
-      {activeUrl && <OpenInBrowser url={activeUrl} />}
+      {site
+        ? <Link to={openSitePath(site)} onClick={() => onOpenChange(false)} className={buttonClass}>{OPEN_SITE_WITH_ONE}</Link>
+        : activeUrl && <OpenInBrowser url={activeUrl} />}
       <button ref={closeRef} type="button" aria-label="Close" onClick={() => onOpenChange(false)}
         className="tap-transparent flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-surface-2">
         <XIcon aria-hidden className="size-5" />

@@ -57,15 +57,15 @@ async function acceptAndPush(history: BotHistory, config: BotsConfig, address: s
   envelope: Parameters<BotHistory["accept"]>[1], key: string, renewal: SessionRenewal | undefined,
   announceMissing?: () => Promise<boolean>) {
   const { active, replaced } = await history.accept(address, envelope, key, renewal);
-  if (replaced) {
-    const revoked = await history.revoke(replaced.cid).then(() => true, () => {
-      console.warn(JSON.stringify({ event: "bot_history_replaced_grant_revoke_failed", count: ++replacedGrantRevokeFailures }));
-      return false;
-    });
+  // The bot orders the two updates by revision (TC-4019), so the replaced grant's revoke runs beside the new extend.
+  const retire = replaced ? history.revoke(replaced.cid).then(() => true, () => {
+    console.warn(JSON.stringify({ event: "bot_history_replaced_grant_revoke_failed", count: ++replacedGrantRevokeFailures }));
+    return false;
+  }).then(async (revoked) => {
     if (revoked) await pushPermission(config, address, key, "revoke", { expiresAt: Date.now() }, replaced).catch(() => {});
-  }
+  }) : Promise.resolve();
   const extend = () => pushPermission(config, address, key, "extend", { validUntil: active.validUntil }, active);
-  let response = await extend();
+  let response = await extend().finally(() => retire);
   // On a replacement server the first signed call may precede the sibling's manifest.
   // Retry only that call, never the owner's grant acceptance or replacement.
   if (response.status === 404 && announceMissing && !config.callGate?.stopped(address)) {

@@ -1,5 +1,48 @@
 # @tinychat/backend
 
+## 0.18.3
+
+### Patch Changes
+
+- 4e1d9d7: Answer the meetings connection check and TrustBot history approvals faster.
+- b75a166: Speed up TinyCloud One startup, Feed caching, and TrustBot reads:
+  - Overlap `AppRoot` download and IndexedDB prefetch with the first paint frame, skip the Ed25519 polyfill when native WebCrypto Ed25519 works, preconnect `https://openkey.so`, and split non-Feed static imports (voice note consent constant, legacy-origin migration checks, shared-thread surface, background drain record store, connector sync components, voiceprint matcher, and adaptive Feed sheets/utilities) out of the initial `AppRoot` chunk.
+  - Persist append-only Feed delta cursors and fingerprints in `localCache` so unchanged warm reloads transfer zero card/response rows, skip redundant Zod parsing and IndexedDB re-writes, and hydrate automatically when new rows, registry/setting changes, or rollbacks occur.
+  - Replace the full-table `listFeedCards` approval re-issuance check with a single-row `WHERE card_id = ? ORDER BY sequence DESC LIMIT 1` SQL query.
+  - Extract pure finite state machine for the Feed live-update stream lifecycle (`feedStreamMachine.ts`, wired into `feedStore.ts`).
+  - Defer non-critical Feed chunk preloads until idle after first paint and reuse memoized `timingOf(entry)` in the clock-boundary effect.
+  - Parallelize `grants.status`, `telegramGrants.status`, and `grants.renewalStatus` in `backend/src/routes/trustbot-reads.ts`.
+
+- 2b65443: Upgrade the Phala ingress image to nginx 1.30.9 on Debian trixie with OpenSSL 3.5 and TLS 1.3 X25519MLKEM768 key exchange.
+
+  Details: TC-2518
+
+## 0.18.3-beta.2
+
+### Patch Changes
+
+- b75a166: Speed up TinyCloud One startup, Feed caching, and TrustBot reads:
+  - Overlap `AppRoot` download and IndexedDB prefetch with the first paint frame, skip the Ed25519 polyfill when native WebCrypto Ed25519 works, preconnect `https://openkey.so`, and split non-Feed static imports (voice note consent constant, legacy-origin migration checks, shared-thread surface, background drain record store, connector sync components, voiceprint matcher, and adaptive Feed sheets/utilities) out of the initial `AppRoot` chunk.
+  - Persist append-only Feed delta cursors and fingerprints in `localCache` so unchanged warm reloads transfer zero card/response rows, skip redundant Zod parsing and IndexedDB re-writes, and hydrate automatically when new rows, registry/setting changes, or rollbacks occur.
+  - Replace the full-table `listFeedCards` approval re-issuance check with a single-row `WHERE card_id = ? ORDER BY sequence DESC LIMIT 1` SQL query.
+  - Extract pure finite state machine for the Feed live-update stream lifecycle (`feedStreamMachine.ts`, wired into `feedStore.ts`).
+  - Defer non-critical Feed chunk preloads until idle after first paint and reuse memoized `timingOf(entry)` in the clock-boundary effect.
+  - Parallelize `grants.status`, `telegramGrants.status`, and `grants.renewalStatus` in `backend/src/routes/trustbot-reads.ts`.
+
+## 0.18.3-beta.1
+
+### Patch Changes
+
+- 2b65443: Upgrade the Phala ingress image to nginx 1.30.9 on Debian trixie with OpenSSL 3.5 and TLS 1.3 X25519MLKEM768 key exchange.
+
+  Details: TC-2518
+
+## 0.18.3-beta.0
+
+### Patch Changes
+
+- 4e1d9d7: Answer the meetings connection check and TrustBot history approvals faster.
+
 ## 0.18.2
 
 ### Patch Changes

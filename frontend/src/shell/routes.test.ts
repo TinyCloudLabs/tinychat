@@ -177,3 +177,7 @@ describe("App routes through shell/routes.ts", () => {
     expect(routes).toContain("LEGACY_REDIRECTS.find(");
   });
 });
+
+test("Open a site is its own screen under Apps, not an app called site", () => {
+  expect(screenFor(PATHS.openSite)).toEqual({ id: "openSite", destination: "apps", noteId: null });
+});

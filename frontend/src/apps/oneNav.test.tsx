@@ -23,6 +23,7 @@ import { OneAppScreen } from "./FramedAppScreen";
 import { appRoute, appUrl, oneAppsFor } from "./registry";
 import {
   ADD_APP_TITLE,
+  OPEN_SITE_TITLE,
   APP_NAMES,
   CONNECTORS_NAME,
   COPIED,
@@ -128,6 +129,14 @@ describe("the Apps grid", () => {
       if (tile.pin !== "app:xyz.tinycloud.tinydrive") expect(pinButtons).toContain(pinApp(tile.name));
     }
     expect(ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp />, PATHS.apps)).not.toContain("<button");
+  });
+
+  test("with openSite, the header leads to Open a site; without it, nothing does", () => {
+    const tiles = gridTiles(0, oneAppsFor("web", true));
+    const grid = (openSite: boolean) => ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp={false} openSite={openSite} />, PATHS.apps);
+    expect(grid(true)).toContain(`href="${PATHS.openSite}"`);
+    expect(grid(true)).toContain(OPEN_SITE_TITLE);
+    expect(grid(false)).not.toContain(PATHS.openSite);
   });
 
   test("with Add an app off, all apps are listed across categories and nothing leads to Add an app", () => {

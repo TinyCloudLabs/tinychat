@@ -86,9 +86,10 @@ test("a confirmed revoke reaches the bot and takes effect earlier than the pushe
     expect(new HistoryJournal(layout, options).permission?.grant?.cid).toBe(original.cid);
     expect((await accept(replacement)).status).toBe(204);
     expect(retired).toEqual([original.cid]);
-    expect(pushes.map(({ searchParams }) => [searchParams.get("kind"), searchParams.get("cid")])).toEqual([
-      ["extend", original.cid], ["revoke", original.cid], ["extend", replacement.cid],
-    ]);
+    // The two updates of a replacement are sent together; the bot orders them by revision (TC-4019).
+    const pushed = pushes.map(({ searchParams }) => `${searchParams.get("kind")} ${searchParams.get("cid")}`);
+    expect(pushed[0]).toBe(`extend ${original.cid}`);
+    expect(pushed.slice(1).sort()).toEqual([`extend ${replacement.cid}`, `revoke ${original.cid}`]);
     expect(new HistoryJournal(layout, options).permission?.validUntil).toBe(replacement.expiresAt.getTime());
     drain = startBotHistoryDrain(history, configuration);
     await Bun.sleep(0);

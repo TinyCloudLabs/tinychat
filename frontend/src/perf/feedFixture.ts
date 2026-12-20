@@ -123,7 +123,66 @@ function typed(index: number, needs: boolean): HomeFeedEntry {
   };
 }
 
-export type PerfMix = "plain" | "typed" | "mixed";
+export type PerfMix = "plain" | "typed" | "mixed" | "archive";
+
+/**
+ * A long-lived account: a few cards still wait on the owner, and most of the copy is History (closed asks, tasks and
+ * approvals, and seen updates), each card with its own saved owner data, as the Feed stores it.
+ */
+function archived(index: number): HomeFeedEntry {
+  const at = iso(BASE_MS - index * 3 * 3_600_000);
+  if (index % 3 === 2) {
+    const entry = plain(index, false, 1);
+    entry.state.card.createdAt = at;
+    entry.state.card.payload = { ...entry.state.card.payload, page: { markdown: `${brief(index).markdown}\n${brief(index + 1).markdown}` } };
+    entry.view.seenAt = at;
+    return entry;
+  }
+  const kind = index % 12 === 0 ? "approval" : index % 12 === 1 ? "task" : "ask";
+  const source = sourceOf(index);
+  const template = FROZEN_SITREP_RECORDS.find((record) => record.kind === kind)!;
+  const status = kind === "task" ? "done" : index % 5 === 0 ? (kind === "ask" ? "superseded" : "cancelled") : kind === "ask" ? "answered" : "done";
+  const record: Record<string, unknown> = {
+    ...structuredClone(template),
+    id: `${kind}-archive-${index}`,
+    title: `Closed ${kind} ${index}`,
+    body: `What was decided for item ${index}. ${"It explains the trade-off and links https://example.test/report for detail. ".repeat(5)}`,
+    from: source.label,
+    status,
+    createdAt: at,
+    updatedAt: at,
+    closedAt: at,
+    ...(kind === "ask" ? { askedAt: at, group: `Topic ${index % 14}` } : {}),
+  };
+  const cardId = `archive-${index}`;
+  const owner = {
+    answers: [], claimDecisions: [], deliveries: [], threads: [],
+    states: index % 14 === 0 ? [{ kind, id: record.id, updatedAt: at, notes: [{ id: `note-${index}`, at, text: "A note the owner left." }] }] : [],
+    groupPriority: { groups: { "Topic 1": { priority: true, at } }, updatedAt: at },
+  } as unknown as HomeFeedEntry["owner"];
+  return {
+    source,
+    owner,
+    state: {
+      card: {
+        cardId,
+        revision: 1,
+        issuanceId: `iss-${cardId}`,
+        kind,
+        needsResponse: false,
+        title: String(record.title),
+        body: "",
+        urgency: 2,
+        createdAt: at,
+        payload: { sitrep: { version: 1, record }, summary: `Closed ${kind} ${index}` },
+      },
+      response: null,
+      acknowledgement: null,
+      outcome: null,
+    },
+    view: { sourceId: source.sourceId, cardId, revision: 1, issuanceId: `iss-${cardId}` },
+  };
+}
 
 /** Builds a synthetic snapshot mixing plain and typed sitrep cards with history revisions. */
 export function buildSnapshot(needs: number, updates: number, mix: PerfMix | string): HomeFeedSnapshot {
@@ -132,7 +191,19 @@ export function buildSnapshot(needs: number, updates: number, mix: PerfMix | str
   const total = needs + updates;
   for (let i = 0; i < total; i += 1) {
     const isNeed = i < needs;
-    const useTyped = mix === "typed" || (mix === "mixed" && i % 2 === 1);
+    if (mix === "archive" && !isNeed) {
+      const entry = archived(i);
+      entries.push(entry);
+      // Some cards were issued again later; the earlier revision stays in History as its own typed card.
+      if (i % 8 === 1 && i % 3 !== 2) {
+        const earlier = structuredClone(entry);
+        earlier.state.card.issuanceId = earlier.view.issuanceId = `${entry.view.issuanceId}-0`;
+        entry.state.card.revision = entry.view.revision = 2;
+        historicalEntries.push(earlier);
+      }
+      continue;
+    }
+    const useTyped = mix === "typed" || ((mix === "mixed" || mix === "archive") && i % 2 === 1);
     if (useTyped) {
       entries.push(typed(i, isNeed));
       continue;

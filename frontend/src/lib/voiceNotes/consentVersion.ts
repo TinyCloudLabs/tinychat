@@ -1,0 +1,1 @@
+export const VOICE_NOTE_CONSENT_VERSION = "2";

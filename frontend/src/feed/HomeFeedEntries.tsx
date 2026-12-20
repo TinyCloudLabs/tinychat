@@ -1,12 +1,13 @@
 import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
-import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, EyeIcon, InfoIcon, LayoutGridIcon, MicIcon, RefreshCwIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import { connectorStatusLabel, type ConnectorFeedSummary } from "./connectorFeedStatus";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
-import { FeedFileForChat, withFeedPriorities } from "./adaptive/FeedWelcomeStory";
+import { FeedFileForChat, withFeedPriorities } from "./adaptive/feedPriorities";
+import { readWelcomeStorySeen, saveWelcomeStorySeen } from "./adaptive/welcomeStoryStorage";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView, type CardSurface } from "./FeedView";
@@ -47,7 +48,19 @@ import { FEED_VIEW_MODE_KEY, FEED_VIEW_MODES, readFeedViewMode, saveFeedViewMode
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_KEY, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
-import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, deviceTimeZone, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, localDateStamp, nextWindowBoundaryMs, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, quietWindowInstanceKey, readPausedQuietWindow, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, savePausedQuietWindow, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
+import { adaptiveFeedEnabled } from "./adaptive/flag";
+import type { FeedPreviewRequest } from "./adaptive/TuneFeedSheet";
+import { activeTimeWindow, deviceTimeZone, evaluateAdaptiveFeed, localDateStamp, nextWindowBoundaryMs } from "./adaptive/engine";
+import { LaterTodayDrawer, type LaterTodayItem } from "./adaptive/LaterTodayDrawer";
+import { saveOnboardingCardDismissed } from "./adaptive/operatorStore";
+import { parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal } from "./adaptive/parse";
+import { PolicyProposalBlockView } from "./adaptive/PolicyProposalBlockView";
+import { buildCalmFloorCard, buildPreviewSampleCards } from "./adaptive/previewSamples";
+import { quietWindowInstanceKey, readPausedQuietWindow, savePausedQuietWindow } from "./adaptive/quietPause";
+import { SeenIndicator } from "./adaptive/SeenIndicator";
+import { readUnmarkedSeen, saveUnmarkedSeen } from "./adaptive/seenOverride";
+import type { CourierHandshakeRecord, CuratorMode, FeedOnboardingBrief, FeedOperatorStatus, FeedPolicyV1 } from "./adaptive/types";
+import type { FeedCompilerComplete } from "./adaptive/compiler";
 import { AdaptiveBlocks, formatTimerSeconds, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -75,6 +88,7 @@ import { lazyTab } from "@/shell/lazyTab";
 import { labPageOf, postStatus } from "./postAnswers";
 import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, isHttpsUrl, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
 import { HOME_EMPTY_BODY, HOME_EMPTY_CHAT, HOME_EMPTY_HOW, HOME_EMPTY_TITLE, NAV_LABEL_HOME } from "@/lib/homeStrings";
+import { afterFirstPaint } from "@/lib/afterFirstPaint";
 import { markFeedFresh } from "@/lib/localFirst/requestLanes";
 import { markBoot } from "@/lib/bootMarks";
 import { afterPaintFrames, markExo } from "@/lib/perfMarks";
@@ -201,6 +215,8 @@ const LazyReasonChips = lazyTab("reasons", () => import("./RulesPanel").then((mo
 const LazyPostPage = lazyTab("the post", () => import("./PostPage").then((module) => module.PostPage));
 /** Interactive 3-beat welcome guide, loaded on demand so boot stays lean. */
 const LazyFeedWelcomeStory = lazyTab("the welcome guide", () => import("./adaptive/FeedWelcomeStory").then((module) => module.FeedWelcomeStory));
+const LazyTuneFeedSheet = lazyTab("Tune feed", () => import("./adaptive/TuneFeedSheet").then((module) => module.TuneFeedSheet));
+const LazyFeedOnboardingSheet = lazyTab("Feed setup", () => import("./adaptive/FeedOnboardingSheet").then((module) => module.FeedOnboardingSheet));
 
 /**
  * The "Not sent" line of an answer the feed did not take. The device keeps that answer until the owner has had the
@@ -770,11 +786,36 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const feedShown = snapshot !== null;
   useEffect(() => {
     if (!feedShown) return;
-    LazyPostPage.preload().catch(() => {});
-    LazyBriefSheet.preload().catch(() => {});
-    LazyBatchApprove.preload().catch(() => {});
-    LazyDraftBlock.preload().catch(() => {});
-    LazyRuleCenter.preload().catch(() => {});
+    let cancelled = false;
+    let idleId: number | undefined;
+    let timerId: number | undefined;
+    const preload = () => {
+      if (cancelled) return;
+      LazyPostPage.preload().catch(() => {});
+      LazyBriefSheet.preload().catch(() => {});
+      LazyBatchApprove.preload().catch(() => {});
+      LazyDraftBlock.preload().catch(() => {});
+      LazyRuleCenter.preload().catch(() => {});
+    };
+    const cancelPaint = afterFirstPaint(() => {
+      if (cancelled) return;
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === "function") {
+        idleId = win.requestIdleCallback(preload, { timeout: 1_500 });
+      } else {
+        timerId = window.setTimeout(preload, 250);
+      }
+    });
+    return () => {
+      cancelled = true;
+      cancelPaint();
+      const win = window as Window & { cancelIdleCallback?: (id: number) => void };
+      if (idleId !== undefined && typeof win.cancelIdleCallback === "function") win.cancelIdleCallback(idleId);
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
   }, [feedShown]);
   // The Feed is one stream (Needs you, Updates, Pending, History); the island over it is its map. `section` is the one
   // under the pinned row: a tap on the island scrolls to a section, and scrolling moves it. Snoozed, priority and order
@@ -1392,7 +1433,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const entries = snapshot?.entries ?? [];
     const current = typedContexts(entries, snapshot?.sitrep, clock);
     const retained = new Map<string, ReturnType<typeof current>>();
-    const cardKey = (candidate: HomeFeedEntry) => JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId]);
+    const cardKeys = new Map<HomeFeedEntry, string>();
+    const cardKey = (candidate: HomeFeedEntry) => {
+      let key = cardKeys.get(candidate);
+      if (key === undefined) { key = JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId]); cardKeys.set(candidate, key); }
+      return key;
+    };
     // How many current entries each card has, and which entries are current: the fallback below can be skipped for a
     // current entry that is the only one of its card and has no related entries (it would rebuild the same set).
     const perCard = new Map<string, number>();
@@ -1526,9 +1572,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     }
     const replaces = (newer: HomeFeedEntry, older: HomeFeedEntry) => {
       if (newer === older || newer.state.card.revision <= older.state.card.revision) return false;
+      // `expired` last: for an older typed revision it has to project the card beside the whole Feed.
       return lineageKey(newer) === lineageKey(older)
-        || expired(older)
-        || (isTypedPayload(older) && closesRecord(newer));
+        || (isTypedPayload(older) && closesRecord(newer))
+        || expired(older);
     };
     return all.filter((entry) => {
       const peers = groups.get(`${entry.source.sourceId}\0${entry.state.card.cardId}`);
@@ -1548,7 +1595,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     }
     for (const entry of [...entries, ...(snapshot?.relatedEntries ?? []), ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []), ...(active ? [active] : [])]) {
       consider(Date.parse(entry.view.snoozedUntil ?? ""));
-      const timing = cardTiming(entry);
+      const timing = timingOf(entry);
       consider(Date.parse(timing.expiresAt ?? ""));
       // Only a typed (sitrep) payload can have a context: a plain card skips the one-entry projection.
       const typed = contextFor(entry) ?? (isTypedPayload(entry) ? typedContexts([entry], undefined, clock)(entry) : undefined);
@@ -4273,8 +4320,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
             catch { return false; }
           }} />} />;
     })()}
-    {adaptiveOn && (
-      <TuneFeedSheet
+    {adaptiveOn && tuneOpen && (
+      <Suspense fallback={null}>
+      <LazyTuneFeedSheet
         open={tuneOpen}
         onOpenChange={setTuneOpen}
         policy={activePolicy}
@@ -4314,9 +4362,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           setSortBy(DEFAULT_FEED_SORT);
         }}
       />
+      </Suspense>
     )}
-    {adaptiveOn && (
-      <FeedOnboardingSheet
+    {adaptiveOn && onboardingOpen && (
+      <Suspense fallback={null}>
+      <LazyFeedOnboardingSheet
         open={onboardingOpen}
         onOpenChange={setOnboardingOpen}
         initialMode={onboardingMode}
@@ -4353,6 +4403,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           mainRef.current?.scrollTo({ top: 0 });
         }}
       />
+      </Suspense>
     )}
     </BriefSheetHost>
   </main></MotionFeatures></PendingSendContext.Provider>;

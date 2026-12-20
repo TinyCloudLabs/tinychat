@@ -11,23 +11,40 @@ markExo("exo:boot");
 const root = createRoot(document.getElementById("root")!);
 flushSync(() => root.render(<div className="boot-status" role="status">Opening TinyCloud One…</div>));
 
-async function start() {
-  markBoot("tc:boot");
-  // Older Android WebViews need the Ed25519 shim before sign-in or restore can use WebCrypto.
-  const cryptoReady = import("./lib/ed25519Polyfill").then(({ installEd25519Polyfill }) =>
-    installEd25519Polyfill(),
-  ).catch((error: unknown) => {
-    console.error(`[webcrypto] Ed25519 probe failed: ${error instanceof Error ? error.name : "unknown error"}`);
-  });
-  // The last account's local feed copy starts loading now, beside the app graph and the session restore, so the feed's
-  // first card does not wait for an IndexedDB read after sign-in (localCache.ts; only that account's own read takes it).
-  void import("./lib/localFirst/localCache").then(({ prefetchLocalProjections }) => prefetchLocalProjections()).catch(() => {});
+async function ensureEd25519(): Promise<void> {
   try {
-    const [{ loadRoutes }] = await Promise.all([import("./AppRoot"), cryptoReady]);
+    // Fast feature check: skip downloading the polyfill bundle on browsers with native Ed25519.
+    const subtle = globalThis.crypto?.subtle;
+    if (subtle && typeof subtle.generateKey === "function") {
+      await subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
+      return;
+    }
+  } catch {
+    // Fall through to the polyfill when native Ed25519 is unavailable.
+  }
+  try {
+    const { installEd25519Polyfill } = await import("./lib/ed25519Polyfill");
+    await installEd25519Polyfill();
+  } catch (error: unknown) {
+    console.error(`[webcrypto] Ed25519 probe failed: ${error instanceof Error ? error.name : "unknown error"}`);
+  }
+}
+
+async function start(paintFrame: Promise<void>) {
+  markBoot("tc:boot");
+  // Start downloading AppRoot, probing Ed25519, and prefetching the last account's local feed copy
+  // immediately in parallel with the boot frame instead of waiting for requestAnimationFrame first.
+  const cryptoReady = ensureEd25519();
+  void import("./lib/localFirst/localCache").then(({ prefetchLocalProjections }) => prefetchLocalProjections()).catch(() => {});
+  const appRootPromise = import("./AppRoot");
+  try {
+    const [{ loadRoutes }] = await Promise.all([appRootPromise, cryptoReady]);
     const routes = await loadRoutes();
+    await paintFrame;
     if (routes) root.render(routes);
   } catch (error) {
     console.error("[Boot] Could not load the app", error);
+    await paintFrame;
     root.render(
       <div className="boot-status" role="alert">
         TinyCloud One couldn’t open. <button onClick={() => location.reload()}>Reload</button>
@@ -36,12 +53,15 @@ async function start() {
   }
 }
 
-// Give the boot shell a frame before loading the app graph. A hidden tab also needs to load.
-const frame = requestAnimationFrame(() => {
-  window.clearTimeout(fallback);
-  window.setTimeout(start, 0);
+// Keep the boot shell painted for a frame before mounting routes, without delaying downloads. A hidden tab also needs to load.
+const paintFrame = new Promise<void>((resolve) => {
+  const fallback = window.setTimeout(() => {
+    cancelAnimationFrame(frame);
+    resolve();
+  }, 100);
+  const frame = requestAnimationFrame(() => {
+    window.clearTimeout(fallback);
+    window.setTimeout(resolve, 0);
+  });
 });
-const fallback = window.setTimeout(() => {
-  cancelAnimationFrame(frame);
-  void start();
-}, 100);
+void start(paintFrame);

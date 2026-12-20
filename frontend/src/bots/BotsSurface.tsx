@@ -7,6 +7,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useSizeClass } from "@/lib/sizeClass";
 import { navKindFor } from "@/shell/navItems";
 import { MAIN_BOT } from "./BotAvatar";
+import { conversationCopy } from "./conversationCopy";
 import { PhoneBotHub } from "./BotNav";
 import { botChatApi as defaultChatApi, botRosterApi as defaultRosterApi, type BotChatApi } from "./botChatApi";
 import { botsApi as defaultBotsApi, type BotsApi } from "./botsApi";
@@ -46,9 +47,10 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
     },
     remove: async (key: string) => {
       await rosterApi.remove(key);
+      conversationCopy(account, key).write({ messages: [], activity: [] });
       await reload();
     },
-  }), [rosterApi, reload]);
+  }), [account, rosterApi, reload]);
   const controller = useMemo(() => ({ status, roster, manage }), [status, roster, manage]);
   const viewable = useMemo(() => viewableBots(controller), [controller]);
   const { pathname } = useLocation();

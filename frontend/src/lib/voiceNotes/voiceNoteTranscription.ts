@@ -241,7 +241,8 @@ export function createFetchPtxPut(
 
 /** Versioned consent for Private transcription. Older consent must be confirmed once more. */
 export const VOICE_NOTE_CONSENT_KEY = "exo.voiceNotes.privateCloudConsent";
-export const VOICE_NOTE_CONSENT_VERSION = "2";
+import { VOICE_NOTE_CONSENT_VERSION } from "./consentVersion";
+export { VOICE_NOTE_CONSENT_VERSION };
 export const VOICE_NOTE_HELD_KEY = "exo.voiceNotes.heldFromTranscription";
 
 

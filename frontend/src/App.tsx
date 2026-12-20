@@ -35,7 +35,6 @@ import {
 } from "@tinyboilerplate/core";
 import { desktopSignInWithRenewal, renewalRestoreFor, webSignInRenewal } from "./lib/renewalReceipt";
 import { baseSignInManifest, homeFeaturesToRequest, webRestoreManifest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
-import { rememberExistingWebConnectors } from "./lib/rememberWebConnectors";
 import { reauthorizeHome } from "./lib/homeReauthorize";
 import { homeWorkBusyNow, useInFlightWork, type InFlightWork } from "./lib/inFlightWork";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState, type FeatureAccessOutcome, type RequestFeatureAccess } from "./shell/homeFeatureAccess";
@@ -53,7 +52,6 @@ import { clientHasReplication, REPLICA_PURGE_FAILED_WARNING, signOutReplicaAware
 import { bindNativeProjectionStore, nativeProjectionStoreFor, wipeNativeReplicaOnSignOut } from "./lib/replication/nativeReplicaStore";
 import { removeLocalCopyNow } from "./lib/replication/replicationSwitch";
 import { clearSignedOutAccountStorage, clearSignedOutHeldResults, clearWebSignOutBackstop, type SignOutScope } from "./lib/signOutLocalData";
-import { uploadRunner } from "./lib/audioUpload";
 import {
   clearWebSignOutPending,
   hasWebSignOutPending,
@@ -64,11 +62,7 @@ import {
 import { openkeyPasskeysSupported } from "./lib/openkeyPasskeys";
 import { useVisualViewportFit } from "./lib/useVisualViewport";
 import { voiceprintNamingEnabled } from "./lib/speakerNaming/voiceprintFeature";
-import {
-  pollPendingVoiceprintInvites,
-  resolveOpenKeyApiOrigin,
-} from "./lib/speakerNaming/voiceprintDelegationStore";
-import { createLiveVoiceprintMatcher } from "./lib/speakerNaming/voiceprintLiveMatcher";
+import type { VoiceprintMatcher } from "./lib/speakerNaming/voiceprintCascade";
 import { createWebSignInPrefetch, WEB_APP_MANIFEST, type WebSignInPrefetch } from "./lib/webSignInPrefetch";
 import { createEarlyVerify, type EarlyVerify } from "./lib/webSignInEarlyVerify";
 import type { ModelOption } from "./chat/ModelPicker";
@@ -97,7 +91,7 @@ import {
 } from "./lib/threadStore";
 import { resolveLocalValidation, prepareLocalSignIn } from "./lib/localValidation";
 import { DEFAULT_CONTEXT_TOKENS } from "./chat/compaction";
-import { loadSharedThreadFromToken, readShareTokenFromLocation } from "./lib/tinychatShareLinks";
+import { readShareTokenFromLocation } from "./lib/shareToken";
 import { bindShareStores } from "./lib/shareStoresBinding";
 import { isShareLinkPath } from "./lib/nativeShares/link";
 import { computeDesktopMenuState, requestNewChat } from "./lib/desktopMenu";
@@ -123,7 +117,6 @@ import {
   type RefetchTrigger,
 } from "./lib/billingConfigPolicy";
 import { afterFirstPaint } from "./lib/afterFirstPaint";
-import { Button } from "@/components/ui/button";
 import { FeedView, preloadHomeAskBox } from "./feed/FeedView";
 import { markBoot } from "./lib/bootMarks";
 import { afterPaintFrames, markExo } from "./lib/perfMarks";
@@ -136,7 +129,6 @@ import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore"
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
 import { RecorderProvider, recorderActive, useOptionalRecorder } from "./capture/recorder/RecorderProvider";
 import { RecorderShell } from "./capture/recorder/RecorderShell";
-import { UploadResumer } from "./capture/upload/UploadResumer";
 import { TinyCloudButtonSync } from "./chat/TinyCloudButtonSync";
 import { useOpenSavedNote, useShowRecordingNote } from "./capture/library/useOpenSavedNote";
 import { resetNavigationMemory } from "./shell/navigation";
@@ -153,14 +145,12 @@ import { useSizeClass } from "./lib/sizeClass";
 // …and W6's headless counterpart of MeetingsSection: the same meetings copied into the user's OWN
 // space whenever a session with an unlocked vault happens to be open. Separate
 // from the view on purpose — the view must keep working with no vault at all.
-import { BackendReconciler } from "./chat/BackendReconciler";
 import {
-  BackgroundDrainer,
   badgePendingCount,
   clearBackgroundDrainRecord,
   readBackgroundDrainRecord,
   subscribeBackgroundDrainRecord,
-} from "./chat/useBackgroundDrain";
+} from "./chat/backgroundDrainRecord";
 import { TranscriberLibrarySyncProvider } from "./chat/useTranscriberLibrarySync";
 import { WordFixesSync } from "./lib/wordFixes/WordFixesSync";
 import { useAudioCacheBoot } from "./lib/voiceNotes/audioReceiptUpgrade";
@@ -176,7 +166,6 @@ import { handoffBeforeCredentialClear, withCaptureDeadline } from "./lib/voiceNo
 import { createVoiceNotePipeline } from "./lib/voiceNotes/voiceNotePipeline";
 import { nextTransitionGen } from "./lib/voiceNotes/accountHandoff";
 import { advanceAccountGeneration } from "./lib/voiceNotes/accountContext";
-import { GmeetSessionSync } from "./chat/useGmeetSessionSync";
 import type {
   ModelSelectionController,
   SelectionView,
@@ -205,7 +194,6 @@ import { useSessionEndedNotice } from "./lib/useSessionEndedNotice";
 import { applyManifestRevisionGate, browserRevisionStore, createResignPromptGuard, MANIFEST_RESIGN_NOTICE, recordManifestRevisionIfSigned } from "./lib/manifestRevision";
 import { clearTranscriptDelegationSchedule, ensureTranscriptWriterDelegation } from "./lib/transcriptDelegation";
 import { onAgentPaywallError, onAgentModelSelectionError } from "./lib/agentChatApi";
-import type { ThreadDoc, StoredMessageItem } from "./lib/threadStore";
 import { useLocalCanvasStorage } from "./lib/conversationCanvasStore";
 import type { AppState } from "./lib/appState";
 import { BootSurface } from "./shell/BootSurface";
@@ -234,6 +222,7 @@ const AppsPage = lazyTab("Apps", () => import("./home/AppsPage").then((m) => m.A
 const ONE_APPS_ENABLED = import.meta.env.VITE_ONE_APPS === "true";
 const FramedAppScreen = lazyTab("Apps", () => import("./apps/FramedAppScreen").then((m) => m.FramedAppScreen));
 const OneAppScreen = lazyTab("Apps", () => import("./apps/FramedAppScreen").then((m) => m.OneAppScreen));
+const OpenSitePage = lazyTab("Apps", () => import("./apps/OpenSitePage").then((m) => m.OpenSitePage));
 const AddAppPage = lazyTab("Apps", () => import("./apps/AddAppPage").then((m) => m.AddAppPage));
 const SettingsPage = lazyTab("Settings", () => import("./chat/SettingsPage").then((m) => m.SettingsPage));
 const AboutPage = lazyTab("How it works", () => import("./chat/AboutPage").then((m) => m.AboutPage));
@@ -264,6 +253,11 @@ const ModelPicker = lazy(() => import("./chat/ModelPicker").then((m) => ({ defau
 const UsageIndicator = lazy(() => import("./chat/UsageIndicator").then((m) => ({ default: m.UsageIndicator })));
 // The desktop app's menu bar (lib/desktopMenu.ts); its chunk loads in the desktop app only.
 const DesktopMenuHost = lazy(() => import("./components/DesktopMenuHost").then((m) => ({ default: m.DesktopMenuHost })));
+const SharedThreadSurface = lazy(() => import("./chat/SharedThreadSurface").then((m) => ({ default: m.SharedThreadSurface })));
+const BackgroundDrainer = lazy(() => import("./chat/useBackgroundDrain").then((m) => ({ default: m.BackgroundDrainer })));
+const GmeetSessionSync = lazy(() => import("./chat/useGmeetSessionSync").then((m) => ({ default: m.GmeetSessionSync })));
+const BackendReconciler = lazy(() => import("./chat/BackendReconciler").then((m) => ({ default: m.BackendReconciler })));
+const UploadResumer = lazy(() => import("./capture/upload/UploadResumer").then((m) => ({ default: m.UploadResumer })));
 
 // AppState and stateLabel live in lib/appState; re-exported for imports from App.
 export { stateLabel, type AppState } from "./lib/appState";
@@ -418,7 +412,11 @@ export function App() {
     if (!(connectorsAsk && state === "ready" && tcw && address)) return;
     // Device knowledge recovered from the connectors database: not the Feed's, so after its first load.
     let current = true;
-    void afterFeedFirst(async () => { if (current) await rememberExistingWebConnectors(homeFeatureStore, tcw, address); }).catch(() => {});
+    void afterFeedFirst(async () => {
+      if (!current) return;
+      const { rememberExistingWebConnectors } = await import("./lib/rememberWebConnectors");
+      if (current) await rememberExistingWebConnectors(homeFeatureStore, tcw, address);
+    }).catch(() => {});
     return () => { current = false; };
   }, [connectorsAsk, state, tcw, address, homeFeatureStore]);
   const captureHandoffInFlight = useRef<{ task: Promise<boolean>; scope: SignOutScope } | null>(null);
@@ -530,7 +528,7 @@ export function App() {
     historyPrefetch.clear();
     resetEarlierHistory();
     clearBackgroundDrainRecord();
-    uploadRunner.reset();
+    void import("./lib/audioUpload").then(({ uploadRunner }) => uploadRunner.reset()).catch(() => undefined);
     voiceNotePipeline?.cancelAll();
     endStorageAccountSession();
     clearThreadStoreMemoryCaches();
@@ -1828,21 +1826,29 @@ export function App() {
   }, [navigate]);
 
   // Extract speaker embeddings locally; only OpenKey can compare them with enrolled peers.
-  const liveVoiceprintMatcher = useMemo(() => {
-    if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) return undefined;
-    return createLiveVoiceprintMatcher({ tcw, openkeyApiUrl: resolveOpenKeyApiOrigin(OPENKEY_HOST) });
-  }, [tcw]);
-
-  // Only authenticated OpenKey results can supply peer names and grant IDs, never a URL fragment.
+  const [liveVoiceprintMatcher, setLiveVoiceprintMatcher] = useState<VoiceprintMatcher | undefined>(undefined);
   useEffect(() => {
-    if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) return;
-    const openkeyApiUrl = resolveOpenKeyApiOrigin(OPENKEY_HOST);
-    const poll = () => {
-      void pollPendingVoiceprintInvites({ tcw, openkeyApiUrl }).catch(() => undefined);
+    if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) {
+      setLiveVoiceprintMatcher(undefined);
+      return;
+    }
+    let alive = true;
+    let poll: (() => void) | undefined;
+    void Promise.all([
+      import("./lib/speakerNaming/voiceprintDelegationStore"),
+      import("./lib/speakerNaming/voiceprintLiveMatcher"),
+    ]).then(([store, matcher]) => {
+      if (!alive) return;
+      const openkeyApiUrl = store.resolveOpenKeyApiOrigin(OPENKEY_HOST);
+      setLiveVoiceprintMatcher(() => matcher.createLiveVoiceprintMatcher({ tcw, openkeyApiUrl }));
+      poll = () => { void store.pollPendingVoiceprintInvites({ tcw, openkeyApiUrl }).catch(() => undefined); };
+      poll();
+      window.addEventListener("focus", poll);
+    }).catch(() => undefined);
+    return () => {
+      alive = false;
+      if (poll) window.removeEventListener("focus", poll);
     };
-    poll();
-    window.addEventListener("focus", poll);
-    return () => window.removeEventListener("focus", poll);
   }, [tcw]);
 
   const onSelectionAuthFailure = useCallback(() => {
@@ -1920,15 +1926,17 @@ export function App() {
       <div className="min-h-0 flex-1">
         {shareToken ? (
           <main className="h-full pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
-            <SharedThreadSurface
-              token={shareToken}
-              onClose={() => {
-                setShareToken(null);
-                if (window.location.hash.startsWith("#share=")) {
-                  window.history.replaceState(null, "", window.location.pathname + window.location.search);
-                }
-              }}
-            />
+            <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading shared chat...</div>}>
+              <SharedThreadSurface
+                token={shareToken}
+                onClose={() => {
+                  setShareToken(null);
+                  if (window.location.hash.startsWith("#share=")) {
+                    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+                  }
+                }}
+              />
+            </Suspense>
           </main>
         ) : isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown ? (
           // A share link (TC-3195): who shared what, sign-in, then the recording in your Library.
@@ -2009,6 +2017,8 @@ export function App() {
               feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} backendUrl={BACKEND_URL} sessionStore={sessionStoreRef.current} onReconnect={authAction} calendar={calendarRef.current} />}
               apps={LOCAL_VALIDATION ? null : ONE_ADD_APP_ENABLED && screen.id === "addApp"
                 ? <AddAppPage />
+                : screen.id === "openSite"
+                ? <OpenSitePage tcw={tcw} />
                 : ONE_NAV_ENABLED && screen.appId
                 ? <OneAppScreen appId={screen.appId} tcw={tcw} accountDid={did} fallback={<AppsPage accountDid={did} pendingMeetings={pendingMeetings} tcw={tcw} />} />
                 : ONE_APPS_ENABLED && screen.appId
@@ -2177,11 +2187,13 @@ export function App() {
           every state, coordinates with Settings on a shared lane, and never
           unlocks — see useBackgroundDrain.ts. */}
       {!LOCAL_VALIDATION && featureAccess.covered("connectors") && state === "ready" && tcw && secretsAvailable() && (
-        <BackgroundDrainer
-          tcw={tcw}
-          sessionStore={sessionStoreRef.current}
-          backendUrl={BACKEND_URL}
-        />
+        <Suspense fallback={null}>
+          <BackgroundDrainer
+            tcw={tcw}
+            sessionStore={sessionStoreRef.current}
+            backendUrl={BACKEND_URL}
+          />
+        </Suspense>
       )}
 
       {/* TC-515: voice notes left on the phone (recorded offline, or a save that
@@ -2203,11 +2215,13 @@ export function App() {
           nothing, defers silently while the vault is locked, and is a no-op for
           every user while the registry row is coming-soon. */}
       {!LOCAL_VALIDATION && featureAccess.covered("connectors") && state === "ready" && tcw && secretsAvailable() && (
-        <GmeetSessionSync
-          tcw={tcw}
-          sessionStore={sessionStoreRef.current}
-          backendUrl={BACKEND_URL}
-        />
+        <Suspense fallback={null}>
+          <GmeetSessionSync
+            tcw={tcw}
+            sessionStore={sessionStoreRef.current}
+            backendUrl={BACKEND_URL}
+          />
+        </Suspense>
       )}
 
       {/* W6's browser reconcile: with an unlocked vault, copy the meetings the
@@ -2216,11 +2230,13 @@ export function App() {
           a single writer, and is a no-op for every address outside the dark
           cohort — see BackendReconciler.tsx. */}
       {!LOCAL_VALIDATION && featureAccess.covered("connectors") && state === "ready" && tcw && secretsAvailable() && (
-        <BackendReconciler
-          tcw={tcw}
-          sessionStore={sessionStoreRef.current}
-          backendUrl={BACKEND_URL}
-        />
+        <Suspense fallback={null}>
+          <BackendReconciler
+            tcw={tcw}
+            sessionStore={sessionStoreRef.current}
+            backendUrl={BACKEND_URL}
+          />
+        </Suspense>
       )}
 
       {/* TC-761: an upload a reload interrupted picks up at launch, without
@@ -2228,11 +2244,13 @@ export function App() {
           unlocks: an own-key AssemblyAI upload with the vault locked waits as
           "Upload paused" until the user taps Continue — see UploadResumer.tsx. */}
       {!LOCAL_VALIDATION && state === "ready" && tcw && (
-        <UploadResumer
-          tcw={tcw}
-          sessionStore={sessionStoreRef.current}
-          backendUrl={BACKEND_URL}
-        />
+        <Suspense fallback={null}>
+          <UploadResumer
+            tcw={tcw}
+            sessionStore={sessionStoreRef.current}
+            backendUrl={BACKEND_URL}
+          />
+        </Suspense>
       )}
 
       {/* TC-2130: the SDK's floating button is hidden by default; this applies the Settings > TinyCloud choice. Renders nothing. */}
@@ -2277,105 +2295,4 @@ function ActiveRecordingSignOutBridge({
     });
   }, [active, openSheet, discard]);
   return null;
-}
-
-function SharedThreadSurface(props: { token: string; onClose: () => void }) {
-  const [thread, setThread] = useState<ThreadDoc | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setThread(null);
-    setError(null);
-    loadSharedThreadFromToken(props.token)
-      .then((doc) => {
-        if (!cancelled) setThread(doc);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [props.token]);
-
-  return (
-    <div className="flex h-full flex-col bg-background">
-      <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <div className="min-w-0">
-          <div className="text-xs font-medium text-muted-foreground">Shared chat</div>
-          <h1 className="truncate text-sm font-semibold text-foreground">
-            {thread?.title ?? APP_NAME}
-          </h1>
-        </div>
-        <Button type="button" variant="outline" size="sm" onClick={props.onClose}>
-          Close
-        </Button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4">
-        <div className="mx-auto flex w-full max-w-[46rem] flex-col gap-6 py-8">
-          {!thread && !error && (
-            <div className="text-sm text-muted-foreground">Loading shared chat...</div>
-          )}
-          {error && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {error}
-            </div>
-          )}
-          {thread?.messages.map((item, index) => (
-            <SharedMessage key={sharedMessageKey(item, index)} item={item} />
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function sharedMessageKey(item: StoredMessageItem, index: number): string {
-  const id = (item.message as { id?: unknown })?.id;
-  return typeof id === "string" ? id : String(index);
-}
-
-function messageText(item: StoredMessageItem): string {
-  const parts = (item.message?.content ?? []) as readonly unknown[];
-  return parts
-    .map((part) => {
-      const p = part as { type?: string; text?: unknown };
-      return p.type === "text" && typeof p.text === "string" ? p.text : "";
-    })
-    .join("");
-}
-
-function SharedMessage({ item }: { item: StoredMessageItem }) {
-  const role = item.message?.role;
-  const text = messageText(item);
-  if (!text) return null;
-
-  if (role === "user") {
-    return (
-      <div className="flex w-full justify-end">
-        <div className="max-w-[80%] overflow-hidden whitespace-pre-wrap break-words rounded-3xl bg-muted px-5 py-2.5 text-sm leading-relaxed text-foreground">
-          {text}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex w-full flex-col gap-1">
-      <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-        <span className="flex size-5 items-center justify-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground">
-          T
-        </span>
-        <span>TinyCloud One</span>
-      </div>
-      <div className="whitespace-pre-wrap break-words pl-7 text-sm leading-relaxed text-foreground">
-        {text}
-      </div>
-    </div>
-  );
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "Unexpected error";
 }

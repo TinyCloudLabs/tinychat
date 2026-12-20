@@ -82,8 +82,10 @@ function summaryTime(value: unknown): number {
 }
 
 async function readStatus(grants: TrustBotReadGrants, telegramGrants: TrustBotReadGrants | undefined, address: string) {
-  const status = await grants.status(address);
-  const telegram = await telegramGrants?.status(address);
+  const [status, telegram] = await Promise.all([
+    grants.status(address),
+    telegramGrants?.status(address),
+  ]);
   return { ...status, areas: { ...status.areas, telegram: telegram?.areas.telegram ?? "off" as const },
     telegramGrantCid: telegram?.grantCid ?? null, telegramExpiresAt: telegram?.expiresAt ?? null };
 }
@@ -116,7 +118,12 @@ export function createTrustBotReadsRouter(
   });
   router.get("/renewal", async (req, res) => {
     try {
-      res.json({ serviceDid: grants.serviceDid, ...await grants.renewalStatus(req.user!.address), ...await readStatus(grants, telegramGrants, req.user!.address) });
+      const owner = req.user!.address;
+      const [renewal, status] = await Promise.all([
+        grants.renewalStatus(owner),
+        readStatus(grants, telegramGrants, owner),
+      ]);
+      res.json({ serviceDid: grants.serviceDid, ...renewal, ...status });
     } catch (error) {
       console.warn(JSON.stringify({ event: "trustbot_reads_unavailable", route: "renewal", ...logSafeError(error) }));
       res.status(503).json({ error: "reads_unavailable" });

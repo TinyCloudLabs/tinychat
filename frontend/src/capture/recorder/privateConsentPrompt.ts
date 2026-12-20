@@ -1,5 +1,5 @@
 import { accountStorageKey } from "@/lib/voiceNotes/sourcePins";
-import { VOICE_NOTE_CONSENT_VERSION } from "@/lib/voiceNotes/voiceNoteTranscription";
+import { VOICE_NOTE_CONSENT_VERSION } from "@/lib/voiceNotes/consentVersion";
 
 export const PRIVATE_CONSENT_PROMPT_KEY = "exo.voiceNotes.privateConsentPrompted";
 

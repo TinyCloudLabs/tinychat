@@ -7,9 +7,9 @@ import type { HomeFeedEntry } from "./feedStoreTypes";
 export interface TypedCardContext { record: BoardRecord; records: BoardRecord[]; entries: HomeFeedEntry[]; owner: SitrepOwnerData; projection: SitrepProjection; waiting?: WaitingItem }
 
 /**
- * Only registered-source identity or a validated frozen owner archive joins records. With `only`, just the group that
- * holds that entry is projected: its context is exactly what the full call gives it, without projecting every other
- * group (the Feed asks for one card's context this way).
+ * Only registered-source identity or a validated frozen owner archive joins records. With `only`, just that entry is
+ * projected: its context is exactly what the full call gives it, without projecting its group's other cards or any
+ * other group (the Feed asks for one card's context this way, once per History revision).
  */
 export function typedContexts(entries: readonly HomeFeedEntry[], fallback: SitrepOwnerData | undefined, now: number, only?: HomeFeedEntry): (entry: HomeFeedEntry) => TypedCardContext | undefined {
   const parsed = new Map<string, { entry: HomeFeedEntry; record: BoardRecord }>();
@@ -19,7 +19,9 @@ export function typedContexts(entries: readonly HomeFeedEntry[], fallback: Sitre
   }
   const all = [...parsed.values()];
   const groups = new Map<string, typeof all>();
-  for (const value of all) {
+  const asked = only && all.find((value) => value.entry === only);
+  if (asked) groups.set("", [asked]);
+  else if (!only) for (const value of all) {
     const key = JSON.stringify([value.entry.source.sourceId, value.entry.modelScope]);
     const subjects = groups.get(key) ?? [];
     subjects.push(value); groups.set(key, subjects);
@@ -28,7 +30,6 @@ export function typedContexts(entries: readonly HomeFeedEntry[], fallback: Sitre
   const cache = new Map<string, TypedCardContext>();
   for (const subjects of groups.values()) {
     const subject = subjects[0]; if (!subject) continue;
-    if (only && !subjects.some((value) => value.entry === only)) continue;
     const values = all.filter(({ entry }) => entry.source.sourceId === subject.entry.source.sourceId || (subject.entry.modelScope !== undefined && entry.modelScope === subject.entry.modelScope));
     const members = values.map((value) => value.entry);
     const refs = new Map<string, number>();
