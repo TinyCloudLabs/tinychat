@@ -16,6 +16,26 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.32.0
+
+### Minor Changes
+
+- 54ca140: Open Feed OpenKey approval cards inside an in-app modal popup on web and desktop, and automatically submit the approval result or one-time code back to the card when approved or declined.
+- b75a166: Speed up TinyCloud One startup, Feed caching, and TrustBot reads:
+  - Overlap `AppRoot` download and IndexedDB prefetch with the first paint frame, skip the Ed25519 polyfill when native WebCrypto Ed25519 works, preconnect `https://openkey.so`, and split non-Feed static imports (voice note consent constant, legacy-origin migration checks, shared-thread surface, background drain record store, connector sync components, voiceprint matcher, and adaptive Feed sheets/utilities) out of the initial `AppRoot` chunk.
+  - Persist append-only Feed delta cursors and fingerprints in `localCache` so unchanged warm reloads transfer zero card/response rows, skip redundant Zod parsing and IndexedDB re-writes, and hydrate automatically when new rows, registry/setting changes, or rollbacks occur.
+  - Replace the full-table `listFeedCards` approval re-issuance check with a single-row `WHERE card_id = ? ORDER BY sequence DESC LIMIT 1` SQL query.
+  - Extract pure finite state machine for the Feed live-update stream lifecycle (`feedStreamMachine.ts`, wired into `feedStore.ts`).
+  - Defer non-critical Feed chunk preloads until idle after first paint and reuse memoized `timingOf(entry)` in the clock-boundary effect.
+  - Parallelize `grants.status`, `telegramGrants.status`, and `grants.renewalStatus` in `backend/src/routes/trustbot-reads.ts`.
+
+### Patch Changes
+
+- 9e1294a: Structure all Feed cards around the Pyramid Principle with progressive detail unfolding and update default `card.md` instructions.
+- 0a22093: Open any tinycloud.site app from TinyCloud One with your TinyCloud: see what it will use, then it opens already signed in. Sites you have opened before open with one click.
+- 7a59dca: Stay connected to OpenKey for peer voiceprints across restarts on each device or browser while authorization is renewable. Disconnect locally from Peer Voiceprints without changing anyone’s permissions.
+- 4e1d9d7: Open TinyCloud One and TrustBot faster: TrustBot shows your conversation at once from a sealed copy on your device, and the Feed shows its first cards sooner.
+
 ## 0.32.0-beta.5
 
 ### Minor Changes
