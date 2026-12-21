@@ -1,5 +1,5 @@
-// Build-time opt-in for the owner approving a Feed rule (the suggested rule and its Review rule / Approve rule steps).
-// OFF by default: nothing in the app applies an approved rule or enforces its safety floor yet, so no rule can be approved.
+// Build-time switch for Feed rules: approving one (the suggested rule and its Review rule / Approve rule steps) and
+// answering cards with the approved ones (ruleEnforcer.ts), always together. OFF unless the build turns it on.
 // Rules already saved stay listed and revocable either way.
 
 /** Exact-match "true", the same contract the other frontend feature flags use. */

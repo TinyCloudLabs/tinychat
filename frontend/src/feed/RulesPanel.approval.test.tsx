@@ -8,8 +8,8 @@ import type { HomeFeedEntry } from "./feedStoreTypes";
 import { RuleCenter } from "./RulesPanel";
 import { DISMISSED_RULES_KEY } from "./ruleDismissedStore";
 
-// Approving a rule is behind VITE_FEED_RULE_APPROVAL_ENABLED (default off): nothing applies an approved rule or enforces
-// its floor. With it off the suggestion and the approve steps are not rendered and nothing can write a rule; the Rules
+// Approving a rule and answering with it are behind VITE_FEED_RULE_APPROVAL_ENABLED (answering: ruleEnforcer.test.ts).
+// With it off the suggestion and the approve steps are not rendered and nothing can write a rule; the Rules
 // list and Revoke work either way.
 const FLAG = "VITE_FEED_RULE_APPROVAL_ENABLED";
 const env = import.meta.env as Record<string, unknown>;

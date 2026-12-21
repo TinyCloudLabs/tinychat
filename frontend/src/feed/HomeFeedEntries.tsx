@@ -4201,7 +4201,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       }} /></div>}
       <PersonalStreamAnchor root={mainRef} mode={`${personalStream}:${sortBy}:${viewMode}:${decide}`} snapshotAnchor={anchorRef}
         personal={hasPersonal ? `${showRequests}:${personalCount}:${published.map(post => post.id).join(",")}` : ""} />
-      {agentPage === null && (hasListed || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length || !!adaptiveEvaluation?.seenEarlier.length) && <div className="mb-4 space-y-6">
+      {agentPage === null && (hasListed || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length || !!adaptiveEvaluation?.seenEarlier.length || usedByRule) && <div className="mb-4 space-y-6">
         {!usesAfterNeeds && ruleUses}
         {sections.filter(([id]) => id !== "history").map((part) => part[0] === "needs" ? [sectionNode(part), ruleUses] : sectionNode(part))}
         {!bare && (needsRows.length > 0 || updateRows.length > 0 || published.length > 0 || showRequests || !!historyRows.length || !!pendingEntries.length) && (

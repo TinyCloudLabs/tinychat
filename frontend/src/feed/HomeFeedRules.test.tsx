@@ -17,7 +17,7 @@ afterAll(() => { delete (import.meta.env as Record<string, unknown>)[FLAG]; });
 /**
  * Every tap teaches: optional reason chips after an answer, a rule suggested after three of the same answer (never for
  * cards under the safety floor), a rule that exists only once the owner approves it, and a Rules list with one-tap
- * revoke. Nothing here auto-approves: that is the agent's helper, after the same floor (feed-publish-decision.mjs).
+ * revoke. Answering a card by an approved rule is the store's (ruleEnforcer.test.ts); this page's source has none.
  */
 type Choice = { id: string; label: string; edit?: Record<string, unknown> };
 function entry(cardId: string, title: string, payload: Record<string, unknown> = {}, choices: Choice[] = [{ id: "approve", label: "Approve" }, { id: "hold", label: "Hold" }], urgency = 1): HomeFeedEntry {
