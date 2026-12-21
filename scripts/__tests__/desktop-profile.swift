@@ -32,22 +32,37 @@ private func profileTests() async throws {
     }
     let valid = try profile(), expired = try profile(expiry: .distantPast)
     let wrong = try [profile("another.app"), profile(leaf: other), profile(team: "ZZZZZ99999"), expired]
-    let bundle: JSON = ["id":"mac", "attributes":["identifier":identifier, "platform":"UNIVERSAL"]]
+    let bundle: JSON = ["id":"mac", "attributes":["identifier":identifier, "platform":"UNIVERSAL", "seedId":teamID]]
     func certificateRow(_ id: String, _ der: Data) -> JSON {
         ["id":id, "attributes":["certificateType":"DEVELOPER_ID_APPLICATION_G2", "certificateContent":der.base64EncodedString()]]
     }
     var writes = 0
-    func exercise(existing: [JSON], bundles: [JSON] = [bundle], issued: JSON = valid, includeSigner: Bool = true) async throws -> Data {
+    var registrations = 0
+    func exercise(existing: [JSON], bundles: [JSON] = [bundle], issued: JSON = valid, includeSigner: Bool = true,
+                  register: Bool = false, created: JSON = bundle, confirmed: JSON = bundle) async throws -> Data {
+        var registered = false
+        var fetchedSigner = false
         let provisioner = Provisioner(team: teamID, certificate: cert, request: { path, query, body in
             var rows: [JSON], links: JSON = [:]
             switch path {
             case "bundleIds":
+                if let body {
+                    precondition(register && !registered && fetchedSigner && bundles.isEmpty && query.isEmpty)
+                    let json = try JSONSerialization.jsonObject(with: body) as! NSDictionary
+                    precondition(json.isEqual(["data":["type":"bundleIds", "attributes":[
+                        "identifier":identifier, "name":"TinyCloud One Mac", "platform":"UNIVERSAL", "seedId":teamID
+                    ]]]))
+                    registrations += 1
+                    registered = true
+                    return try JSONSerialization.data(withJSONObject: ["data":created])
+                }
                 precondition(query.contains(.init(name: "filter[identifier]", value: identifier)))
-                rows = bundles
+                rows = registered ? [confirmed] : bundles
             case "bundleIds/mac/profiles":
                 if query.contains(URLQueryItem(name:"cursor", value:"second")) { rows = existing }
                 else { rows = wrong; links["next"] = "https://example.invalid/ignored?cursor=second" }
             case "certificates":
+                fetchedSigner = true
                 rows = [certificateRow("old", other)]
                 if includeSigner { rows.append(certificateRow("current", cert)) }
             case "profiles":
@@ -65,7 +80,7 @@ private func profileTests() async throws {
             precondition(body == nil)
             return try JSONSerialization.data(withJSONObject: ["data":rows, "links":links])
         }, decodeCMS: { $0 })
-        return try await provisioner.resolve()
+        return try await provisioner.resolve(registerIfMissing: register)
     }
     let reused = try await exercise(existing: [valid])
     precondition(writes == 0)
@@ -111,6 +126,24 @@ private func profileTests() async throws {
         do { _ = try await exercise(existing: [], issued: mismatch); fatalError("Invalid issued profile accepted") }
         catch is ProvisionError {}
     }
+    precondition(registrations == 0)
+    let before = writes
+    let wrongPrefix: JSON = ["id":"mac", "attributes":["identifier":identifier, "platform":"UNIVERSAL", "seedId":"OTHER12345"]]
+    for rows in [[ios], [bundle, ios], [bundle, bundle], [wrongPrefix], [unknown], [unrelated]] {
+        do { _ = try await exercise(existing: [], bundles: rows, register: true); fatalError("Conflicting registration accepted") }
+        catch is ProvisionError {}
+    }
+    do { _ = try await exercise(existing: [], bundles: [], includeSigner: false, register: true); fatalError("Missing signer accepted") }
+    catch is ProvisionError {}
+    let existing = try await exercise(existing: [valid], register: true)
+    precondition(existing == reused && registrations == 0 && writes == before)
+    do { _ = try await exercise(existing: [], bundles: [], register: true, created: wrongPrefix); fatalError("Wrong registration accepted") }
+    catch is ProvisionError {}
+    do { _ = try await exercise(existing: [], bundles: [], register: true, confirmed: unrelated); fatalError("Mismatched confirmation accepted") }
+    catch is ProvisionError {}
+    precondition(registrations == 2 && writes == before)
+    let bootstrapped = try await exercise(existing: [], bundles: [], register: true)
+    precondition(bootstrapped == issued && registrations == 3 && writes == before + 1)
     print("Developer ID: signed token, profile reuse, issuance, certificate binding, team, App ID and expiry checks passed")
 }
 try await profileTests()
