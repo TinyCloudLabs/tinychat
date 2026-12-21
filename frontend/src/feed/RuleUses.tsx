@@ -18,9 +18,13 @@ import { shortTime } from "./ShortTime";
 const untouched = (entry: HomeFeedEntry) => !entry.state.response && !entry.view.snoozedUntil && !entry.viewEvents?.some((event) => event.kind === "snoozed")
   && !entry.responses?.some((response) => response.payloadType !== RULE_MESSAGE_TYPE && !isCardRating(response));
 
+/** A rule's answer that could not be saved is tried again this much later. */
+const RETRY_MS = 60_000;
+
 /**
- * Hands each waiting card a rule covers to the store, one at a time, once for each time the Feed or the rules were
- * read. The store decides again on fresh data and writes; a card it leaves, or fails to answer, waits as it did.
+ * Hands each waiting card a rule covers to the store, one at a time, once for each change of the Feed or the rules. The
+ * store decides again on fresh data and writes; a card it leaves, or fails to answer, waits as it did. One the owner
+ * turned to meanwhile is offered again once they leave it, and one that failed after RETRY_MS.
  */
 export function RuleRunner({ records, current, now, source, busy }: {
   records: readonly FeedRuleRecord[] | null;
@@ -41,18 +45,28 @@ export function RuleRunner({ records, current, now, source, busy }: {
   const alive = useRef(true);
   const running = useRef(false);
   const tried = useRef<{ records: unknown; current: unknown; keys: Set<string> }>({ records: null, current: null, keys: new Set() });
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const retries = useRef(new Set<number>());
+  useEffect(() => {
+    alive.current = true;
+    const timers = retries.current;
+    return () => { alive.current = false; for (const timer of timers) window.clearTimeout(timer); timers.clear(); };
+  }, []);
   // Every render: a card the owner just closed is a candidate again, without a read of its own.
   useEffect(() => {
     busyNow.current = busy;
     if (tried.current.records !== records || tried.current.current !== current) tried.current = { records, current, keys: new Set() };
     if (running.current) return;
     const { keys } = tried.current;
+    const later = () => { if (alive.current) next(); };
     const entry = candidates.find((candidate) => !keys.has(entryKey(candidate)) && !busy(candidate));
     if (!entry) return;
     keys.add(entryKey(entry));
     running.current = true;
-    void source.answerByRule!(entry, () => !alive.current || busyNow.current(entry)).catch(() => {}).finally(() => { running.current = false; if (alive.current) next(); });
+    let turnedTo = false;
+    void source.answerByRule!(entry, () => !alive.current || (turnedTo ||= busyNow.current(entry))).then(
+      (answer) => { if (!answer && turnedTo) keys.delete(entryKey(entry)); },
+      () => { retries.current.add(window.setTimeout(() => { keys.delete(entryKey(entry)); later(); }, RETRY_MS)); },
+    ).finally(() => { running.current = false; later(); });
   });
   return null;
 }
