@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 
 private let bundleID = "xyz.tinycloud.exo"
+private let mobileBundleID = "xyz.tinycloud.home"
 private let direct = "MAC_APP_DIRECT"
 struct ProvisionError: Error { let message: String; init(_ message: String) { self.message = message } }
 
@@ -23,15 +24,15 @@ struct Connect {
     let signer: P256.Signing.PrivateKey
     let keyID: String
     let issuer: String
-    var inspectOnly = false
+    var inspectionID: String?
     private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
 
     func token() throws -> String {
         let now = Int(Date().timeIntervalSince1970)
         let header = try JSONSerialization.data(withJSONObject: ["alg":"ES256", "typ":"JWT", "kid":keyID])
         var payload: [String: Any] = ["iss":issuer, "aud":"appstoreconnect-v1", "iat":now, "exp":now + 120]
-        if inspectOnly {
-            payload["scope"] = ["GET /v1/bundleIds?filter[identifier]=\(bundleID)"]
+        if let inspectionID {
+            payload["scope"] = ["GET /v1/bundleIds?filter[identifier]=\(inspectionID)"]
         }
         let claims = try JSONSerialization.data(withJSONObject: payload)
         let input = base64url(header) + "." + base64url(claims)
@@ -90,7 +91,7 @@ private struct Directory {
         }
     }
 
-    func desktopAppID() async throws -> String {
+    func macAppID(for bundleID: String) async throws -> Resource {
         let bundles = try await list("bundleIds", [.init(name: "filter[identifier]", value: bundleID)])
         let exact = bundles.filter { $0.attributes.identifier == bundleID }
         guard !exact.isEmpty else {
@@ -104,7 +105,7 @@ private struct Directory {
         guard mac.count == 1 else {
             throw ProvisionError("Multiple Mac-compatible App IDs match \(bundleID). Check for duplicate registrations.")
         }
-        return mac[0].id
+        return mac[0]
     }
 }
 
@@ -132,7 +133,7 @@ struct Provisioner {
 
     func resolve() async throws -> Data {
         let directory = Directory { try await request($0, $1, nil) }
-        let id = try await directory.desktopAppID()
+        let id = try await directory.macAppID(for: bundleID).id
         for profile in try await directory.list("bundleIds/\(id)/profiles") {
             if let bytes = try matching(profile) { return bytes }
         }
@@ -163,14 +164,17 @@ private enum DesktopProfile {
               let keyPath = env["APPLE_API_KEY_PATH"] else { exit(64) }
         do {
             let key = try P256.Signing.PrivateKey(pemRepresentation: String(contentsOfFile: keyPath, encoding: .utf8))
-            let api = Connect(signer: key, keyID: keyID, issuer: issuer, inspectOnly: inspect)
             if inspect {
+                let target = env["INSPECT_MOBILE_ID"] == "true" ? mobileBundleID : bundleID
+                let api = Connect(signer: key, keyID: keyID, issuer: issuer, inspectionID: target)
                 let directory = Directory { try await api.request($0, $1, nil) }
-                _ = try await directory.desktopAppID()
-                print("One Mac-compatible App ID for \(bundleID) is visible to the release key. No changes made.")
+                let match = try await directory.macAppID(for: target)
+                let platform = match.attributes.platform == "UNIVERSAL" ? "UNIVERSAL" : "MAC_OS"
+                print("One Mac-compatible App ID for \(target) is visible to the release key (\(platform)). No changes made.")
                 return
             }
             guard let team = env["APPLE_TEAM_ID"], let dir = env["EXO_SECRETS"] else { exit(64) }
+            let api = Connect(signer: key, keyID: keyID, issuer: issuer)
             let cert = try Data(contentsOf: URL(fileURLWithPath: dir + "/developer-id.der"))
             let file = URL(fileURLWithPath: dir + "/desktop.provisionprofile")
             let provisioner = Provisioner(team: team, certificate: cert, request: api.request) { content in

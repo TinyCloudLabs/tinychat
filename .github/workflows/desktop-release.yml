@@ -40,6 +40,10 @@ on:
         description: Check Apple App ID visibility only (signed beta tag; no build, signing or publication)
         type: boolean
         default: false
+      inspect-mobile-id:
+        description: During App ID inspection, check xyz.tinycloud.home instead of the Mac ID (requires inspect-app-id)
+        type: boolean
+        default: false
 
 concurrency:
   group: desktop-release-${{ inputs.tag }}
@@ -89,13 +93,14 @@ jobs:
           node scripts/release/desktop-release-plan.mjs --tag "$TAG" --notes "$RUNNER_TEMP/release-notes.md" --signing "$SIGNING"
 
       - name: Require a signed beta plan for App ID inspection
-        if: inputs.inspect-app-id
+        if: inputs.inspect-app-id || inputs.inspect-mobile-id
         env:
+          INSPECT: ${{ inputs.inspect-app-id }}
           SIGNING: ${{ steps.plan.outputs.signing }}
           BETA: ${{ steps.plan.outputs.prerelease }}
         run: |
-          if [[ "$SIGNING:$BETA" != required:true ]]; then
-            echo "::error::App ID inspection requires a beta tag and EXO_DESKTOP_SIGNING=required"
+          if [[ "$INSPECT:$SIGNING:$BETA" != true:required:true ]]; then
+            echo "::error::App ID inspection requires inspect-app-id=true, a beta tag and EXO_DESKTOP_SIGNING=required"
             exit 1
           fi
 
@@ -130,6 +135,7 @@ jobs:
       artifact-name: exo-${{ needs.plan.outputs.version }}-macos-arm64
       sign: ${{ needs.plan.outputs.signing == 'required' }}
       inspect-app-id: ${{ inputs.inspect-app-id }}
+      inspect-mobile-id: ${{ inputs.inspect-mobile-id }}
 
   # The built app opens and renders its bundled page with this release's version line, or nothing is published
   # (desktop-launch-check.yml, TC-4459). A separate no-secrets job: the sign job runs no project code.
