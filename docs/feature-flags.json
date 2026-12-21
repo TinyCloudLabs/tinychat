@@ -148,11 +148,11 @@
     },
     {
       "name": "VITE_FEED_RULE_APPROVAL_ENABLED",
-      "surface": "frontend/.env.example",
-      "prodState": "off",
+      "surface": "wrangler.toml, frontend/.env.production",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Feed rule approval UI gated on runtime enforcer; confirm target flip-on date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production wrangler vars and frontend/.env.production."
     },
     {
       "name": "GOOGLE_MEET_OAUTH_ENABLED",
