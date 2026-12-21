@@ -162,6 +162,11 @@ jobs:
         working-directory: test
         run: bun test home-feed-outbox.e2e.test.ts
 
+      - name: Feed rules answering cards (Chromium)
+        if: ${{ !cancelled() }}
+        working-directory: test
+        run: bun test feed-rules.e2e.test.ts
+
       - name: Main history read concurrency (Chromium)
         if: ${{ !cancelled() }}
         working-directory: test
