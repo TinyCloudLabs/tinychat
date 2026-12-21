@@ -37,8 +37,10 @@ test("a release publishes only after the launch check passes, for signed and uns
   assert.match(launch, /version: \$\{\{ needs\.build\.outputs\.version \}\}\n/);
   assert.match(launch, /bundle-version: \$\{\{ needs\.build\.outputs\.bundle-version \}\}\n/);
   assert.match(launch, /signed: \$\{\{ needs\.plan\.outputs\.signing == 'required' \}\}/);
-  assert.doesNotMatch(launch, /secrets:|environment:|\sif:/);
-  assert.match(release, /\n {2}publish:\n {4}name: Publish\n {4}needs: \[plan, build, launch\]\n/);
+  // Only inspection has no artifact. Never allow a release to skip launch independently of publish.
+  assert.doesNotMatch(launch, /secrets:|environment:/);
+  assert.deepEqual(launch.match(/\sif:.*/g), [" if: ${{ !inputs.inspect-app-id }}"]);
+  assert.match(release, /\n {2}publish:\n {4}name: Publish\n {4}if: \$\{\{ !inputs\.inspect-app-id \}\}\n {4}needs: \[plan, build, launch\]\n/);
 });
 
 // The refusals that run before the app is touched: they also run where there is no macOS.

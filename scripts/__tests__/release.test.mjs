@@ -1465,9 +1465,7 @@ test('desktop releases run main\'s workflow on a validated tag and publish unsig
     const result = spawnSync('bash', ['-euc', inspect], { env: { SIGNING, BETA }, encoding: 'utf8' });
     assert.equal(result.status, expected, result.stderr);
   }
-  for (const job of ['launch', 'publish']) {
-    assert.match(jobText(release, job), /\n {4}if: \$\{\{ !inputs\.inspect-app-id \}\}\n/);
-  }
+  assert.match(jobText(release, 'build'), /\n\s+inspect-app-id: \$\{\{ inputs\.inspect-app-id \}\}\n/);
   // Signing (and the desktop-release environment) only for an explicit `required`. Environment secrets reach a called
   // workflow only through `secrets: inherit` (ios-testflight.yml run 42702360795 found all of them missing without
   // it), so the build call passes them; desktop-build.yml gates every reference on inputs.sign and keeps them out of
