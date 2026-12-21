@@ -217,7 +217,12 @@ changeset.
   that only flips `.changeset/pre.json` to `"exit"` and records the plan in
   `.changeset/release-stable.json`; its description lists what stable would
   ship. Merging it versions the stable releases, tags them, and puts main back
-  into beta pre mode. Stable only ships what betas already released: if the PR
+  into beta pre mode. A new stable `@tinychat/frontend@X.Y.Z` tag also starts
+  the mobile releases of that tag's commit: a TestFlight upload
+  (`ios-testflight.yml`) and a Play internal testing release
+  (`mobile-release-android.yml`); see
+  [mobile/README.md](mobile/README.md#stable-releases-testflight-and-play-internal-testing).
+  Stable only ships what betas already released: if the PR
   is stale (main moved on since the plan was recorded) or a changeset no beta
   has released is on main, the release is refused with recovery steps.
 

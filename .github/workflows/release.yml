@@ -6,9 +6,15 @@ name: Release
 #      when the "Release stable" PR (.changeset/pre.json -> "exit") was merged, stable versions instead,
 #      then beta pre mode is re-entered;
 #   2. each unit's version is tagged <name>@<version> on the commit that set it;
-#   3. new stable exo-desktop tags start a desktop release build (desktop-release.yml); beta desktop builds
-#      are manual (gh workflow run desktop-release.yml --ref main -f tag=exo-desktop@X.Y.Z-beta.N); stable tags also start the production deploy (deploy-production.yml: backend,
-#      then web). Betas never deploy web or backend;
+#   3. a stable run dispatches every stable target from main with its new tag as an input:
+#      - desktop: a desktop release build for the new exo-desktop tag (desktop-release.yml);
+#      - mobile: for a new @tinychat/frontend tag, a TestFlight upload (ios-testflight.yml, mode upload) and a Play
+#        internal testing release (mobile-release-android.yml), both built from the tag's commit;
+#      - production: the web/backend deploy (deploy-production.yml: backend, then web).
+#      Betas dispatch nothing: beta desktop and mobile builds are manual
+#      (gh workflow run desktop-release.yml --ref main -f tag=exo-desktop@X.Y.Z-beta.N; likewise ios-testflight.yml
+#      and mobile-release-android.yml with -f tag=@tinychat/frontend@X.Y.Z-beta.N), and betas never deploy web or
+#      backend;
 #   4. the "Release stable" PR is rebuilt to show what stable would ship.
 # Web and desktop share one version (fixed group); the backend stays 0.x (minor/patch only).
 
@@ -39,7 +45,7 @@ jobs:
     permissions:
       contents: write # the release/stable branch (version commits and tags go over the deploy key)
       pull-requests: write # the Release stable PR
-      actions: write # dispatch desktop-release.yml and deploy-production.yml for new tags
+      actions: write # dispatch desktop-release.yml, ios-testflight.yml, mobile-release-android.yml and deploy-production.yml for new tags
     env:
       GIT_AUTHOR_NAME: github-actions[bot]
       GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
@@ -101,9 +107,11 @@ jobs:
           scripts/release/deploy-key-push.sh --atomic HEAD:refs/heads/main "${refs[@]}"
 
       # Downstream work is dispatched explicitly, from main, with the new tag as an input (the tag commits carry
-      # [skip ci]). Desktop builds for stable exo-desktop tags only (betas are manual); production deploys (backend, then web) only
-      # for a stable run. The 0.1.0 baseline tags of the first run dispatch nothing.
-      - name: Dispatch desktop releases and production deploys
+      # [skip ci]). A stable run starts the desktop build for its exo-desktop tag, TestFlight (iOS) and Play internal
+      # testing (Android) for its @tinychat/frontend tag, and the production deploy (backend, then web). Betas
+      # dispatch nothing (beta desktop and mobile builds are manual); the 0.1.0 baseline tags of the first run
+      # dispatch nothing.
+      - name: Dispatch desktop, mobile and production releases
         if: steps.tag.outputs.tags != ''
         env:
           GH_TOKEN: ${{ github.token }}
