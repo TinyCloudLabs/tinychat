@@ -101,9 +101,30 @@ export function parseDesktopUpdateCheckResult(value: unknown): DesktopUpdateChec
   }
 }
 
+function statesEqual(a: DesktopUpdateState, b: DesktopUpdateState): boolean {
+  if (a.phase !== b.phase) return false;
+  switch (a.phase) {
+    case "idle":
+    case "checking":
+      return true;
+    case "downloading":
+      return (
+        b.phase === "downloading" &&
+        a.version === b.version &&
+        a.downloadedBytes === b.downloadedBytes &&
+        a.totalBytes === b.totalBytes
+      );
+    case "ready":
+      return b.phase === "ready" && a.version === b.version && a.recordingBlocked === b.recordingBlocked;
+    case "installing":
+      return b.phase === "installing" && a.version === b.version;
+  }
+}
+
 function setState(next: DesktopUpdateState): void {
+  if (statesEqual(state, next)) return;
   state = next;
-  for (const listener of listeners) listener();
+  for (const listener of [...listeners]) listener();
 }
 
 export function subscribeDesktopUpdate(listener: () => void): () => void {
@@ -202,5 +223,6 @@ export function __resetDesktopUpdateForTests(): void {
   unlisten?.();
   unlisten = undefined;
   testOverrides = null;
-  setState(IDLE_STATE);
+  listeners.clear();
+  state = IDLE_STATE;
 }

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -43,6 +43,10 @@ afterAll(() => {
 let restoreDom: (() => void) | undefined;
 let clock: FakeClock | undefined;
 let root: Root | undefined;
+
+beforeEach(() => {
+  __resetDesktopUpdateForTests();
+});
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());

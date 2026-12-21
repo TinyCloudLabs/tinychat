@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import {
   __resetDesktopUpdateForTests,
@@ -15,6 +15,10 @@ import {
 import { installDom } from "@/test/dom";
 
 let restoreDom: (() => void) | undefined;
+
+beforeEach(() => {
+  __resetDesktopUpdateForTests();
+});
 
 afterEach(() => {
   __resetDesktopUpdateForTests();
@@ -129,5 +133,47 @@ describe("desktopUpdate parsers and helpers", () => {
     stop();
     __setDesktopUpdateForTests({ phase: "idle" });
     expect(calls).toBe(1);
+  });
+
+  test("setting an equal desktop update state skips listener notifications", () => {
+    let calls = 0;
+    const stop = subscribeDesktopUpdate(() => {
+      calls += 1;
+    });
+    __setDesktopUpdateForTests({ phase: "idle" });
+    expect(calls).toBe(0);
+
+    __setDesktopUpdateForTests({ phase: "downloading", version: "0.32.0", downloadedBytes: 10, totalBytes: 100 });
+    __setDesktopUpdateForTests({ phase: "downloading", version: "0.32.0", downloadedBytes: 10, totalBytes: 100 });
+    expect(calls).toBe(1);
+
+    __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: false });
+    __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: false });
+    expect(calls).toBe(2);
+
+    __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: true });
+    expect(calls).toBe(3);
+
+    stop();
+  });
+
+  test("__resetDesktopUpdateForTests resets state and clears listeners without invoking them", () => {
+    let called = false;
+    let resetting = false;
+    subscribeDesktopUpdate(() => {
+      if (resetting) {
+        called = true;
+        throw new Error("should not invoke orphaned listener during reset");
+      }
+    });
+    __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: false });
+
+    resetting = true;
+    __resetDesktopUpdateForTests();
+    expect(called).toBe(false);
+    expect(getDesktopUpdateState()).toEqual({ phase: "idle" });
+
+    __setDesktopUpdateForTests({ phase: "checking" });
+    expect(called).toBe(false);
   });
 });

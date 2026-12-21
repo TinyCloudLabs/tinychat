@@ -11,6 +11,7 @@ import {
   getDesktopUpdateState,
   installDesktopUpdate,
   subscribeDesktopUpdate,
+  type DesktopUpdateState,
 } from "@/lib/desktopUpdate";
 import { PlatformContext } from "@/lib/platform";
 import { applyUpdate } from "@/lib/pwa";
@@ -22,6 +23,9 @@ const COPIED_RESET_MS = 1600;
 const UP_TO_DATE_RESET_MS = 3000;
 const NOTICE_RESET_MS = 3500;
 const CHECK_TIMEOUT_MS = 10_000;
+const IDLE_DESKTOP_UPDATE: DesktopUpdateState = { phase: "idle" };
+const noopSubscribe = () => () => {};
+const getIdleDesktopUpdateState = () => IDLE_DESKTOP_UPDATE;
 
 type Status =
   | { readonly kind: "idle" }
@@ -77,9 +81,9 @@ function statusAnnouncement(status: Status): string {
 export function BuildInfoLine({ className }: { className?: string }) {
   const platform = useContext(PlatformContext);
   const desktopState = useSyncExternalStore(
-    subscribeDesktopUpdate,
-    getDesktopUpdateState,
-    getDesktopUpdateState,
+    platform === "tauri" ? subscribeDesktopUpdate : noopSubscribe,
+    platform === "tauri" ? getDesktopUpdateState : getIdleDesktopUpdateState,
+    getIdleDesktopUpdateState,
   );
   // Empty until the first resolve lands. min-h-[6em] reserves ~4 lines at the
   // line's own font size: at 200% text on a phone the full native line (build

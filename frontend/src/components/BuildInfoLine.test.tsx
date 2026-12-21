@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -13,6 +13,10 @@ import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 let restoreDom: (() => void) | undefined;
 let clock: FakeClock | undefined;
 const roots = new Set<Root>();
+
+beforeEach(() => {
+  __resetDesktopUpdateForTests();
+});
 
 afterEach(async () => {
   for (const root of roots) {

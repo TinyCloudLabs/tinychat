@@ -1,15 +1,21 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { APP_NAME } from "@/lib/homeSite";
+import { PlatformContext } from "@/lib/platform";
 import { useSignedIn } from "@/lib/signedIn";
 import { applyUpdate, getPwaState, promptInstall, subscribePwa } from "@/lib/pwa";
 import {
   getDesktopUpdateState,
   installDesktopUpdate,
   subscribeDesktopUpdate,
+  type DesktopUpdateState,
 } from "@/lib/desktopUpdate";
+
+const IDLE_DESKTOP_UPDATE: DesktopUpdateState = { phase: "idle" };
+const noopSubscribe = () => () => {};
+const getIdleDesktopUpdateState = () => IDLE_DESKTOP_UPDATE;
 
 const INSTALL_DISMISSED_KEY = "xyz.tinycloud.tinychat:pwa-install-dismissed";
 /** "Not now" hides the install offer for this long. */
@@ -37,10 +43,12 @@ export function installOffered(input: { canInstall: boolean; installDismissed: b
  */
 export function PwaPrompts() {
   const { updateReady, canInstall } = useSyncExternalStore(subscribePwa, getPwaState, getPwaState);
+  const platform = useContext(PlatformContext);
+  const isDesktop = platform === "tauri" || (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window);
   const desktopState = useSyncExternalStore(
-    subscribeDesktopUpdate,
-    getDesktopUpdateState,
-    getDesktopUpdateState,
+    isDesktop ? subscribeDesktopUpdate : noopSubscribe,
+    isDesktop ? getDesktopUpdateState : getIdleDesktopUpdateState,
+    getIdleDesktopUpdateState,
   );
   const [desktopUpdateDismissed, setDesktopUpdateDismissed] = useState<string | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
