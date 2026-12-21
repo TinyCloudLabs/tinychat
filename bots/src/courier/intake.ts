@@ -7,6 +7,7 @@ import { botIdFor, OWNER_DID } from "../owner";
 import { sealedGrantStore } from "../secret-store";
 import { COURIER_REFUSAL, type CourierReplyText, replyText } from "./guard";
 import { courierLibraryReady } from "./lib-adapter";
+import { OwnerVisits } from "./visits";
 
 const HOUR = 3_600_000;
 /** One window for transcripts and for receipts of acknowledged messages. */
@@ -16,7 +17,11 @@ const PEER_RATE_PER_HOUR = 20;
 /** Receipts kept per owner. */
 const RECEIPT_CAP = 5000;
 const TURN_TIMEOUT_MS = 90_000;
-const OWNER_CONCURRENCY = 2;
+/** Owners visited at once, and how long a visit counts towards that before the next owner may start. */
+const OWNER_CONCURRENCY = 8;
+const OWNER_SLOT_MS = 30_000;
+/** How often stored conversations and receipts of owners nobody writes to are checked against the retention window. */
+const SWEEP_MS = 10 * 60_000;
 const ID = /^[0-9A-Za-z_-]{1,64}$/;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 export const courierPeerHash = (did: string) => hash(did).slice(0, 12);
@@ -72,7 +77,10 @@ export function courierIntakeStore(dir: string, key: Uint8Array): IntakeStore {
 }
 
 export interface CourierIntakeOptions {
-  owners: readonly string[];
+  /** The owners to visit, asked at the start of every pass. */
+  owners(): readonly string[];
+  /** Pairing upkeep, run at the start of an owner's visit. A failure leaves the owner's messages to be read anyway. */
+  upkeep?(owner: string): Promise<void>;
   grants: { get(owner: string): Promise<IntakeGrant | undefined> };
   peers: { list(owner: string): Promise<IntakePeer[]> };
   transport(owner: string, grant: IntakeGrant, peer: IntakePeer): Promise<CourierTransport>;
@@ -81,26 +89,30 @@ export interface CourierIntakeOptions {
   now?: () => number;
   /** Throws when the installed Courier library cannot run headless; the default is C1's `courierLibraryReady`. */
   libraryReady?: () => void;
-  /** A deadline for one turn; the default is AbortSignal.timeout. Owners polled at once; default 2. */
+  /** A deadline for one turn; the default is AbortSignal.timeout. Owners visited at once, and for how long a visit counts. */
   turnSignal?: (ms: number) => AbortSignal;
   concurrency?: number;
+  slotMs?: number;
   log?: (entry: { gateway: "courier"; peer: string; outcome: string }) => void;
 }
 
 export class CourierIntake {
   readonly #states: Map<string, OwnerState>;
   readonly #now: () => number;
-  #polling = false;
+  readonly #visits: OwnerVisits;
+  #sweptAt = -Infinity;
   constructor(readonly options: CourierIntakeOptions) {
     this.#now = options.now ?? Date.now;
+    this.#visits = new OwnerVisits(options.concurrency ?? OWNER_CONCURRENCY, options.slotMs ?? OWNER_SLOT_MS);
     this.#states = options.store.load();
     for (const [ownerId, state] of this.#states) {
+      let changed = false;
       for (const receipt of Object.values(state.receipts)) if (receipt.status === "claimed") {
         this.#log(receipt.peer, "reply_lost");
         receipt.status = "lost";
+        changed = true;
       }
-      this.#expire(state);
-      options.store.save(ownerId, state);
+      if (this.#expire(state) || changed) options.store.save(ownerId, state);
     }
   }
 
@@ -112,6 +124,13 @@ export class CourierIntake {
     let state = this.#states.get(id);
     if (!state) { state = { receipts: {}, rate: [], peerRates: {}, threads: {} }; this.#states.set(id, state); }
     return state;
+  }
+  /** What the owner can see now. Looking creates nothing for an owner without a conversation. */
+  #threads(owner: string): Record<string, CourierThread> {
+    const state = this.#states.get(botIdFor(owner));
+    if (!state) return {};
+    if (this.#expire(state)) this.#save(owner, state);
+    return state.threads;
   }
   #save(owner: string, state: OwnerState) { this.options.store.save(botIdFor(owner), state); }
   #expire(state: OwnerState, reserve = 0): boolean {
@@ -143,30 +162,32 @@ export class CourierIntake {
     return changed;
   }
   threads(owner: string): CourierThread[] {
-    const state = this.#state(owner); if (this.#expire(state)) this.#save(owner, state);
-    return structuredClone(Object.values(state.threads));
+    return structuredClone(Object.values(this.#threads(owner)));
   }
   threadSummaries(owner: string): Array<{ id: string; peer: string; title: string; updatedAt: number }> {
-    const state = this.#state(owner); if (this.#expire(state)) this.#save(owner, state);
-    return Object.values(state.threads).map(thread => ({ id: thread.id, peer: thread.peer, title: thread.title, updatedAt: thread.messages.at(-1)?.at ?? 0 }));
+    return Object.values(this.#threads(owner)).map(thread => ({ id: thread.id, peer: thread.peer, title: thread.title, updatedAt: thread.messages.at(-1)?.at ?? 0 }));
   }
   thread(owner: string, id: string): CourierThread | undefined {
-    const state = this.#state(owner); if (this.#expire(state)) this.#save(owner, state);
-    const thread = state.threads[id];
+    const thread = this.#threads(owner)[id];
     return thread && structuredClone(thread);
   }
   deleteThread(owner: string, id: string): void {
-    const state = this.#state(owner); delete state.threads[id]; this.#save(owner, state);
+    const state = this.#states.get(botIdFor(owner));
+    if (!state?.threads[id]) return;
+    delete state.threads[id];
+    this.#save(owner, state);
   }
   /**
-   * Account erase: the owner's receipts, rates and threads go, in memory and on disk. Call it with no pass running (a
-   * pass saves what it holds); the owner has no grant by then, so a later pass starts nothing for them.
+   * Account erase: the owner's receipts, rates and threads go, in memory and on disk. Call it after `settle` (a
+   * visit saves what it holds); the owner has no grant by then, so a later pass starts nothing for them.
    */
   eraseOwner(owner: string): void {
     const id = botIdFor(owner.toLowerCase());
     this.#states.delete(id);
     this.options.store.remove(id);
   }
+  /** Resolves once no visit runs for this owner; one that has not started is dropped. */
+  settle(owner: string): Promise<void> { return this.#visits.settle(owner); }
   /** True when the sender's inbox will stop listing the message (or there is nothing to tell it). */
   async #acknowledged(transport: CourierTransport, message: CourierInbound, peerHash: string): Promise<boolean> {
     if (!transport.acknowledge) return true;
@@ -177,18 +198,16 @@ export class CourierIntake {
     return Boolean(grant && Number.isFinite(grant.expiresAt) && grant.expiresAt > this.#now()
       && (await this.options.peers.list(owner)).some(p => p.status === "paired" && p.peerDid === peer.peerDid && p.handle === peer.handle && p.delegationExpiresAt > this.#now()));
   }
+  /** One pass: a visit for every owner with work, joining the visits still running. Resolves when all of them end. */
   async poll(): Promise<void> {
-    if (this.#polling) return;
-    this.#polling = true;
-    try {
-      // Before any grant lookup: a library without the headless API refuses here, and a grant lookup restores a session.
-      (this.options.libraryReady ?? courierLibraryReady)();
+    // Before any grant lookup: a library without the headless API refuses here, and a grant lookup restores a session.
+    (this.options.libraryReady ?? courierLibraryReady)();
+    const now = this.#now();
+    if (now - this.#sweptAt >= SWEEP_MS) {
+      this.#sweptAt = now;
       for (const [ownerId, state] of this.#states) if (this.#expire(state)) this.options.store.save(ownerId, state);
-      // Owners are polled with a small concurrency; one owner's slow peer cannot hold the others for the whole tick.
-      const queue = [...this.options.owners];
-      const worker = async () => { for (let owner = queue.shift(); owner !== undefined; owner = queue.shift()) await this.#pollOwner(owner); };
-      await Promise.all(Array.from({ length: this.options.concurrency ?? OWNER_CONCURRENCY }, worker));
-    } finally { this.#polling = false; }
+    }
+    await Promise.all(this.options.owners().map(owner => this.#visits.start(owner, () => this.#visit(owner))));
   }
 
   /** Settles when the turn does, or throws when its deadline passes; the late result is dropped and nothing is retried. */
@@ -200,13 +219,18 @@ export class CourierIntake {
     try { return await Promise.race([work, expired.promise]); } finally { signal.removeEventListener("abort", onAbort); }
   }
 
-  async #pollOwner(owner: string): Promise<void> {
+  async #visit(owner: string): Promise<void> {
     if (!OWNER_DID.test(owner)) return;
+    try { await this.options.upkeep?.(owner); } catch { /* the next pass tries again */ }
+    // Peers first: a grant lookup restores a session, which an owner with nobody to answer does not need.
+    const live = (peer: IntakePeer) => peer.status === "paired" && Number.isFinite(peer.delegationExpiresAt) && peer.delegationExpiresAt > this.#now();
+    const peers = (await this.options.peers.list(owner)).filter(live);
+    if (!peers.length) return;
     const grant = await this.options.grants.get(owner);
     if (!grant || !Number.isFinite(grant.expiresAt) || grant.expiresAt <= this.#now()) return;
-    for (const peer of await this.options.peers.list(owner)) {
+    for (const peer of peers) {
       const peerHash = courierPeerHash(peer.peerDid);
-      if (peer.status !== "paired" || !Number.isFinite(peer.delegationExpiresAt) || peer.delegationExpiresAt <= this.#now()) continue;
+      if (!live(peer)) continue;
       try {
         if (!(await this.#authorized(owner, peer))) continue;
         const transport = await this.options.transport(owner, grant, peer);

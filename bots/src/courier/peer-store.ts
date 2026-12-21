@@ -36,6 +36,11 @@ export interface CourierPeerStore {
   /** The SDK's opaque records for this owner and Courier identity, read under the same per-owner mutex. */
   sdkRecords(owner: string, courierDid: string): Promise<Array<{ handle: string; record: Record<string, unknown> }>>;
   /**
+   * What the gateway has to look after for this owner: `rows` when a peer is paired and unexpired, a pairing is pending
+   * or a revocation is due; `records` when only the SDK's own records remain; nothing otherwise. Reads no file.
+   */
+  upkeep(owner: string): "rows" | "records" | undefined;
+  /**
    * Account erase: every row and every SDK record of the owner, with no call to the owner's space. Nothing is revoked
    * here, so the delegations already signed run to their expiry.
    */
@@ -58,13 +63,13 @@ function syncDir(path: string) {
   try { fsyncSync(handle); } finally { closeSync(handle); }
 }
 
-/** True for a sealed SDK record that belongs to this owner: its binding names the owner first. */
-function boundTo(record: unknown, owner: string): boolean {
-  if (!isRecord(record) || typeof record.binding !== "string") return false;
+/** The owner a sealed SDK record belongs to: its binding names the owner first. */
+function boundOwner(record: unknown): string | undefined {
+  if (!isRecord(record) || typeof record.binding !== "string") return undefined;
   try {
     const binding: unknown = JSON.parse(record.binding);
-    return Array.isArray(binding) && binding[0] === owner;
-  } catch { return false; }
+    return Array.isArray(binding) && typeof binding[0] === "string" ? binding[0] : undefined;
+  } catch { return undefined; }
 }
 
 /**
@@ -86,7 +91,7 @@ export function erasePeerFiles(dir: string, owner: string, sealKey: Uint8Array):
   for (const tenant of readdirSync(sdkRoot)) {
     const tenantDir = join(sdkRoot, tenant);
     if (!lstatSync(tenantDir).isDirectory()) continue;
-    if (sealedGrantStore(tenantDir, sealKey).load().some(entry => boundTo(entry.record, lower))) drop(tenantDir);
+    if (sealedGrantStore(tenantDir, sealKey).load().some(entry => boundOwner(entry.record) === lower)) drop(tenantDir);
   }
 }
 
@@ -155,9 +160,31 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     });
   }
   function entries(owner: string): PeerRecord[] { return ownerEntries(records(owner).ownerId); }
+  // Until when each owner's rows need the gateway (Infinity: a pending pairing or a due revocation), and whose SDK
+  // records exist. Both follow every write, so owners with nothing to do cost no file read.
+  const rowsUntil = new Map<string, number>();
+  const sdkTenants = new Map<string, Set<string>>();
+  function trackRows(ownerId: string) {
+    const until = Math.max(0, ...ownerEntries(ownerId).map(entry =>
+      entry.pending || (entry.retired && (entry.runtime || entry.cleanup)) ? Infinity : entry.runtime?.delegationExpiresAt ?? 0));
+    if (until) rowsUntil.set(ownerId, until); else rowsUntil.delete(ownerId);
+  }
+  function trackTenant(ownerId: string, tenant: string, present: boolean) {
+    const tenants = sdkTenants.get(ownerId) ?? new Set<string>();
+    if (present) tenants.add(tenant); else tenants.delete(tenant);
+    if (tenants.size) sdkTenants.set(ownerId, tenants); else sdkTenants.delete(ownerId);
+  }
   try {
     // Refuse to start on damaged state rather than serve with cleanup duty or used CIDs missing.
-    for (const name of readdirSync(dir)) if (/^[0-9a-f]{64}$/.test(name)) ownerEntries(name);
+    for (const name of readdirSync(dir)) if (/^[0-9a-f]{64}$/.test(name)) trackRows(name);
+    const sdkRoot = join(dir, "sdk");
+    for (const tenant of existsSync(sdkRoot) ? readdirSync(sdkRoot) : []) {
+      if (!lstatSync(join(sdkRoot, tenant)).isDirectory()) continue;
+      for (const entry of sealedGrantStore(join(sdkRoot, tenant), sealKey).load()) {
+        const owner = boundOwner(entry.record);
+        if (owner) trackTenant(hash(owner), tenant, true);
+      }
+    }
   } catch (error) {
     closeSync(lock);
     lock = undefined;
@@ -184,6 +211,13 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     const used = record.used ?? entries(owner).find(entry => entry.handle === record.handle)?.used;
     durableDir(join(dir, ownerId));
     store.save(hash(record.handle), ownerId, { ...record, ...(used ? { used: used.filter(item => item.expiresAt > now()) } : {}) });
+    trackRows(ownerId);
+  }
+  function drop(owner: string, handle: string) {
+    writable();
+    const { ownerId, store } = records(owner);
+    store.remove(hash(handle));
+    trackRows(ownerId);
   }
   /** The SDK store contract's mutex: one queue per owner, and one process per state dir (the flock above). */
   async function sdkSerial<T>(owner: string, run: () => Promise<T>): Promise<T> {
@@ -206,6 +240,11 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     return { handle: value.handle, record: value.record };
   }
   return {
+    upkeep(owner) {
+      const ownerId = hash(owner.toLowerCase());
+      if ((rowsUntil.get(ownerId) ?? 0) > now()) return "rows";
+      return sdkTenants.has(ownerId) ? "records" : undefined;
+    },
     async eraseOwner(owner) {
       writable();
       const lower = owner.toLowerCase();
@@ -213,6 +252,8 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
         erasePeerFiles(dir, lower, sealKey);
         // A removed directory must be created and synced again by the next save.
         durableDirs.clear();
+        rowsUntil.delete(hash(lower));
+        sdkTenants.delete(hash(lower));
       });
     },
     close() {
@@ -245,11 +286,14 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
             async save(handle, record) {
               const id = checkedId(handle);
               writable();
-              if (record === undefined) sdkStore.remove(id);
-              else {
+              if (record === undefined) {
+                sdkStore.remove(id);
+                trackTenant(hash(owner), tenant, sdkStore.load().length > 0);
+              } else {
                 if (!isRecord(record)) throw new Error("invalid_courier_sdk_record");
                 durableDir(sdkDir);
                 sdkStore.save(id, tenant, { v: 1, binding, handle, record });
+                trackTenant(hash(owner), tenant, true);
               }
             },
           });
@@ -279,7 +323,7 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     async remove(owner, handle) {
       if (!COURIER_HANDLE.test(handle)) throw new Error("invalid_courier_handle");
       const used = entries(owner).find(entry => entry.handle === handle)?.used?.filter(item => item.expiresAt > now());
-      if (used?.length) save(owner, { v: 1, handle, used }); else { writable(); records(owner).store.remove(hash(handle)); }
+      if (used?.length) save(owner, { v: 1, handle, used }); else drop(owner, handle);
     },
     async getRuntime(owner, handle) {
       return entries(owner).find(entry => entry.handle === handle && !entry.retired)?.runtime;
@@ -344,7 +388,7 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
       const current = entries(owner).find(entry => entry.handle === handle && entry.retired);
       if (!current) return;
       const used = current.used?.filter(item => item.expiresAt > now());
-      if (used?.length) save(owner, { v: 1, handle, used }); else { writable(); records(owner).store.remove(hash(handle)); }
+      if (used?.length) save(owner, { v: 1, handle, used }); else drop(owner, handle);
     },
   };
 }

@@ -53,14 +53,23 @@ export function botIdFor(ownerDid: string, key: string = MAIN_KEY): string {
   return digest(`${ownerDid}\n${key}`).toString("hex");
 }
 
+/** Which accounts the service admits: `*` is every account the backend signed in, and an empty list is nobody. */
+export type AccountList = Set<string> | "*";
+
+/** BOTS_TEST_ACCOUNTS as the backend reads it (backend/src/routes/bots.ts): `*` anywhere in the list admits every account. */
+export function accountList(value: string | undefined): AccountList {
+  const accounts = new Set((value ?? "").split(",").map(account => account.trim().toLowerCase()).filter(Boolean));
+  return accounts.has("*") ? "*" : accounts;
+}
+
 /** A well-formed owner DID whose address is on the service's own account allowlist. */
-export function ownerAllowed(owner: string, accounts: Set<string> | "*"): boolean {
+export function ownerAllowed(owner: string, accounts: AccountList): boolean {
   if (!OWNER_DID.test(owner)) return false;
   return accounts === "*" || accounts.has(owner.slice(owner.lastIndexOf(":") + 1));
 }
 
 /** Used only while BOTS_ACCEPT_LEGACY_OWNER_HEADER=1. Returns the owner DID, or null for a 401. */
-export function authorizedOwner(req: Request, secret: string, accounts: Set<string> | "*"): string | null {
+export function authorizedOwner(req: Request, secret: string, accounts: AccountList): string | null {
   if (!bearerMatches(req.headers.get("authorization"), secret)) return null;
   const owner = req.headers.get("x-tinycloud-owner") ?? "";
   return ownerAllowed(owner, accounts) ? owner : null;

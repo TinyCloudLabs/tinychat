@@ -165,3 +165,41 @@ test("a state dir given with a trailing slash still saves durably and terminates
   expect(await restarted.sdkRecords(owner, "did:key:zTrustBot")).toEqual([{ handle: "reader", record: { opaque: true } }]);
   restarted.close();
 });
+
+test("upkeep names what an owner's state needs, follows every write and a restart, and reads no file", async () => {
+  const dir = directory();
+  let now = peer.pairedAt;
+  const store = createCourierPeerStore(dir, key, () => now);
+  const runtime = { handle: peer.handle, peerDid: peer.peerDid, delegation: { cid: "one" }, delegationExpiresAt: peer.delegationExpiresAt, proof: { cid: "one" } };
+  const pending = { pending: { handle: "reader", peerDid: peer.peerDid, artifactB: "accept-code", pairingId: "01J00000000000000000000000", createdAt: now, expiresAt: now + 900_000 }, artifactA: "start-code", startedAt: now };
+  const scope = { ownerDid: owner, courierDid: "did:key:zTrustBot", spaceId: `tinycloud:${owner.slice(4)}:agents`, host: "https://node.tinycloud.xyz" };
+  expect(store.upkeep(owner)).toBeUndefined();
+  await store.putPending(owner, pending);
+  expect(store.upkeep(owner)).toBe("rows");
+  expect(await store.finalizePending(owner, pending, runtime)).toBe(true);
+  await store.transaction(scope, tx => tx.save("reader", { version: 1 }));
+  expect(store.upkeep(owner)).toBe("rows");
+  expect(store.upkeep(other)).toBeUndefined();
+  // Past its expiry the pairing needs nothing more; the SDK's own record is still there to sweep.
+  now = peer.delegationExpiresAt;
+  expect(store.upkeep(owner)).toBe("records");
+  now = peer.pairedAt;
+  await store.retire(owner, peer.handle);
+  expect(store.upkeep(owner)).toBe("rows");
+  store.close();
+
+  const restarted = createCourierPeerStore(dir, key, () => now);
+  expect(restarted.upkeep(owner)).toBe("rows");
+  // Revoked: what stays is the used pairing proof, which asks for no work.
+  await restarted.clearRetired(owner, peer.handle);
+  expect(restarted.upkeep(owner)).toBe("records");
+  await restarted.transaction(scope, tx => tx.save("reader", undefined));
+  expect(restarted.upkeep(owner)).toBeUndefined();
+  await restarted.putRuntime(owner, runtime, peer.pairedAt);
+  await restarted.transaction(scope, tx => tx.save("reader", { version: 1 }));
+  rmSync(ownerDirIn(dir), { recursive: true });
+  expect(restarted.upkeep(owner)).toBe("rows");
+  await restarted.eraseOwner(owner);
+  expect(restarted.upkeep(owner)).toBeUndefined();
+  restarted.close();
+});

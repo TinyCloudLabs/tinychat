@@ -6,7 +6,7 @@ import { sealKeyFromDstack } from "../dstack-key";
 import { type Gateway, readBody } from "../gateway";
 import { isRecord } from "../guards";
 import type { MeetingDesk } from "../meeting-reads";
-import { OWNER_DID } from "../owner";
+import { accountList, ownerAllowed } from "../owner";
 import { createCourierControl } from "./control";
 import { deniedChatIds, enabledReadAreas } from "./denied-chats";
 import { createCourierGrantStore } from "./grant-store";
@@ -18,11 +18,11 @@ import { createCourierPeerStore } from "./peer-store";
 import { replyToCourierThread } from "./reply";
 import { courierTurn } from "./turn";
 
-/** A pass can wait on a peer's turn for up to 90 s; an erase waits less than the supervisor's own deadline for it. */
-const ERASE_PASS_WAIT_MS = 25_000;
+/** A visit can wait on a peer's turn for up to 90 s; an erase waits less than the supervisor's own deadline for it. */
+const ERASE_VISIT_WAIT_MS = 25_000;
 
 export interface CourierGateway {
-  /** One pass over pairing upkeep and intake; joins a pass already running. */
+  /** One pass: pairing upkeep and intake for every owner with work, joining the visits still running. */
   tick(): Promise<void>;
   stop(): void;
   control(req: Request): Promise<Response | undefined>;
@@ -39,8 +39,8 @@ function closeOnThrow<T>(peers: { close(): void }, make: () => T): T {
 }
 
 export async function startCourierGateway(options: { cfg: GatewayConfig; gateway: Gateway; reads: MeetingDesk; env: Record<string, string | undefined>; sealKey?: () => Promise<Uint8Array> }): Promise<CourierGateway> {
-  const owners = [...new Set((options.env.BOTS_TEST_ACCOUNTS ?? "").split(",").map(address => address.trim().toLowerCase()).filter(address => /^0x[0-9a-f]{40}$/.test(address)).map(address => `did:pkh:eip155:1:${address}`))];
-  const allowed = new Set(owners);
+  // Who may use Courier. Whom a pass visits is a separate question: the admitted owners with a stored grant and work due.
+  const accounts = accountList(options.env.BOTS_TEST_ACCOUNTS);
   const key = await (options.sealKey ?? sealKeyFromDstack)();
   const root = dirname(options.cfg.budgetFile);
   const grants = createCourierGrantStore(join(root, "courier-grants"), key);
@@ -48,7 +48,9 @@ export async function startCourierGateway(options: { cfg: GatewayConfig; gateway
   const pairing = createCourierPairing({ store: peers, grants });
   const control = createCourierControl(grants);
   const intake = closeOnThrow(peers, () => new CourierIntake({
-    owners, grants, peers, store: courierIntakeStore(join(root, "courier-intake"), key),
+    owners: () => grants.owners().filter(owner => ownerAllowed(owner, accounts) && pairing.due(owner)),
+    upkeep: owner => pairing.maintain(owner),
+    grants, peers, store: courierIntakeStore(join(root, "courier-intake"), key),
     async transport(owner, grant, peer) {
       const runtime = await peers.getRuntime(owner, peer.handle);
       if (!runtime || runtime.peerDid !== peer.peerDid || runtime.delegationExpiresAt <= Date.now()) throw new Error("courier_peer_ended");
@@ -89,14 +91,7 @@ export async function startCourierGateway(options: { cfg: GatewayConfig; gateway
       });
     },
   }));
-  let running: Promise<void> | undefined;
-  // One pass at a time: a caller during a pass joins it. The 15 s timer and the loopback test share this.
-  const tick = () => running ??= (async () => {
-    try {
-      for (const owner of owners) await pairing.maintain(owner).catch(() => {});
-      await intake.poll();
-    } finally { running = undefined; }
-  })();
+  const tick = () => intake.poll();
   void tick().catch(() => {});
   const timer = setInterval(() => void tick().catch(() => {}), 15_000);
   timer.unref();
@@ -105,12 +100,12 @@ export async function startCourierGateway(options: { cfg: GatewayConfig; gateway
     stop() { clearInterval(timer); peers.close(); },
     async erase(owner) {
       await pairing.erase(owner);
-      // A pass saves the intake state it holds, so intake is cleared only once none is running. The owner has no grant
-      // now, so a pass that starts later does nothing for them.
-      const pass = running;
-      if (pass && !(await Promise.race([pass.then(() => true, () => true), Bun.sleep(ERASE_PASS_WAIT_MS).then(() => false)]))) {
-        throw new Error("courier_pass_running");
+      // The owner has no grant now, so no later pass visits them. A visit already running saves what it holds, so the
+      // rest is cleared once it has ended, including anything it wrote meanwhile.
+      if (!(await Promise.race([intake.settle(owner).then(() => true), Bun.sleep(ERASE_VISIT_WAIT_MS).then(() => false)]))) {
+        throw new Error("courier_visit_running");
       }
+      await pairing.erase(owner);
       intake.eraseOwner(owner);
     },
     async control(req: Request): Promise<Response | undefined> {
@@ -118,7 +113,7 @@ export async function startCourierGateway(options: { cfg: GatewayConfig; gateway
       if (!match) return undefined;
       let owner: string;
       try { owner = decodeURIComponent(match[1]!); } catch { return new Response(null, { status: 404 }); }
-      if (!OWNER_DID.test(owner) || !allowed.has(owner)) return new Response(null, { status: 404 });
+      if (!ownerAllowed(owner, accounts)) return new Response(null, { status: 404 });
       const suffix = match[2]!;
       const thread = /^\/threads(?:\/([0-9a-f]{64}))?$/.exec(suffix);
       if (thread) {

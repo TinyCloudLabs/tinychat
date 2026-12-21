@@ -2,7 +2,7 @@ import { assertAgentGrant, parseGrantPayload, siweTimes, type GrantPayload } fro
 import { TinyCloudNode } from "@tinycloud/node-sdk";
 import { isRecord } from "../guards";
 import { botIdFor, OWNER_DID } from "../owner";
-import { sealedGrantStore } from "../secret-store";
+import { sealedGrantStore, type SealedEntry } from "../secret-store";
 import { courierHost } from "./host";
 import { courierIdentity, type CourierIdentity } from "./identity";
 export interface CourierGrant {
@@ -14,6 +14,12 @@ export interface CourierGrantStore {
   get(owner: string): Promise<CourierGrant | undefined>;
   put(owner: string, grant: CourierGrant): Promise<void>;
   delete(owner: string): Promise<void>;
+}
+
+/** The sealed store also knows whose grants it holds: with a `*` account list, that is who the gateway serves. */
+export interface SealedCourierGrantStore extends CourierGrantStore {
+  /** Owners whose stored grant has not expired. Kept in memory from the sealed files, so asking opens none. */
+  owners(): string[];
 }
 
 /** The longest the owner's Courier connection grant may last: 30 days (TC-4601). */
@@ -66,20 +72,31 @@ export async function verifyCourierGrant(owner: string, grant: CourierGrant): Pr
 }
 
 /** Gateway-owned directory beside the budget file; key comes from sealKeyFromDstack. */
-export function createCourierGrantStore(dir: string, sealKey: Uint8Array): CourierGrantStore {
+export function createCourierGrantStore(dir: string, sealKey: Uint8Array, now: () => number = Date.now): SealedCourierGrantStore {
   const sealed = sealedGrantStore(dir, sealKey);
+  /** The owner and grant of a sealed entry, only when it is filed under that owner's own id. */
+  function stored(entry: SealedEntry | undefined): { owner: string; grant: CourierGrant } | undefined {
+    const record = entry?.record;
+    if (!entry || !isRecord(record) || typeof record.owner !== "string" || !OWNER_DID.test(record.owner) || !isRecord(record.grant)) return undefined;
+    const id = botIdFor(record.owner);
+    if (entry.id !== id || entry.botId !== id) return undefined;
+    return { owner: record.owner, grant: record.grant as unknown as CourierGrant };
+  }
+  const expiries = new Map<string, number>();
+  for (const entry of sealed.load()) {
+    const found = stored(entry);
+    if (found && Number.isFinite(found.grant.expiresAt)) expiries.set(found.owner, found.grant.expiresAt);
+  }
   return {
+    owners: () => [...expiries].flatMap(([owner, expiresAt]) => expiresAt > now() ? [owner] : []),
     async get(owner) {
       owner = owner.toLowerCase();
       if (!OWNER_DID.test(owner)) return undefined;
-      const id = botIdFor(owner);
       try {
-        const entry = sealed.load().find(entry => entry.id === id && entry.botId === id);
-        const record = entry?.record;
-        if (!isRecord(record) || record.owner !== owner || !isRecord(record.grant)) return undefined;
-        const grant = record.grant as unknown as CourierGrant;
-        await verifyCourierGrant(owner, grant);
-        return grant;
+        const found = stored(sealed.read(botIdFor(owner)));
+        if (found?.owner !== owner) return undefined;
+        await verifyCourierGrant(owner, found.grant);
+        return found.grant;
       } catch { return undefined; }
     },
     async put(owner, grant) {
@@ -95,11 +112,13 @@ export function createCourierGrantStore(dir: string, sealKey: Uint8Array): Couri
       };
       const id = botIdFor(owner);
       sealed.save(id, id, { owner, grant: { raw, expiresAt: verified.expiresAt } });
+      expiries.set(owner, verified.expiresAt);
     },
     async delete(owner) {
       owner = owner.toLowerCase();
       if (!OWNER_DID.test(owner)) throw new Error("invalid Courier owner");
       sealed.remove(botIdFor(owner));
+      expiries.delete(owner);
     },
   };
 }

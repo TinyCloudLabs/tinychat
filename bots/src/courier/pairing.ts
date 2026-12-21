@@ -16,7 +16,7 @@ export const COURIER_MAX_ARTIFACT = 64 * 1024;
 export const COURIER_MAX_PENDING = 10;
 /** Each accepted A signs and activates a peer grant, so accepts are rate-limited per owner as well as capped. */
 export const COURIER_ACCEPTS_PER_HOUR = 20;
-/** How often an owner with no local rows has its grant session restored, only to sweep untracked SDK records. */
+/** How often an owner with SDK records but no live rows has its grant session restored, only to sweep those records. */
 export const COURIER_IDLE_SWEEP_MS = 10 * 60_000;
 const RENEWAL_LOG_INTERVAL_MS = 86_400_000;
 export interface PairingAdapter {
@@ -38,6 +38,8 @@ export interface CourierPairing {
    * record. Runs in the owner's queue, behind any pass in flight. It revokes nothing: the owner's space is not written.
    */
   erase(owner: string): Promise<void>;
+  /** Whether `maintain` has anything to do for this owner now. Reads no file and restores no session. */
+  due(owner: string): boolean;
   maintain(owner: string): Promise<void>;
 }
 class PairingError extends Error {
@@ -180,6 +182,12 @@ export function createCourierPairing(options: {
     }
     await cleanRetired(owner);
   }
+  function due(owner: string): boolean {
+    const work = store.upkeep(owner);
+    if (work !== "records") return work === "rows";
+    const last = idleSwept.get(owner.toLowerCase());
+    return last === undefined || now() - last >= COURIER_IDLE_SWEEP_MS;
+  }
   return {
     list: owner => store.list(owner),
     pair(owner, input) {
@@ -292,22 +300,18 @@ export function createCourierPairing(options: {
         for (const logKey of renewalLogged.keys()) if (logKey.startsWith(`${key} `)) renewalLogged.delete(logKey);
       });
     },
+    due,
     maintain(owner) {
       return serial(owner, async () => {
+        if (!due(owner)) return;
+        // Owners with only SDK records have nothing to renew or clean: their grant session is restored only to sweep
+        // those records, at most every COURIER_IDLE_SWEEP_MS. Owners with rows keep the gateway's tick cadence.
+        const key = owner.toLowerCase();
+        if (store.upkeep(owner) === "rows") idleSwept.delete(key); else idleSwept.set(key, now());
         for (const pending of await store.listPending(owner)) {
           if (pending.pending.expiresAt <= now()) await store.retire(owner, pending.pending.handle);
         }
         await cleanRetired(owner);
-        // Owners with no local rows have nothing to renew or clean: restore their grant session only to sweep SDK
-        // records, at most every COURIER_IDLE_SWEEP_MS. Owners with rows keep the gateway's tick cadence.
-        const key = owner.toLowerCase();
-        const rows = (await store.listPending(owner)).length + (await store.listRuntime(owner)).length + (await store.listRetired(owner)).length;
-        if (rows) idleSwept.delete(key);
-        else {
-          const last = idleSwept.get(key);
-          if (last !== undefined && now() - last < COURIER_IDLE_SWEEP_MS) return;
-          idleSwept.set(key, now());
-        }
         let api: PairingAdapter;
         let ctx: CourierContext;
         try { api = await adapter(); ctx = await context(api, owner); } catch { return; }

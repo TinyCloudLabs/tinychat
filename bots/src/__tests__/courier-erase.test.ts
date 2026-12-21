@@ -125,7 +125,7 @@ describe("intake", () => {
   function intake(dir: string, owner = OWNER) {
     const store = courierIntakeStore(dir, KEY);
     const options = {
-      owners: [owner], grants: { get: async () => undefined }, peers: { list: async () => [] },
+      owners: () => [owner], grants: { get: async () => undefined }, peers: { list: async () => [] },
       transport: async () => { throw new Error("no peer"); }, turn: async () => { throw new Error("no turn"); },
       store, libraryReady: () => {}, log: () => {},
     };

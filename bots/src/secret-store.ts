@@ -26,37 +26,44 @@ export interface GrantStore {
 
 const aad = (id: string, botId: string) => Buffer.from(`${id}\n${botId}`);
 
-export function sealedGrantStore(dir: string, key: Uint8Array): GrantStore {
+/** A store on disk, which can also open one record without opening the others. */
+export interface SealedStore extends GrantStore {
+  read(id: string): SealedEntry | undefined;
+}
+
+export function sealedGrantStore(dir: string, key: Uint8Array): SealedStore {
   if (key.length !== 32) throw new Error("the sealing key must be 32 bytes");
   const file = (id: string) => join(dir, `${id}.json`);
+  function read(id: string): SealedEntry | undefined {
+    if (!REQUEST_ID.test(id)) return undefined;
+    let sealed: unknown;
+    try {
+      sealed = JSON.parse(readFileSync(file(id), "utf8"));
+    } catch {
+      return undefined; // a write cut short never renamed into place; anything else here is not ours
+    }
+    if (!isRecord(sealed) || typeof sealed.botId !== "string" || !BOT_ID.test(sealed.botId)) return undefined;
+    const botId = sealed.botId;
+    try {
+      const nonce = Buffer.from(String(sealed.nonce), "base64");
+      const data = Buffer.from(String(sealed.data), "base64");
+      const decipher = createDecipheriv("aes-256-gcm", key, nonce);
+      decipher.setAAD(aad(id, botId));
+      decipher.setAuthTag(data.subarray(data.length - 16));
+      const plain = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
+      return { id, botId, record: JSON.parse(plain.toString("utf8")) };
+    } catch {
+      return { id, botId };
+    }
+  }
   return {
+    read,
     load() {
       if (!existsSync(dir)) return [];
-      const entries: SealedEntry[] = [];
-      for (const name of readdirSync(dir)) {
-        const id = name.endsWith(".json") ? name.slice(0, -5) : "";
-        if (!REQUEST_ID.test(id)) continue;
-        let sealed: unknown;
-        try {
-          sealed = JSON.parse(readFileSync(file(id), "utf8"));
-        } catch {
-          continue; // a write cut short never renamed into place; anything else here is not ours
-        }
-        if (!isRecord(sealed) || typeof sealed.botId !== "string" || !BOT_ID.test(sealed.botId)) continue;
-        const botId = sealed.botId;
-        try {
-          const nonce = Buffer.from(String(sealed.nonce), "base64");
-          const data = Buffer.from(String(sealed.data), "base64");
-          const decipher = createDecipheriv("aes-256-gcm", key, nonce);
-          decipher.setAAD(aad(id, botId));
-          decipher.setAuthTag(data.subarray(data.length - 16));
-          const plain = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
-          entries.push({ id, botId, record: JSON.parse(plain.toString("utf8")) });
-        } catch {
-          entries.push({ id, botId });
-        }
-      }
-      return entries;
+      return readdirSync(dir).flatMap(name => {
+        const entry = name.endsWith(".json") ? read(name.slice(0, -5)) : undefined;
+        return entry ? [entry] : [];
+      });
     },
     save(id, botId, record) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
