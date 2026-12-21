@@ -306,7 +306,7 @@ jobs:
             fail "signing runs only in $EXPECTED dispatched on main (got $GITHUB_EVENT_NAME, $GITHUB_REF, $WORKFLOW_REF)"
           fi
           case "$MODE" in upload | validate) ;; *) fail "mode must be upload or validate, got '$MODE'" ;; esac
-          scripts/release/mobile-release-target.sh verify "$BUILD_REF" "$TAG"
+          scripts/release/mobile-release-target.sh verify -- "$BUILD_REF" "$TAG"
           echo "Signing the archive of $BUILD_REF${TAG:+ ($TAG)} with $WORKFLOW_REF at $WORKFLOW_SHA ($MODE)"
 
       - name: Check signing secrets
@@ -334,13 +334,18 @@ jobs:
       - name: Unpack the archive
         env:
           SIGN: ${{ inputs.sign }}
+          VERSION: ${{ needs.archive.outputs.version }}
           SHORT_VERSION: ${{ needs.archive.outputs.short-version }}
           BUILD_NUMBER: ${{ needs.archive.outputs.build-number }}
+          EXPECTED_VERSION: ${{ steps.provenance.outputs.version }}
           TARGET_SHORT_VERSION: ${{ steps.provenance.outputs.short-version }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
-          if [ "$SIGN" = true ] && { [ -z "$TARGET_SHORT_VERSION" ] || [ "$SHORT_VERSION" != "$TARGET_SHORT_VERSION" ]; }; then
-            fail "the archive reports version '$SHORT_VERSION', not $TARGET_SHORT_VERSION from the verified commit"
+          if [ "$SIGN" = true ]; then
+            { [ -n "$EXPECTED_VERSION" ] && [ "$VERSION" = "$EXPECTED_VERSION" ]; } ||
+              fail "the archive reports frontend version '$VERSION', not $EXPECTED_VERSION from the verified commit"
+            { [ -n "$TARGET_SHORT_VERSION" ] && [ "$SHORT_VERSION" = "$TARGET_SHORT_VERSION" ]; } ||
+              fail "the archive reports version '$SHORT_VERSION', not $TARGET_SHORT_VERSION from the verified commit"
           fi
           ditto -x -k "$RUNNER_TEMP/xcarchive-download/Exo.xcarchive.zip" "$RUNNER_TEMP"
           app="$ARCHIVE/Products/Applications/App.app"

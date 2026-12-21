@@ -3,14 +3,16 @@
 # mobile-release-android.yml (Play internal testing). Bash, git and jq only, so it runs in the tooling-only jobs that
 # check out nothing but scripts/release at the workflow commit.
 #
-#   mobile-release-target.sh resolve [tag] [--main <ref>] [--no-fetch]
+#   mobile-release-target.sh resolve [--main <ref>] [--no-fetch] [--] <tag>
 #       the commit to build. With a tag (@tinychat/frontend@X.Y.Z or @tinychat/frontend@X.Y.Z-beta.N): the commit the
-#       tag points at. Without one (a manual dispatch): GITHUB_SHA. The commit must be on freshly fetched main, and its
-#       frontend/package.json must be @tinychat/frontend at a release version (the tag's version, with a tag).
-#   mobile-release-target.sh verify <build sha> [tag] [--main <ref>] [--no-fetch]
-#       before signing: WORKFLOW_SHA and <build sha> are on freshly fetched main, the tag (when given) points at
+#       tag points at. With an empty tag (a manual dispatch): GITHUB_SHA. The commit must be on freshly fetched main,
+#       and its frontend/package.json must be @tinychat/frontend at a release version (the tag's version, with a tag).
+#   mobile-release-target.sh verify [--main <ref>] [--no-fetch] [--] <build sha> <tag>
+#       before signing: WORKFLOW_SHA and <build sha> are on freshly fetched main, the tag (when not empty) points at
 #       <build sha>, and frontend/package.json at <build sha> is @tinychat/frontend at a release version (the tag's).
 #
+# <tag> is always passed, "" for none. Options come before the positional arguments: the first positional argument
+# or -- ends them, and every argument after that is positional. Workflows pass -- before their inputs.
 # Both print and, when GITHUB_OUTPUT is set, write sha, version and short-version (X.Y.Z, beta suffix dropped).
 # --main <ref> checks against another ref than origin/main; --no-fetch uses the refs already present (local tests).
 set -euo pipefail
@@ -26,7 +28,7 @@ prefix=
 
 fail() { echo "::error::$prefix$1"; exit 1; }
 usage() {
-  echo "usage: mobile-release-target.sh resolve [tag] | verify <build sha> [tag]  [--main <ref>] [--no-fetch]" >&2
+  echo "usage: mobile-release-target.sh resolve|verify [--main <ref>] [--no-fetch] [--] [<build sha>] <tag>" >&2
   exit 2
 }
 
@@ -106,7 +108,7 @@ verify() {
 
 command=${1:-}
 [ $# -eq 0 ] || shift
-positional=()
+# Options first; the first positional argument or -- ends them.
 while [ $# -gt 0 ]; do
   case "$1" in
     --main)
@@ -115,20 +117,21 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --no-fetch) fetch=false; shift ;;
-    --) shift; positional+=("$@"); break ;;
+    --) shift; break ;;
     -*) usage ;;
-    *) positional+=("$1"); shift ;;
+    *) break ;;
   esac
 done
+positional=("$@")
 
 case "$command" in
   resolve)
-    [ "${#positional[@]}" -le 1 ] || usage
-    resolve "${positional[0]:-}"
+    [ "${#positional[@]}" -eq 1 ] || usage
+    resolve "${positional[0]}"
     ;;
   verify)
-    [ "${#positional[@]}" -ge 1 ] && [ "${#positional[@]}" -le 2 ] || usage
-    verify "${positional[0]}" "${positional[1]:-}"
+    [ "${#positional[@]}" -eq 2 ] || usage
+    verify "${positional[0]}" "${positional[1]}"
     ;;
   *) usage ;;
 esac

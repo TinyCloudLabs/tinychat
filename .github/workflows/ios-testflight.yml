@@ -8,9 +8,9 @@ name: iOS TestFlight (TinyCloud One)
 # With a tag, the build is the commit the tag points at (on main, frontend/package.json at the tag's version); without
 # one, the dispatched commit of main. scripts/release/mobile-release-target.sh resolves it in plan and checks it again
 # in the sign job before any secret.
-# Dormant until the Apple Developer account is set up: the plan job refuses any other ref, and while the ios-release
-# environment lacks a secret it fails in seconds with the missing names, before any macOS runner or build. Setup and
-# the on-device checklist: mobile/README.md, "iOS release".
+# The plan job checks main and the ios-release secrets before any macOS runner starts: it refuses any other ref, and
+# while the ios-release environment lacks a secret it fails in seconds with the missing names. Setup and the on-device
+# checklist: mobile/README.md, "iOS release".
 #
 # Jobs: plan (ios-release: main only, target commit resolved, secrets present; runs only scripts/release from the
 # workflow commit) -> build
@@ -85,7 +85,7 @@ jobs:
         id: target
         env:
           TAG: ${{ inputs.tag }}
-        run: scripts/release/mobile-release-target.sh resolve "$TAG"
+        run: scripts/release/mobile-release-target.sh resolve -- "$TAG"
 
       - name: Check the ios-release secrets
         env:

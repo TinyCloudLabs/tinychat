@@ -1811,7 +1811,7 @@ test('TestFlight: secrets only in tooling-only jobs, the archive built with none
   const resolveStep = stepNamed(plan, 'Resolve target commit');
   assert.match(resolveStep, /\n\s+id: target\n/);
   assert.match(resolveStep, /\n\s+TAG: \$\{\{ inputs\.tag \}\}\n/);
-  assert.match(resolveStep, /run: scripts\/release\/mobile-release-target\.sh resolve "\$TAG"\n/);
+  assert.match(resolveStep, /run: scripts\/release\/mobile-release-target\.sh resolve -- "\$TAG"\n/);
   assert.doesNotMatch(resolveStep, /secrets\.|vars\./);
   assert.ok(plan.indexOf('${{ secrets.') > plan.indexOf('- name: Resolve target commit\n'), 'no secret is referenced before the target is resolved');
   for (const output of ['sha', 'version', 'short-version']) assert.match(plan, new RegExp(`\\n {6}${output}: \\$\\{\\{ steps\\.target\\.outputs\\.${output} \\}\\}\\n`));
@@ -1872,12 +1872,19 @@ test('TestFlight: secrets only in tooling-only jobs, the archive built with none
   assert.match(provenance, /TAG: \$\{\{ inputs\.tag \}\}\n/);
   assert.match(provenance, /if \[ "\$GITHUB_EVENT_NAME" != workflow_dispatch \] \|\| \[ "\$GITHUB_REF" != refs\/heads\/main \] \|\| \[ "\$WORKFLOW_REF" != "\$EXPECTED" \]; then/);
   assert.match(provenance, /case "\$MODE" in upload \| validate\) ;; \*\) fail /);
-  assert.match(provenance, /\n\s+scripts\/release\/mobile-release-target\.sh verify "\$BUILD_REF" "\$TAG"\n/);
-  // The archive job's version is only a string: a signed build must report the verified commit's version.
+  assert.match(provenance, /\n\s+scripts\/release\/mobile-release-target\.sh verify -- "\$BUILD_REF" "\$TAG"\n/);
+  // The archive job's versions are only strings: a signed build must report the verified commit's full version (so a
+  // beta and a stable build sharing X.Y.Z are told apart) and its short version.
   const unpack = stepNamed(sign, 'Unpack the archive');
+  assert.match(unpack, /VERSION: \$\{\{ needs\.archive\.outputs\.version \}\}\n/);
+  assert.match(unpack, /EXPECTED_VERSION: \$\{\{ steps\.provenance\.outputs\.version \}\}\n/);
   assert.match(unpack, /TARGET_SHORT_VERSION: \$\{\{ steps\.provenance\.outputs\.short-version \}\}\n/);
   assert.match(unpack, /SIGN: \$\{\{ inputs\.sign \}\}\n/);
-  assert.match(unpack, /if \[ "\$SIGN" = true \] && \{ \[ -z "\$TARGET_SHORT_VERSION" \] \|\| \[ "\$SHORT_VERSION" != "\$TARGET_SHORT_VERSION" \]; \}; then\n\s+fail /);
+  const signCheck = unpack.match(/\n\s+if \[ "\$SIGN" = true \]; then\n([\s\S]*?)\n\s+fi\n/);
+  assert.ok(signCheck, unpack);
+  assert.match(signCheck[1], /\{ \[ -n "\$EXPECTED_VERSION" \] && \[ "\$VERSION" = "\$EXPECTED_VERSION" \]; \} \|\|\n\s+fail /);
+  assert.match(signCheck[1], /\{ \[ -n "\$TARGET_SHORT_VERSION" \] && \[ "\$SHORT_VERSION" = "\$TARGET_SHORT_VERSION" \]; \} \|\|\n\s+fail /);
+  assert.ok(unpack.indexOf('if [ "$SIGN" = true ]') < unpack.indexOf('ditto -x'), 'the versions are checked before the archive is unpacked');
 
   // One export (destination export, team from ExportOptions), and the upload sends that verified .ipa itself.
   assert.equal((withoutComments(build).match(/xcodebuild -exportArchive/g) ?? []).length, 1);
@@ -1960,7 +1967,7 @@ test('Android: the upload key only in tooling-only jobs, an unsigned build witho
   const resolveStep = stepNamed(plan, 'Resolve target commit');
   assert.match(resolveStep, /\n\s+id: target\n/);
   assert.match(resolveStep, /\n\s+TAG: \$\{\{ inputs\.tag \}\}\n/);
-  assert.match(resolveStep, /run: scripts\/release\/mobile-release-target\.sh resolve "\$TAG"\n/);
+  assert.match(resolveStep, /run: scripts\/release\/mobile-release-target\.sh resolve -- "\$TAG"\n/);
   assert.doesNotMatch(resolveStep, /secrets\.|vars\./);
   assert.ok(plan.indexOf('secrets.') > plan.indexOf('- name: Resolve target commit\n'), 'no secret is referenced before the target is resolved');
   for (const output of ['sha', 'version']) assert.match(plan, new RegExp(`\\n {6}${output}: \\$\\{\\{ steps\\.target\\.outputs\\.${output} \\}\\}\\n`));
@@ -1999,7 +2006,7 @@ test('Android: the upload key only in tooling-only jobs, an unsigned build witho
   assert.match(provenance, /BUILD_REF: \$\{\{ needs\.plan\.outputs\.sha \}\}\n/);
   assert.match(provenance, /TAG: \$\{\{ inputs\.tag \}\}\n/);
   assert.match(provenance, /WORKFLOW_SHA: \$\{\{ github\.workflow_sha \}\}\n/);
-  assert.match(provenance, /run: scripts\/release\/mobile-release-target\.sh verify "\$BUILD_REF" "\$TAG"\n/);
+  assert.match(provenance, /run: scripts\/release\/mobile-release-target\.sh verify -- "\$BUILD_REF" "\$TAG"\n/);
   assert.ok(sign.indexOf('secrets.') > sign.indexOf('- name: Verify target provenance\n'), 'no secret is referenced before the provenance check');
   const versionStep = stepNamed(sign, 'Version');
   assert.match(versionStep, /TARGET_VERSION: \$\{\{ steps\.provenance\.outputs\.version \}\}\n/);
@@ -2151,7 +2158,7 @@ test('mobile-release-target.sh resolve builds a release tag\'s commit of main, o
   assert.equal(betaRun.status, 0, betaRun.stdout + betaRun.stderr);
   assert.deepEqual(targetOutputs(betaRun.stdout), { sha: beta, version: '0.3.0-beta.2', 'short-version': '0.3.0' });
   // The local flags: another main ref, no fetch.
-  const local = mobileTarget(origin, ['resolve', '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch']);
+  const local = mobileTarget(origin, ['resolve', '--main', 'main', '--no-fetch', '@tinychat/frontend@0.3.0']);
   assert.equal(local.status, 0, local.stdout + local.stderr);
   assert.equal(targetOutputs(local.stdout).sha, stable);
 
@@ -2159,12 +2166,13 @@ test('mobile-release-target.sh resolve builds a release tag\'s commit of main, o
   const manual = resolve([''], { GITHUB_SHA: later });
   assert.equal(manual.status, 0, manual.stdout + manual.stderr);
   assert.deepEqual(targetOutputs(manual.stdout), { sha: later, version: '0.3.0', 'short-version': '0.3.0' });
-  assert.equal(resolve([], { GITHUB_SHA: later }).status, 0);
+  // The tag argument is always passed ("" for none).
+  assert.equal(resolve([], { GITHUB_SHA: later }).status, 2);
   refused(resolve([''], { GITHUB_SHA: later.slice(0, 12) }), 'GITHUB_SHA must be a full commit SHA');
   refused(resolve([''], {}), 'GITHUB_SHA must be a full commit SHA');
   refused(resolve([''], { GITHUB_SHA: off }), `commit ${off} is not on main \\(origin/main\\)`);
   refused(resolve([''], { GITHUB_SHA: 'f'.repeat(40) }), `unknown commit ${'f'.repeat(40)}`);
-  refused(mobileTarget(origin, ['resolve', '', '--main', 'main', '--no-fetch'], { GITHUB_SHA: off }), `commit ${off} is not on main \\(main\\)`);
+  refused(mobileTarget(origin, ['resolve', '--main', 'main', '--no-fetch', ''], { GITHUB_SHA: off }), `commit ${off} is not on main \\(main\\)`);
 
   // Bad format, missing tag, off main, mismatched or foreign frontend/package.json.
   for (const bad of ['exo-desktop@0.3.0', '@tinychat/frontend@0.3', '@tinychat/frontend@0.3.0-rc.1', '@tinychat/frontend@v0.3.0', '@tinychat/frontend@0.3.0 ', '--main']) {
@@ -2172,13 +2180,25 @@ test('mobile-release-target.sh resolve builds a release tag\'s commit of main, o
   }
   refused(resolve(['@tinychat/frontend@0.3.0-rc.1']), 'tag must be @tinychat/frontend@X\\.Y\\.Z or @tinychat/frontend@X\\.Y\\.Z-beta\\.N');
   refused(resolve(['@tinychat/frontend@9.9.9']), 'cannot fetch main and @tinychat/frontend@9\\.9\\.9 from origin');
-  refused(mobileTarget(origin, ['resolve', '@tinychat/frontend@9.9.9', '--main', 'main', '--no-fetch']), 'no tag @tinychat/frontend@9\\.9\\.9');
+  refused(mobileTarget(origin, ['resolve', '--main', 'main', '--no-fetch', '@tinychat/frontend@9.9.9']), 'no tag @tinychat/frontend@9\\.9\\.9');
   refused(resolve(['@tinychat/frontend@0.4.0']), `commit of @tinychat/frontend@0\\.4\\.0 ${off} is not on main`);
   refused(resolve(['@tinychat/frontend@0.3.1']), `frontend/package.json at ${stable} has version 0\\.3\\.0, not 0\\.3\\.1`);
-  refused(mobileTarget(renamed, ['resolve', '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch']), `frontend/package.json at ${other} is '@tinychat/web', not @tinychat/frontend`);
-  refused(mobileTarget(clone, ['resolve', '@tinychat/frontend@0.3.0', '--main', 'nope', '--no-fetch']), 'unknown main ref nope');
+  refused(mobileTarget(renamed, ['resolve', '--main', 'main', '--no-fetch', '@tinychat/frontend@0.3.0']), `frontend/package.json at ${other} is '@tinychat/web', not @tinychat/frontend`);
+  refused(mobileTarget(clone, ['resolve', '--main', 'nope', '--no-fetch', '@tinychat/frontend@0.3.0']), 'unknown main ref nope');
   assert.equal(mobileTarget(clone, ['resolve', 'a', 'b']).status, 2);
   assert.equal(mobileTarget(clone, ['nope']).status, 2);
+
+  // Options only before the positional arguments: after the first one (or --), every argument is positional, so an
+  // input that looks like an option is a tag and fails closed.
+  assert.equal(resolve(['--', ''], { GITHUB_SHA: later }).status, 0);
+  assert.equal(resolve(['-x'], { GITHUB_SHA: later }).status, 2);
+  refused(resolve(['--', '--no-fetch'], { GITHUB_SHA: later }), 'tag must be @tinychat/frontend@X\\.Y\\.Z');
+  refused(resolve(['--', '--'], { GITHUB_SHA: later }), 'tag must be @tinychat/frontend@X\\.Y\\.Z');
+  assert.equal(resolve(['--no-fetch'], { GITHUB_SHA: later }).status, 2);
+  assert.equal(resolve(['--'], { GITHUB_SHA: later }).status, 2);
+  refused(mobileTarget(origin, ['resolve', '--main', 'main', '--no-fetch', '--', '--no-fetch'], { GITHUB_SHA: later }), 'tag must be');
+  // An option after the tag is an extra positional argument.
+  assert.equal(mobileTarget(origin, ['resolve', '@tinychat/frontend@0.3.0', '--no-fetch']).status, 2);
 });
 
 test('mobile-release-target.sh verify signs only the tag\'s commit of main from a workflow commit of main', t => {
@@ -2201,7 +2221,7 @@ test('mobile-release-target.sh verify signs only the tag\'s commit of main from 
   assert.deepEqual(targetOutputs(manual.stdout), { sha: later, version: '0.3.0', 'short-version': '0.3.0' });
   const out = join(tempDir(t), 'output');
   writeFileSync(out, '');
-  assert.equal(mobileTarget(origin, ['verify', stable, '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: later, GITHUB_OUTPUT: out }).status, 0);
+  assert.equal(mobileTarget(origin, ['verify', '--main', 'main', '--no-fetch', stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: later, GITHUB_OUTPUT: out }).status, 0);
   assert.deepEqual(targetOutputs(read(out, '')), { sha: stable, version: '0.3.0', 'short-version': '0.3.0' });
 
   refused(verify([stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: '' }), 'WORKFLOW_SHA must be the workflow\'s full commit SHA');
@@ -2210,17 +2230,32 @@ test('mobile-release-target.sh verify signs only the tag\'s commit of main from 
   refused(verify(['', '@tinychat/frontend@0.3.0']), 'the build ref must be a full commit SHA');
   refused(verify([stable, 'exo-desktop@0.3.0']), 'tag must be @tinychat/frontend@X\\.Y\\.Z');
   refused(verify([stable, '@tinychat/frontend@9.9.9']), 'cannot fetch main and @tinychat/frontend@9\\.9\\.9');
-  refused(mobileTarget(origin, ['verify', stable, '@tinychat/frontend@9.9.9', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: later }), 'no tag @tinychat/frontend@9\\.9\\.9');
+  refused(mobileTarget(origin, ['verify', '--main', 'main', '--no-fetch', stable, '@tinychat/frontend@9.9.9'], { WORKFLOW_SHA: later }), 'no tag @tinychat/frontend@9\\.9\\.9');
   // An off-main workflow commit or build commit, a tag on another commit, a mismatched or foreign package.json.
-  refused(mobileTarget(origin, ['verify', stable, '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: off }), `workflow commit ${off} is not on main`);
+  refused(mobileTarget(origin, ['verify', '--main', 'main', '--no-fetch', stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: off }), `workflow commit ${off} is not on main`);
   refused(verify([stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: off }), `workflow commit ${off} is not on main \\(origin/main\\)`);
   refused(verify([stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: 'f'.repeat(40) }), `unknown workflow commit ${'f'.repeat(40)}`);
   refused(verify([off, '']), `build commit ${off} is not on main`);
-  refused(mobileTarget(origin, ['verify', off, '@tinychat/frontend@0.4.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: later }), `build commit ${off} is not on main`);
+  refused(mobileTarget(origin, ['verify', '--main', 'main', '--no-fetch', off, '@tinychat/frontend@0.4.0'], { WORKFLOW_SHA: later }), `build commit ${off} is not on main`);
   refused(verify([later, '@tinychat/frontend@0.3.0']), `@tinychat/frontend@0\\.3\\.0 points at ${stable}, not the build commit ${later}`);
   refused(verify([stable, '@tinychat/frontend@0.3.1']), `frontend/package.json at ${stable} has version 0\\.3\\.0, not 0\\.3\\.1`);
-  refused(mobileTarget(renamed, ['verify', other, '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: other }), `frontend/package.json at ${other} is '@tinychat/web', not @tinychat/frontend`);
+  refused(mobileTarget(renamed, ['verify', '--main', 'main', '--no-fetch', other, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: other }), `frontend/package.json at ${other} is '@tinychat/web', not @tinychat/frontend`);
   assert.equal(mobileTarget(clone, ['verify']).status, 2);
+  // Both positional arguments are always passed (an empty tag for none).
+  assert.equal(verify([stable]).status, 2);
+
+  // Options only before the positional arguments: after the first one (or --), every argument is positional, so an
+  // input that looks like an option is a tag and fails closed, with or without --.
+  for (const tag of ['--no-fetch', '--']) {
+    refused(verify(['--', stable, tag]), 'tag must be @tinychat/frontend@X\\.Y\\.Z');
+    refused(verify([stable, tag]), 'tag must be @tinychat/frontend@X\\.Y\\.Z');
+    refused(mobileTarget(origin, ['verify', '--main', 'main', '--no-fetch', '--', stable, tag], { WORKFLOW_SHA: later }), 'tag must be');
+  }
+  assert.notEqual(verify(['--', '--no-fetch', '@tinychat/frontend@0.3.0']).status, 0);
+  refused(verify(['--', '--no-fetch', '@tinychat/frontend@0.3.0']), 'the build ref must be a full commit SHA');
+  assert.equal(verify(['--no-fetch', '--']).status, 2);
+  assert.equal(verify([stable, '@tinychat/frontend@0.3.0', '--no-fetch']).status, 2);
+  assert.equal(verify(['--main']).status, 2);
 });
 
 test('mobile-release-target.sh is bash, git and jq only, executable, and runs no project code', () => {

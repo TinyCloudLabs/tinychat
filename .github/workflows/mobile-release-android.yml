@@ -97,7 +97,7 @@ jobs:
         id: target
         env:
           TAG: ${{ inputs.tag }}
-        run: scripts/release/mobile-release-target.sh resolve "$TAG"
+        run: scripts/release/mobile-release-target.sh resolve -- "$TAG"
 
       # Before any build minutes are spent; a missing value fails with its name.
       - name: Check signing secrets
@@ -251,7 +251,7 @@ jobs:
           BUILD_REF: ${{ needs.plan.outputs.sha }}
           TAG: ${{ inputs.tag }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
-        run: scripts/release/mobile-release-target.sh verify "$BUILD_REF" "$TAG"
+        run: scripts/release/mobile-release-target.sh verify -- "$BUILD_REF" "$TAG"
 
       # keytool, jarsigner and the JDK apksigner runs on; apksigner and zipalign come from the runner's Android SDK.
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
