@@ -34,6 +34,8 @@ export type ReplicaDeleteResult = { ok: true } | { ok: false; code: string };
  * meanwhile; the earlier delete itself stays queued and completes once the other connection closes.
  */
 export const REPLICA_DELETE_TIMEOUT_MS = 3_000;
+/** How long acquiring the origin gate Web Lock may wait before giving up so boot never hangs. */
+export const REPLICA_LOCK_TIMEOUT_MS = REPLICA_DELETE_TIMEOUT_MS;
 
 /** Delete the origin replica database while holding the origin gate lock. Codes only, never content. */
 function removeReplicaDatabase(timeoutMs: number): Promise<ReplicaDeleteResult> {
@@ -60,6 +62,43 @@ export async function deleteReplicaDatabase(timeoutMs: number = REPLICA_DELETE_T
   if (typeof indexedDB === "undefined" || typeof locks?.request !== "function") {
     return { ok: false, code: "gate_unavailable" };
   }
-  const outcome: ReplicaDeleteResult = await locks.request(REPLICA_GATE_LOCK, () => removeReplicaDatabase(timeoutMs));
-  return outcome;
+  const supportsSignal = typeof (locks as Partial<LockManager>).query === "function";
+  const controller = supportsSignal ? new AbortController() : undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let acquired = false;
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  const timeoutPromise = new Promise<ReplicaDeleteResult>((resolve) => {
+    timer = setTimeout(() => {
+      if (acquired) return;
+      timedOut = true;
+      controller?.abort();
+      resolve({ ok: false, code: "LOCK_TIMEOUT" });
+    }, timeoutMs);
+  });
+  const run = async (): Promise<ReplicaDeleteResult> => {
+    acquired = true;
+    clearTimer();
+    if (timedOut) return { ok: false, code: "LOCK_TIMEOUT" };
+    return removeReplicaDatabase(timeoutMs);
+  };
+  const lockPromise: Promise<ReplicaDeleteResult> = (async () => {
+    try {
+      return await (supportsSignal
+        ? locks.request(REPLICA_GATE_LOCK, { signal: controller!.signal }, run)
+        : locks.request(REPLICA_GATE_LOCK, run));
+    } catch {
+      return { ok: false as const, code: timedOut ? "LOCK_TIMEOUT" : "STORAGE_ERROR" };
+    }
+  })();
+  try {
+    return await Promise.race([lockPromise, timeoutPromise]);
+  } finally {
+    clearTimer();
+  }
 }

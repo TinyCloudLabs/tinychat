@@ -14,6 +14,7 @@
 // so existing sessions get exactly what they got before.
 import type { TinyCloudWebConfig } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { DeadlineExceededError, withDeadline } from "../abortTimeout";
 import {
   getConnectorStartupSummary,
   subscribeConnectorStartupSummaryInvalidation,
@@ -82,31 +83,45 @@ export const defaultReplicationLoader: ReplicationPluginLoader = {
 /** The SDK sync scope of the production replication config: ONE source of truth (tests import it). */
 export const REPLICATION_SYNC_SCOPE = "prefixes" as const;
 
+/** Max time boot waits on local-copy cleanup, chunk load, and storage init before continuing without local replica. */
+export const REPLICATION_BOOT_DEADLINE_MS = 5_000;
+
 /** The `replication` option for sign-in/restore of `principal`, or undefined when replication is OFF for them. */
 export async function buildReplicationConfig(
   principal: string | undefined,
   loader: ReplicationPluginLoader = defaultReplicationLoader,
   paused: boolean = isReplicationBindPaused(),
+  deadlineMs: number = REPLICATION_BOOT_DEADLINE_MS,
 ): Promise<ReplicationClientConfig | undefined> {
   if (!isReplicationEnabled({ principal })) return undefined;
   // Paused (production builds): no bind, no kv/sync grant, nothing loaded; an existing copy is kept.
   if (paused) return undefined;
-  // A page-load purge may still be deleting the origin copy (a pending wipe): never build over it.
-  await startupPurgeSettled();
-  // Before any copy can exist: lets a later OFF load find it (replicationOffPurge.ts).
-  noteReplicationCopyPossible();
-  await loader.registerPlugin();
-  return {
-    enabled: true,
-    prefixes: replicationPrefixes(),
-    syncScope: REPLICATION_SYNC_SCOPE,
-    maxBytes: REPLICATION_MAX_BYTES,
-    syncIntervalMs: REPLICATION_SYNC_INTERVAL_MS,
-    maxStalenessMs: REPLICATION_MAX_STALENESS_MS,
-    contentFetch: REPLICATION_CONTENT_FETCH,
-    storage: await loader.createStorage(),
-    onEvent: recordReplicationEvent,
-  };
+  try {
+    return await withDeadline(deadlineMs, async () => {
+      // A page-load purge may still be deleting the origin copy (a pending wipe): never build over it.
+      await startupPurgeSettled();
+      // Before any copy can exist: lets a later OFF load find it (replicationOffPurge.ts).
+      noteReplicationCopyPossible();
+      await loader.registerPlugin();
+      return {
+        enabled: true,
+        prefixes: replicationPrefixes(),
+        syncScope: REPLICATION_SYNC_SCOPE,
+        maxBytes: REPLICATION_MAX_BYTES,
+        syncIntervalMs: REPLICATION_SYNC_INTERVAL_MS,
+        maxStalenessMs: REPLICATION_MAX_STALENESS_MS,
+        contentFetch: REPLICATION_CONTENT_FETCH,
+        storage: await loader.createStorage(),
+        onEvent: recordReplicationEvent,
+      };
+    });
+  } catch (caught) {
+    if (caught instanceof DeadlineExceededError) {
+      console.warn("[replication] local copy setup timed out at boot; continuing without local replica");
+      return undefined;
+    }
+    throw caught;
+  }
 }
 
 /** Spread into a client config: `{}` when OFF so the config object is unchanged. */
