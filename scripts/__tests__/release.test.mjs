@@ -1460,6 +1460,12 @@ test('desktop releases run main\'s workflow on a validated tag and publish unsig
   assert.match(plan, /SIGNING: \$\{\{ vars\.EXO_DESKTOP_SIGNING \}\}/);
   assert.match(plan, /node scripts\/release\/desktop-release-plan\.mjs --tag "\$TAG" --notes "\$RUNNER_TEMP\/release-notes\.md" --signing "\$SIGNING"/);
   assert.match(plan, /signing: \$\{\{ steps\.plan\.outputs\.signing \}\}/);
+  const inspect = stepScript(plan, 'Require a signed beta plan for App ID inspection');
+  for (const [SIGNING, BETA, expected] of [['required', 'true', 0], ['unsigned', 'true', 1], ['required', 'false', 1]]) {
+    const result = spawnSync('bash', ['-euc', inspect], { env: { SIGNING, BETA }, encoding: 'utf8' });
+    assert.equal(result.status, expected, result.stderr);
+  }
+  assert.match(jobText(release, 'build'), /\n\s+inspect-app-id: \$\{\{ inputs\.inspect-app-id \}\}\n/);
   // Signing (and the desktop-release environment) only for an explicit `required`. Environment secrets reach a called
   // workflow only through `secrets: inherit` (ios-testflight.yml run 42702360795 found all of them missing without
   // it), so the build call passes them; desktop-build.yml gates every reference on inputs.sign and keeps them out of
@@ -2068,18 +2074,23 @@ test('desktop signing: keys only in tooling-only jobs, the app built with none, 
   // preflight: main's release workflow and every secret present, in seconds, before the macOS build.
   const preflight = jobText(workflow, 'preflight');
   assert.match(preflight, /\n {4}if: inputs\.sign\n/);
-  assert.match(preflight, /\n {4}runs-on: ubuntu-latest\n/);
+  assert.match(preflight, /\n {4}runs-on: \$\{\{ inputs\.inspect-app-id && 'macos-26' \|\| 'ubuntu-latest' \}\}\n/);
   assert.match(preflight, /\n {4}environment: desktop-release\n/);
   tooling(preflight, ['/scripts/release/']);
   assert.match(stepNamed(preflight, 'Check out the release tooling'), /\n\s+fetch-depth: 0\n/);
-  assert.deepEqual(scriptsIn(preflight), ['scripts/release/desktop-signing.sh']);
+  assert.deepEqual(scriptsIn(preflight), ['scripts/release/desktop-profile.swift', 'scripts/release/desktop-signing.sh']);
   assert.match(stepNamed(preflight, 'Verify signing provenance'), /run: scripts\/release\/desktop-signing\.sh provenance "\$BUILD_REF"\n/);
   assert.match(stepNamed(preflight, 'Check signing secrets'), /run: scripts\/release\/desktop-signing\.sh check/);
+  const inspection = stepNamed(preflight, 'Inspect the desktop App ID');
+  assert.match(inspection, /\n\s+if: inputs\.inspect-app-id\n/);
+  assert.doesNotMatch(inspection, /APPLE_CERTIFICATE|APPLE_SIGNING_IDENTITY|APPLE_TEAM_ID/);
+  assert.match(inspection, /desktop-profile\.swift --inspect-app-id/);
+  assert.match(stepNamed(preflight, 'Check signing secrets'), /\n\s+if: \$\{\{ !inputs\.inspect-app-id \}\}\n/);
   assert.ok(preflight.indexOf('secrets.') > preflight.indexOf('- name: Verify signing provenance\n'), 'no secret before the provenance check');
 
   // build: every build script, never an environment or a secret; ad-hoc sealed in every mode.
   assert.match(build, /\n {4}needs: preflight\n/);
-  assert.match(build, /\n {4}if: \$\{\{ !cancelled\(\) && \(needs\.preflight\.result == 'success' \|\| \(!inputs\.sign && needs\.preflight\.result == 'skipped'\)\) \}\}\n/);
+  assert.match(build, /\n {4}if: \$\{\{ !inputs\.inspect-app-id && !cancelled\(\) && \(needs\.preflight\.result == 'success' \|\| \(!inputs\.sign && needs\.preflight\.result == 'skipped'\)\) \}\}\n/);
   assert.doesNotMatch(withoutComments(build), /environment:|secrets\.|vars\.|APPLE_|security import|notarytool|--sign |keychain/);
   const buildOrder = ['Install JS deps', 'Build workspace packages', 'Bundle versions', 'Build the desktop app', 'Bundle the app', 'Check Info.plist',
     'Verify the ad-hoc seal', 'Package .app', 'Upload dmg + app'].map(name => build.indexOf(`- name: ${name}\n`));
