@@ -1,13 +1,19 @@
 name: iOS TestFlight (TinyCloud One)
 
-# Archives Exo for iOS from main, signs it for the App Store and uploads it to TestFlight. Dispatch it from main:
-#   gh workflow run ios-testflight.yml --ref main                  # upload to TestFlight
+# Archives Exo for iOS from main, signs it for the App Store and uploads it to TestFlight. Every stable release
+# dispatches it (scripts/release/dispatch.mjs: mode upload, tag @tinychat/frontend@X.Y.Z). Dispatch it from main:
+#   gh workflow run ios-testflight.yml --ref main                  # upload main's tip to TestFlight
+#   gh workflow run ios-testflight.yml --ref main -f tag=@tinychat/frontend@X.Y.Z  # upload that release tag's commit
 #   gh workflow run ios-testflight.yml --ref main -f mode=validate # sign and let App Store Connect validate, no upload
-# Dormant until the Apple Developer account is set up: the plan job refuses any other ref, and while the ios-release
-# environment lacks a secret it fails in seconds with the missing names, before any macOS runner or build. Setup and
-# the on-device checklist: mobile/README.md, "iOS release".
+# With a tag, the build is the commit the tag points at (on main, frontend/package.json at the tag's version); without
+# one, the dispatched commit of main. scripts/release/mobile-release-target.sh resolves it in plan and checks it again
+# in the sign job before any secret.
+# The plan job checks main and the ios-release secrets before any macOS runner starts: it refuses any other ref, and
+# while the ios-release environment lacks a secret it fails in seconds with the missing names. Setup and the on-device
+# checklist: mobile/README.md, "iOS release".
 #
-# Jobs: plan (ios-release: main only, secrets present; runs only scripts/release from the workflow commit) -> build
+# Jobs: plan (ios-release: main only, target commit resolved, secrets present; runs only scripts/release from the
+# workflow commit) -> build
 # (ios-build.yml with sign: true: its archive job builds with no environment and no secret, its sign job runs in
 # ios-release with only scripts/release checked out at the workflow commit and exports, verifies and uploads) ->
 # report. CI runs the same ios-build.yml unsigned on every iOS change (mobile.yml). The version is
@@ -31,6 +37,10 @@ on:
         type: choice
         options: [upload, validate]
         default: upload
+      tag:
+        description: "Optional @tinychat/frontend@X.Y.Z (or X.Y.Z-beta.N) release tag to build; empty builds the dispatched commit of main"
+        type: string
+        default: ""
 
 concurrency:
   group: ios-testflight
@@ -45,6 +55,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: ios-release
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      version: ${{ steps.target.outputs.version }}
+      short-version: ${{ steps.target.outputs.short-version }}
     steps:
       - name: Require the TestFlight workflow from main
         env:
@@ -56,13 +70,22 @@ jobs:
             exit 1
           fi
 
-      # The release tooling only, from the workflow's own commit; nothing is built here.
+      # The release tooling only, from the workflow's own commit, with history to place the target on main; nothing
+      # is built here.
       - name: Check out the release tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: scripts/release
+          fetch-depth: 0
           persist-credentials: false
+
+      # The commit to build: the tag's commit on main, or the dispatched commit of main.
+      - name: Resolve target commit
+        id: target
+        env:
+          TAG: ${{ inputs.tag }}
+        run: scripts/release/mobile-release-target.sh resolve -- "$TAG"
 
       - name: Check the ios-release secrets
         env:
@@ -92,6 +115,8 @@ jobs:
     # job has no environment and references no secret (scripts/__tests__/release.test.mjs).
     secrets: inherit
     with:
+      ref: ${{ needs.plan.outputs.sha }}
+      tag: ${{ inputs.tag }}
       build-number: ${{ github.run_number }}
       sign: true
       mode: ${{ inputs.mode }}
