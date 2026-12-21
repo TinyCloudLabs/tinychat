@@ -62,6 +62,10 @@ on:
         description: Stop after the read-only Apple bundle ID lookup in signing preflight
         type: boolean
         default: false
+      inspect-mobile-id:
+        description: Check Mac compatibility of the mobile identifier during inspection only
+        type: boolean
+        default: false
       smoke:
         description: Build an isolated recorder-failpoints smoke artifact (CI only)
         type: boolean
@@ -121,6 +125,7 @@ jobs:
       - name: Inspect the desktop App ID
         if: inputs.inspect-app-id
         env:
+          INSPECT_MOBILE_ID: ${{ inputs.inspect-mobile-id }}
           APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
           APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}

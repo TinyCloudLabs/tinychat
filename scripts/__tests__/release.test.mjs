@@ -1461,8 +1461,12 @@ test('desktop releases run main\'s workflow on a validated tag and publish unsig
   assert.match(plan, /node scripts\/release\/desktop-release-plan\.mjs --tag "\$TAG" --notes "\$RUNNER_TEMP\/release-notes\.md" --signing "\$SIGNING"/);
   assert.match(plan, /signing: \$\{\{ steps\.plan\.outputs\.signing \}\}/);
   const inspect = stepScript(plan, 'Require a signed beta plan for App ID inspection');
-  for (const [SIGNING, BETA, expected] of [['required', 'true', 0], ['unsigned', 'true', 1], ['required', 'false', 1]]) {
-    const result = spawnSync('bash', ['-euc', inspect], { env: { SIGNING, BETA }, encoding: 'utf8' });
+  assert.match(stepNamed(plan, 'Require a signed beta plan for App ID inspection'), /if: inputs\.inspect-app-id \|\| inputs\.inspect-mobile-id\n/);
+  for (const [INSPECT, SIGNING, BETA, expected] of [
+    ['true', 'required', 'true', 0], ['true', 'unsigned', 'true', 1],
+    ['true', 'required', 'false', 1], ['false', 'required', 'true', 1],
+  ]) {
+    const result = spawnSync('bash', ['-euc', inspect], { env: { INSPECT, SIGNING, BETA }, encoding: 'utf8' });
     assert.equal(result.status, expected, result.stderr);
   }
   assert.match(jobText(release, 'build'), /\n\s+inspect-app-id: \$\{\{ inputs\.inspect-app-id \}\}\n/);

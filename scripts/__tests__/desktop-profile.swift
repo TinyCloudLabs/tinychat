@@ -13,11 +13,13 @@ private func profileTests() async throws {
     let signature = try P256.Signing.ECDSASignature(rawRepresentation: Data(base64Encoded: encoded + "==")!)
     precondition(key.publicKey.isValidSignature(signature, for: input))
 
-    let scoped = try Connect(signer: key, keyID: "test", issuer: "example", inspectOnly: true).token()
-    var payload = scoped.split(separator: ".")[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-    let claims = try JSONSerialization.jsonObject(with: Data(base64Encoded: payload)!) as! [String: Any]
-    precondition(claims["scope"] as? [String] == ["GET /v1/bundleIds?filter[identifier]=xyz.tinycloud.exo"])
+    for target in ["xyz.tinycloud.exo", "xyz.tinycloud.home"] {
+        let scoped = try Connect(signer: key, keyID: "test", issuer: "example", inspectionID: target).token()
+        var payload = scoped.split(separator: ".")[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        let claims = try JSONSerialization.jsonObject(with: Data(base64Encoded: payload)!) as! [String: Any]
+        precondition(claims["scope"] as? [String] == ["GET /v1/bundleIds?filter[identifier]=\(target)"])
+    }
 
     typealias JSON = [String: Any]
     let teamID = "ABCDE12345", identifier = "xyz.tinycloud.exo"
@@ -39,7 +41,9 @@ private func profileTests() async throws {
         let provisioner = Provisioner(team: teamID, certificate: cert, request: { path, query, body in
             var rows: [JSON], links: JSON = [:]
             switch path {
-            case "bundleIds": rows = bundles
+            case "bundleIds":
+                precondition(query.contains(.init(name: "filter[identifier]", value: identifier)))
+                rows = bundles
             case "bundleIds/mac/profiles":
                 if query.contains(URLQueryItem(name:"cursor", value:"second")) { rows = existing }
                 else { rows = wrong; links["next"] = "https://example.invalid/ignored?cursor=second" }
@@ -83,8 +87,23 @@ private func profileTests() async throws {
         let mac: JSON = ["id":"desktop", "attributes":["identifier":identifier, "platform":"MAC_OS"]]
         return try JSONSerialization.data(withJSONObject: ["data":[ios, unrelated, mac], "links":[:]])
     }
-    let selected = try await directory.desktopAppID()
-    precondition(selected == "desktop")
+    let selected = try await directory.macAppID(for: identifier)
+    precondition(selected.id == "desktop")
+    for platform in ["IOS", "MAC_OS", "UNIVERSAL"] {
+        let home: JSON = ["id":"mobile", "attributes":["identifier":"xyz.tinycloud.home", "platform":platform]]
+        let lookup = Directory { path, query in
+            precondition(path == "bundleIds" && query.contains(.init(name: "filter[identifier]", value: "xyz.tinycloud.home")))
+            return try JSONSerialization.data(withJSONObject: ["data":[bundle, home], "links":[:]])
+        }
+        do {
+            let match = try await lookup.macAppID(for: mobileBundleID)
+            precondition(platform != "IOS" && match.id == "mobile" && match.attributes.platform == platform)
+        } catch let error as ProvisionError {
+            precondition(platform == "IOS" && error.message.contains("iOS only"))
+        }
+        do { _ = try await exercise(existing: [], bundles: [home]); fatalError("Mobile ID accepted for desktop signing") }
+        catch let error as ProvisionError { precondition(error.message.contains("No exact App ID")) }
+    }
     do { _ = try await exercise(existing: [], includeSigner: false); fatalError("Mismatched signing identity accepted") }
     catch is ProvisionError {}
     precondition(writes == 1)
