@@ -8,6 +8,8 @@ variables that must hold the same entries:
 - `production-bots` → read by `.github/workflows/deploy-bots-phala.yml` (`vars.BOTS_TEST_ACCOUNTS`), enforced by
   `bots/src/config.ts` and `ownerAllowed` (`bots/src/owner.ts`, called from `bots/src/server.ts`).
 
+`*` in the list admits every signed-in account, for chat and for Courier alike; an empty list admits nobody.
+
 A change takes effect only when the backend and bots are next deployed. Pages previews use the production backend
 (`wrangler.toml` `VITE_BACKEND_URL`), so these lists gate previews too.
 

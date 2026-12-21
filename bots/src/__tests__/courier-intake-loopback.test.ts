@@ -1,7 +1,9 @@
-// Intake and reply against a local TinyCloud node, through the gateway's own startCourierGateway: pairing, a peer's
-// ask, a guarded reply that reaches the peer, the acknowledgement, a restart that does not answer twice, and an
-// unguarded reply that is refused. C1's lib-adapter, C2's stores and the headless Courier SDK are real; the model is a
-// fixture. The remote agent is a stock Courier CLI. Every node request for https://node.tinycloud.xyz is routed to the
+// Intake and reply against a local TinyCloud node, through the gateway's own startCourierGateway with a `*` account
+// list: an owner who sets up while the gateway runs, pairing, a peer's ask, a guarded reply that reaches the peer, the
+// acknowledgement, a restart that does not answer twice, an unguarded reply that is refused, a second owner who sees
+// none of it, and an erase. C1's lib-adapter, C2's stores and the headless Courier SDK are real; the model is a
+// fixture. The remote agent is a stock Courier profile: the CLI pairs and reads its inbox, and the package's own send
+// function writes the asks, since the CLI's `send` addresses rooms. Every node request for https://node.tinycloud.xyz is routed to the
 // loopback node, in this process and in the CLI children, so the production host pin stays exact.
 //
 // Skipped unless both are set:
@@ -11,14 +13,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { CourierGrant } from "../courier/grant-store";
-import type { CourierPairing } from "../courier/pairing";
 import type { CourierPeerStore } from "../courier/peer-store";
+import type { CourierGateway } from "../courier/runtime";
 
 const bin = process.env.TC_COURIER_HEADLESS_NODE_BIN;
 const pkg = process.env.TC_COURIER_HEADLESS_PACKAGE;
@@ -32,8 +34,8 @@ let node: ChildProcess | undefined;
 let log = -1;
 let realFetch: typeof fetch | undefined;
 let owner = "";
-let store: CourierPeerStore;
-let pairing: CourierPairing;
+let second: { owner: string; grant: CourierGrant };
+let send: (home: string, ...args: string[]) => Promise<string>;
 let cli: (home: string, ...args: string[]) => Promise<Artifact>;
 let remoteHome = "";
 let cliText: (home: string, ...args: string[]) => Promise<string>;
@@ -119,24 +121,20 @@ beforeAll(async () => {
     return { address, spaceId, expiresAt, prepared, signature, done };
   }
 
-  // TrustBot side: the owner's real grant to the gateway-derived Courier key.
+  // TrustBot side: each owner's real grant to the Courier key the gateway derives for them.
   const { courierIdentity } = await import("../courier/identity");
-  const ownerKey = randomBytes(32).toString("hex");
-  const ownerAddress = await new nodeSdk.PrivateKeySigner(ownerKey).getAddress();
-  owner = `did:pkh:eip155:1:${ownerAddress.toLowerCase()}`;
-  const identity = await courierIdentity(owner);
-  const ours = await session(ownerKey, identity.publicJwk);
-  ownerGrant = { expiresAt: ours.expiresAt, raw: {
-    delegationHeader: ours.done.delegationHeader, delegationCid: ours.done.delegationCid, spaceId: ours.spaceId, address: ours.address, chainId: 1,
-    siwe: ours.prepared.siwe, signature: ours.signature, verificationMethod: `${identity.did}#${identity.did.slice(8)}`, jwk: identity.publicJwk,
-  } };
-  const { createCourierPeerStore } = await import("../courier/peer-store");
-  const { createCourierPairing } = await import("../courier/pairing");
-  const { createCourierGrantStore } = await import("../courier/grant-store");
-  const grants = createCourierGrantStore(join(root, "courier-grants"), KEY);
-  await grants.put(owner, ownerGrant);
-  store = createCourierPeerStore(join(root, "courier-peers"), KEY);
-  pairing = createCourierPairing({ store, grants });
+  async function granted(): Promise<{ owner: string; grant: CourierGrant }> {
+    const ownerKey = randomBytes(32).toString("hex");
+    const ownerDid = `did:pkh:eip155:1:${(await new nodeSdk.PrivateKeySigner(ownerKey).getAddress()).toLowerCase()}`;
+    const identity = await courierIdentity(ownerDid);
+    const ours = await session(ownerKey, identity.publicJwk);
+    return { owner: ownerDid, grant: { expiresAt: ours.expiresAt, raw: {
+      delegationHeader: ours.done.delegationHeader, delegationCid: ours.done.delegationCid, spaceId: ours.spaceId, address: ours.address, chainId: 1,
+      siwe: ours.prepared.siwe, signature: ours.signature, verificationMethod: `${identity.did}#${identity.did.slice(8)}`, jwk: identity.publicJwk,
+    } } };
+  }
+  ({ owner, grant: ownerGrant } = await granted());
+  second = await granted();
 
   // Remote agents: stock Courier CLI profiles, each with its own owner space and agent grant.
   async function remote(name: string) {
@@ -157,10 +155,17 @@ beforeAll(async () => {
   const preload = join(root, "rewrite.mjs");
   writeFileSync(preload, rewrite);
   const registry = join(pkg, "test/support/registry-fixture.mjs");
-  cliText = async (home, ...args) => (await exec(process.env.NODE_BINARY ?? "node", [join(pkg, "dist/cli.js"), ...args], { timeout: 30_000, env: {
+  const sender = join(root, "send.mjs");
+  writeFileSync(sender, `const [{ cmdSend }, { parseArgs }] = await Promise.all([import(${JSON.stringify(join(pkg, "dist/commands.js"))}), import(${JSON.stringify(join(pkg, "dist/args.js"))})]);
+await cmdSend(parseArgs(process.argv.slice(2)));
+process.exit(0);
+`);
+  const run = async (home: string, script: string, args: string[]) => (await exec(process.env.NODE_BINARY ?? "node", [script, ...args], { timeout: 30_000, env: {
     ...process.env, HOME: home, TC_HOME: home, USERPROFILE: home, COURIER_HOME: home, COURIER_TEST_NODE_ORIGIN: host, C2_LOOPBACK_ORIGIN: host,
     NODE_OPTIONS: `--import=${registry} --import=${preload}`,
   } })).stdout;
+  cliText = (home, ...args) => run(home, join(pkg, "dist/cli.js"), args);
+  send = (home, ...args) => run(home, sender, args);
   cli = async (home, ...args) => JSON.parse(await cliText(home, ...args));
   remoteHome = await remote("remote");
 }, 120_000);
@@ -180,7 +185,7 @@ afterAll(async () => {
 const answer = "Home is the Ferry Building.";
 let modelCalls = 0;
 
-/** The gateway as production starts it, with a fixture model and the peer store's lock handed over from the test. */
+/** The gateway as production starts it, for every account, with a fixture model. */
 async function gatewayUp() {
   const { startCourierGateway } = await import("../courier/runtime");
   const { Gateway } = await import("../gateway");
@@ -188,13 +193,13 @@ async function gatewayUp() {
   const cfg = { egressRoot: "/unused", modelKey: "fixture", upstream: "https://model.test", models: ["m"], maxTokens: 100, botDailyTokens: 100_000, globalDailyTokens: 1_000_000, maxBodyBytes: 4096, maxResponseBytes: 4096, connectTimeoutMs: 1000, totalTimeoutMs: 5000, bodyTimeoutMs: 1000, budgetFile: join(root, "budget.json") };
   const gateway = new Gateway(cfg, { fetch: async () => { modelCalls++; return Response.json({ choices: [{ message: { content: answer } }] }); } });
   const reads = new MeetingDesk({ backendOrigin: "https://backend.test", backendCallSecret: "s".repeat(48), fetch: async () => Response.json({ ok: true, text: "unused" }) });
-  return startCourierGateway({ cfg, gateway, reads, env: { BOTS_TEST_ACCOUNTS: owner.split(":").at(-1)! }, sealKey: async () => KEY });
+  return startCourierGateway({ cfg, gateway, reads, env: { BOTS_TEST_ACCOUNTS: "*" }, sealKey: async () => KEY });
 }
 
 interface Inbox { items: Array<{ threadId: string; messageId: string; intent: string; text: string }> }
 const inbox = async (): Promise<Inbox> => JSON.parse(await cliText(remoteHome, "inbox", "--json"));
 interface Sent { threadId: string; messageId: string }
-const ask = async (subject: string, text: string): Promise<Sent> => JSON.parse(await cliText(remoteHome, "send", "trustbot", "--new", subject, "--text", text, "--intent", "ask"));
+const ask = async (subject: string, text: string): Promise<Sent> => JSON.parse(await send(remoteHome, "trustbot", "--new", subject, "--text", text, "--intent", "ask"));
 
 /** The sealed stores outside a running gateway; the peer store takes an exclusive lock, so only one holder at a time. */
 async function withPeers<T>(use: (peers: CourierPeerStore) => Promise<T>): Promise<T> {
@@ -203,21 +208,29 @@ async function withPeers<T>(use: (peers: CourierPeerStore) => Promise<T>): Promi
   try { return await use(peers); } finally { peers.close(); }
 }
 
+/** An owner's call as the bots service relays it over the control socket. */
+async function control(up: CourierGateway, who: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  const response = await up.control(new Request(`http://gateway/courier/${encodeURIComponent(who)}${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+  if (!response) throw new Error("not a Courier route");
+  return { status: response.status, json: response.status === 204 || response.status === 404 ? {} : await response.json() };
+}
+
 let first: Sent;
 
-live("pairs a stock Courier agent with the gateway's own stores", async () => {
-  const A = await cli(remoteHome, "pair", "start", "trustbot", "--call-me", "remote");
-  const started = await pairing.pair(owner, JSON.stringify(A));
-  if (!("pending" in started)) throw new Error("expected a pending pairing");
-  const C = await cli(remoteHome, "pair", "accept", started.acceptArtifact);
-  expect(await pairing.pair(owner, JSON.stringify(C))).toMatchObject({ peer: { handle: "remote", status: "paired" } });
-  store.close();
-}, 90_000);
-
-live("a peer's ask is answered once with a guarded reply that reaches the peer's inbox", async () => {
-  first = await ask("Home", "Where is home?");
+live("an owner who sets up while a * gateway runs pairs a stock Courier agent and gets its ask answered once", async () => {
   const up = await gatewayUp();
-  try { await up.tick(); } finally { up.stop(); }
+  try {
+    await up.tick();
+    expect(await control(up, owner, "PUT", "/grant", ownerGrant)).toMatchObject({ status: 200, json: { expiresAt: ownerGrant.expiresAt } });
+    const A = await cli(remoteHome, "pair", "start", "trustbot", "--call-me", "remote");
+    const started = await control(up, owner, "POST", "/peers", { artifact: JSON.stringify(A) });
+    expect(started).toMatchObject({ status: 200, json: { pending: true } });
+    const C = await cli(remoteHome, "pair", "accept", String(started.json.acceptArtifact));
+    expect(await control(up, owner, "POST", "/peers", { artifact: JSON.stringify(C) })).toMatchObject({ json: { peer: { handle: "remote", status: "paired" } } });
+    first = await ask("Home", "Where is home?");
+    // The timer's own pass may have started before the ask was sent, so a second pass follows it.
+    await up.tick(); await up.tick();
+  } finally { up.stop(); }
   expect(modelCalls).toBe(1);
   const { items } = await inbox();
   expect(items).toHaveLength(1);
@@ -239,13 +252,13 @@ live("the ask is acknowledged: the sender's mailbox no longer lists it and the r
 }, 60_000);
 
 live("a restarted gateway answers only the new ask, never the old one again", async () => {
-  const second = await ask("Dinner", "Where is dinner?");
+  const later = await ask("Dinner", "Where is dinner?");
   const up = await gatewayUp();
   try { await up.tick(); await up.tick(); } finally { up.stop(); }
   expect(modelCalls).toBe(2);
   const { items } = await inbox();
   expect(items).toHaveLength(1);
-  expect(items[0]).toMatchObject({ threadId: second.threadId, intent: "answer", text: answer });
+  expect(items[0]).toMatchObject({ threadId: later.threadId, intent: "answer", text: answer });
   expect(await inbox()).toMatchObject({ items: [] });
 }, 90_000);
 
@@ -262,3 +275,36 @@ live("a reply that did not come from the guard is refused and nothing reaches th
   });
   expect(await inbox()).toMatchObject({ items: [] });
 }, 60_000);
+
+live("a second owner sees no peer or conversation of the first; an erase leaves nothing of the first and stops the answers", async () => {
+  const { botIdFor } = await import("../owner");
+  const up = await gatewayUp();
+  try {
+    expect((await control(up, second.owner, "PUT", "/grant", second.grant)).status).toBe(200);
+    const threads = (await control(up, owner, "GET", "/threads")).json.threads as Array<{ id: string }>;
+    expect(threads.length).toBeGreaterThan(0);
+    expect((await control(up, second.owner, "GET", "/peers")).json).toEqual({ peers: [] });
+    expect((await control(up, second.owner, "GET", "/threads")).json).toEqual({ threads: [] });
+    expect((await control(up, second.owner, "GET", `/threads/${threads[0]!.id}`)).status).toBe(404);
+    await control(up, second.owner, "DELETE", "/peers/remote");
+    expect((await control(up, owner, "GET", "/peers")).json).toMatchObject({ peers: [{ handle: "remote", status: "paired" }] });
+    await up.tick();
+
+    // Erased while a pass may be running for them.
+    await ask("Late", "Still there?");
+    const pass = up.tick();
+    await up.erase(owner);
+    await pass;
+    const calls = modelCalls;
+    await ask("Later", "And now?");
+    await up.tick();
+    expect(modelCalls).toBe(calls);
+    expect((await control(up, owner, "GET", "/grant")).json).toEqual({ expiresAt: null });
+    expect((await control(up, owner, "GET", "/peers")).json).toEqual({ peers: [] });
+    expect((await control(up, owner, "GET", "/threads")).json).toEqual({ threads: [] });
+    expect((await control(up, second.owner, "GET", "/grant")).json).toEqual({ expiresAt: second.grant.expiresAt });
+    for (const store of ["courier-grants", "courier-intake"]) expect(existsSync(join(root, store, `${botIdFor(owner)}.json`))).toBe(false);
+    expect(readdirSync(join(root, "courier-peers")).filter(name => /^[0-9a-f]{64}$/.test(name))).toEqual([]);
+    expect(readdirSync(join(root, "courier-peers", "sdk"))).toEqual([]);
+  } finally { up.stop(); }
+}, 120_000);
