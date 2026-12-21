@@ -21,7 +21,7 @@ name: Desktop build (TinyCloud One)
 # Jobs. The Developer ID certificate and the App Store Connect key are never on a runner that runs project or
 # third-party build code (bun install and its postinstall scripts, the Vite build, cargo and every crate's build
 # script, tstt/SwiftPM builds, the tauri CLI from node_modules):
-# - preflight (sign: true only; `desktop-release` environment, ubuntu): checks out only scripts/release at the
+# - preflight (sign: true only; `desktop-release` environment, Ubuntu or macOS for inspection): checks out only scripts/release at the
 #   workflow commit; scripts/release/desktop-signing.sh re-checks provenance (main's desktop-release.yml dispatched on
 #   main, the workflow commit and the release commit on freshly fetched main, an exo-desktop tag at the release commit)
 #   and that every signing secret is present, so a missing one fails in seconds, before any macOS build minute.
@@ -58,6 +58,10 @@ on:
         description: Developer ID sign, notarize and verify (release builds from main only)
         type: boolean
         default: false
+      inspect-app-id:
+        description: Stop after the read-only Apple bundle ID lookup in signing preflight
+        type: boolean
+        default: false
       smoke:
         description: Build an isolated recorder-failpoints smoke artifact (CI only)
         type: boolean
@@ -89,7 +93,7 @@ jobs:
   preflight:
     name: Signing preflight (desktop-release)
     if: inputs.sign
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.inspect-app-id && 'macos-26' || 'ubuntu-latest' }}
     # Signing secrets live only in this environment (deployment branches: main only; no required reviewer).
     environment: desktop-release
     timeout-minutes: 5
@@ -113,8 +117,22 @@ jobs:
           BUILD_REF: ${{ inputs.ref }}
         run: scripts/release/desktop-signing.sh provenance "$BUILD_REF"
 
-      # Before any build minutes are spent; a missing value fails with its name.
+      # Inspection ends here. No certificate, app artifact or signing keychain is needed.
+      - name: Inspect the desktop App ID
+        if: inputs.inspect-app-id
+        env:
+          APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}
+        run: |
+          dir=$(mktemp -d "$RUNNER_TEMP/desktop-inspect.XXXXXXXX")
+          trap 'rm -rf "$dir"' EXIT
+          key=$(scripts/release/desktop-signing.sh write-key "$dir")
+          unset APPLE_API_PRIVATE_KEY
+          APPLE_API_KEY_PATH="$key" xcrun swift scripts/release/desktop-profile.swift --inspect-app-id
+
       - name: Check signing secrets
+        if: ${{ !inputs.inspect-app-id }}
         env:
           APPLE_CERTIFICATE: ${{ inputs.sign && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ inputs.sign && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
@@ -129,7 +147,7 @@ jobs:
     name: macOS (Apple Silicon)
     needs: preflight
     # Signed builds need a passing preflight; unsigned builds have none (skipped).
-    if: ${{ !cancelled() && (needs.preflight.result == 'success' || (!inputs.sign && needs.preflight.result == 'skipped')) }}
+    if: ${{ !inputs.inspect-app-id && !cancelled() && (needs.preflight.result == 'success' || (!inputs.sign && needs.preflight.result == 'skipped')) }}
     # Pinned: macos-26 runner + Xcode 26.6 (Swift <= 6.3). The vendored swift-rs
     # forces SwiftPM's deprecated `native` build system
     # (desktop/vendor/swift-rs/PROVENANCE.md); verify a newer Xcode before

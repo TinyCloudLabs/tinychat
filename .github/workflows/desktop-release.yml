@@ -36,6 +36,10 @@ on:
         description: Release tag to build, e.g. exo-desktop@0.2.0-beta.3 (run this workflow from main)
         type: string
         required: true
+      inspect-app-id:
+        description: Check Apple App ID visibility only (signed beta tag; no build, signing or publication)
+        type: boolean
+        default: false
 
 concurrency:
   group: desktop-release-${{ inputs.tag }}
@@ -84,6 +88,17 @@ jobs:
           git fetch --force --no-tags origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/exo-desktop@*:refs/tags/exo-desktop@*'
           node scripts/release/desktop-release-plan.mjs --tag "$TAG" --notes "$RUNNER_TEMP/release-notes.md" --signing "$SIGNING"
 
+      - name: Require a signed beta plan for App ID inspection
+        if: inputs.inspect-app-id
+        env:
+          SIGNING: ${{ steps.plan.outputs.signing }}
+          BETA: ${{ steps.plan.outputs.prerelease }}
+        run: |
+          if [[ "$SIGNING:$BETA" != required:true ]]; then
+            echo "::error::App ID inspection requires a beta tag and EXO_DESKTOP_SIGNING=required"
+            exit 1
+          fi
+
       - name: Refuse to touch a published release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,11 +129,13 @@ jobs:
       ref: ${{ needs.plan.outputs.sha }}
       artifact-name: exo-${{ needs.plan.outputs.version }}-macos-arm64
       sign: ${{ needs.plan.outputs.signing == 'required' }}
+      inspect-app-id: ${{ inputs.inspect-app-id }}
 
   # The built app opens and renders its bundled page with this release's version line, or nothing is published
   # (desktop-launch-check.yml, TC-4459). A separate no-secrets job: the sign job runs no project code.
   launch:
     name: Launch check
+    if: ${{ !inputs.inspect-app-id }}
     needs: [plan, build]
     uses: ./.github/workflows/desktop-launch-check.yml
     with:
@@ -129,6 +146,7 @@ jobs:
 
   publish:
     name: Publish
+    if: ${{ !inputs.inspect-app-id }}
     needs: [plan, build, launch]
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -263,6 +263,12 @@ The beta claims only its own App ID and team for the
 not a shared group. Ad-hoc builds cannot persist Voiceprint renewal credentials.
 There is no fallback to the legacy file Keychain or preferences.
 
+To check whether the release key can see the exact Mac App ID, run
+`gh workflow run desktop-release.yml --ref main -f tag=exo-desktop@<version> -F inspect-app-id=true`
+with an unpublished, non-superseded beta tag and signing set to `required`.
+This runs only the plan and a read-only signing preflight. It does not create a
+profile, change registration, build the app or publish a release.
+
 The renewal item requires a device passcode, is not synchronized or backed up,
 and is bound to One's local app data. Replacing the app bundle keeps that
 data; deleting One's local data requires reconnecting Voiceprints.

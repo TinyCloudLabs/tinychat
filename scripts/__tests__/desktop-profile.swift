@@ -13,6 +13,12 @@ private func profileTests() async throws {
     let signature = try P256.Signing.ECDSASignature(rawRepresentation: Data(base64Encoded: encoded + "==")!)
     precondition(key.publicKey.isValidSignature(signature, for: input))
 
+    let scoped = try Connect(signer: key, keyID: "test", issuer: "example", inspectOnly: true).token()
+    var payload = scoped.split(separator: ".")[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+    let claims = try JSONSerialization.jsonObject(with: Data(base64Encoded: payload)!) as! [String: Any]
+    precondition(claims["scope"] as? [String] == ["GET /v1/bundleIds?filter[identifier]=xyz.tinycloud.exo"])
+
     typealias JSON = [String: Any]
     let teamID = "ABCDE12345", identifier = "xyz.tinycloud.exo"
     let cert = Data([1, 2, 3]), other = Data([4, 5, 6])
@@ -61,10 +67,24 @@ private func profileTests() async throws {
     precondition(writes == 0)
     let issued = try await exercise(existing: [])
     precondition(writes == 1 && reused == issued)
-    for bundles in [[], [bundle, bundle]] {
-        do { _ = try await exercise(existing: [], bundles: bundles); fatalError("Missing or ambiguous App ID accepted") }
-        catch is ProvisionError {}
+    let ios: JSON = ["id":"phone", "attributes":["identifier":identifier, "platform":"IOS"]]
+    let unknown: JSON = ["id":"unknown", "attributes":["identifier":identifier]]
+    let unrelated: JSON = ["id":"other", "attributes":["identifier":identifier + ".widget", "platform":"MAC_OS"]]
+    let cases: [([JSON], String)] = [
+        ([], "No exact App ID"), ([unrelated], "No exact App ID"), ([ios], "iOS only"),
+        ([unknown], "unknown or missing platform"), ([bundle, bundle], "Multiple Mac-compatible")
+    ]
+    for (bundles, reason) in cases {
+        do { _ = try await exercise(existing: [], bundles: bundles); fatalError("Invalid App ID accepted") }
+        catch let error as ProvisionError { precondition(error.message.contains(reason)) }
     }
+    let directory = Directory { path, query in
+        precondition(path == "bundleIds" && query.contains(.init(name: "filter[identifier]", value: identifier)))
+        let mac: JSON = ["id":"desktop", "attributes":["identifier":identifier, "platform":"MAC_OS"]]
+        return try JSONSerialization.data(withJSONObject: ["data":[ios, unrelated, mac], "links":[:]])
+    }
+    let selected = try await directory.desktopAppID()
+    precondition(selected == "desktop")
     do { _ = try await exercise(existing: [], includeSigner: false); fatalError("Mismatched signing identity accepted") }
     catch is ProvisionError {}
     precondition(writes == 1)
