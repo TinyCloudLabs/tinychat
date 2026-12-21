@@ -1,3 +1,4 @@
+import { checkInAppDesktopUpdate } from "./desktopUpdate";
 import type { AppPlatform } from "./platform";
 import { checkForWebUpdate } from "./pwa";
 
@@ -10,6 +11,9 @@ export type UpdateCheckOutcome =
       readonly version: string;
       readonly tag: string;
       readonly currentVersion?: string;
+      readonly canAutoUpdate?: boolean;
+      readonly readyToInstall?: boolean;
+      readonly recordingBlocked?: boolean;
     }
   | { readonly status: "store" }
   | { readonly status: "error" };
@@ -58,6 +62,33 @@ export async function checkForUpdate(platform: AppPlatform): Promise<UpdateCheck
   }
 
   if (platform === "tauri" && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    const inApp = await checkInAppDesktopUpdate();
+    if (inApp?.kind === "ready") {
+      return {
+        status: "available",
+        source: "desktop",
+        version: inApp.version,
+        tag: `exo-desktop@${inApp.version}`,
+        canAutoUpdate: true,
+        readyToInstall: true,
+        recordingBlocked: inApp.recordingBlocked,
+      };
+    }
+    if (inApp?.kind === "available") {
+      return {
+        status: "available",
+        source: "desktop",
+        version: inApp.version,
+        tag: `exo-desktop@${inApp.version}`,
+        currentVersion: inApp.currentVersion,
+        canAutoUpdate: true,
+        readyToInstall: false,
+      };
+    }
+    if (inApp?.kind === "upToDate" && desktopUpdateChannel(inApp.currentVersion) === "stable") {
+      return { status: "up-to-date", currentVersion: inApp.currentVersion };
+    }
+
     try {
       // Lazy import keeps @tauri-apps/api out of the web bundle.
       const { invoke } = await import("@tauri-apps/api/core");
@@ -70,6 +101,7 @@ export async function checkForUpdate(platform: AppPlatform): Promise<UpdateCheck
           version: result.latestVersion,
           tag: result.tag,
           currentVersion: result.currentVersion,
+          canAutoUpdate: false,
         };
       }
       return { status: "up-to-date", currentVersion: result.currentVersion };

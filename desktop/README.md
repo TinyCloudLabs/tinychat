@@ -227,23 +227,25 @@ runs project or third-party build code:
 ```
 preflight  [desktop-release; sign: true only; ubuntu]   checkout scripts/release @ workflow_sha only
              desktop-signing.sh provenance (main's desktop-release.yml, workflow + release commit on main, exo-desktop tag)
-             desktop-signing.sh check (all 7 secrets present) -> fails in seconds, before any macOS minute
+             desktop-signing.sh check (all 9 secrets present) -> fails in seconds, before any macOS minute
   └─ build  [no environment, no secret, every mode]     bun install, Vite, cargo + every build script, tauri build --no-bundle,
              tauri bundle (ad-hoc sealed, hardened runtime, Entitlements.plist) -> Info.plist + seal checked
              -> artifact: DMG + ditto-zipped <productName>.app
        └─ sign  [desktop-release when sign: true; dry run otherwise]
-             checkout scripts/release + desktop/src-tauri/Entitlements.plist @ workflow_sha only; no bun, cargo, tauri, node
+             checkout scripts/release + desktop/src-tauri/Entitlements.plist @ workflow_sha only; no bun, cargo, tauri,
+             node_modules (node runs only desktop-updater.mjs, Node built-ins only)
              provenance + secrets again -> unpack (archive digest, bundle id, versions, exec bit, no symlink out of the app)
              -> temporary keychain -> Developer ID profile (beta) -> codesign inside-out (no --deep) -> notarytool + stapler (app)
              -> hdiutil DMG -> codesign -> notarytool + stapler (DMG) -> verify-desktop-signing.sh
-             -> keychain and key deleted -> upload the verified DMG + app
+             -> keychain and key deleted -> updater .app.tar.gz of the stapled app, signed with the updater key
+             -> upload the verified DMG + app + updater archive and .sig
 ```
 
 | Job | Environment | Secrets | Runs project code? |
 |---|---|---|---|
-| `preflight` | `desktop-release` (signed releases only) | 7 required; presence and shape only | no (`scripts/release` at the workflow commit) |
+| `preflight` | `desktop-release` (signed releases only) | 9 required; presence and shape only | no (`scripts/release` at the workflow commit) |
 | `build` | none | none | yes |
-| `sign` | `desktop-release` when signing | step-scoped: certificate + password and identity (keychain, codesign), team and API key (beta provisioning), API key (notarytool), team (verify) | no (`scripts/release` and `Entitlements.plist` at the workflow commit; Apple's tools) |
+| `sign` | `desktop-release` when signing | step-scoped: certificate + password and identity (keychain, codesign), team and API key (beta provisioning), API key (notarytool), team (verify), updater key + password (updater signature) | no (`scripts/release` and `Entitlements.plist` at the workflow commit; Apple's tools and Node built-ins) |
 
 Every secret reference is `${{ inputs.sign && secrets.<NAME> || '' }}`, so CI
 and unsigned releases never resolve one. The entitlements the app is signed with
@@ -280,8 +282,74 @@ data; deleting One's local data requires reconnecting Voiceprints.
 `scripts/release/desktop-*` or `verify-desktop-signing.sh`) and
 `EXO_DESKTOP_SIGNING=unsigned` releases run the sign job with no environment and
 no secret: it unpacks the build's app, re-seals it ad-hoc through the same
-inside-out `codesign` path, and builds and mounts the DMG with `hdiutil`. It
-uploads nothing; unsigned releases publish the build job's artifact.
+inside-out `codesign` path, builds and mounts the DMG with `hdiutil`, and signs
+the updater archive with a throwaway key and writes a `latest.json` from it. It
+uploads nothing; unsigned releases publish the build job's artifact (no updater
+archive, no `latest.json`).
+
+### In-app updates
+
+The Mac app updates itself from signed stable releases (TC-4275;
+`src-tauri/src/desktop_update.rs`, `tauri-plugin-updater`). It checks
+`https://github.com/TinyCloudLabs/tinychat/releases/latest/download/latest.json`
+at launch and every 4 hours, downloads a newer version in the background,
+verifies its minisign signature against a public key it trusts (and that the
+signature names the announced version), and surfaces **Restart to update**.
+
+Users can also trigger a check and install directly in-app from:
+- the `Update available (vX.Y.Z)` footer build line (`Update` / `Restart to update`),
+- **TinyCloud One → Check for Updates…** in the menu bar,
+- **Settings → Check for Updates**, and
+- the in-app update toast when a verified download is ready.
+
+Download progress streams live into the build line and dialog. While a recording
+is in progress (live, paused, starting, stopping, or still finishing), restarts
+are blocked and the UI says to finish recording first. Clicking **Later** hides
+the toast for that version; reopening **Check for Updates…** or clicking
+**Restart to update** in the build line still installs the verified download,
+even offline.
+
+The app trusts two minisign public keys in `src-tauri/tauri.conf.json`:
+`plugins.updater.pubkey` (active signing key) and `plugins.updater.backupPubkey`
+(offline/rotation key). The signature's minisign key id picks which trusted key
+verifies the update; untrusted key ids are refused before download. The webview
+receives no `updater:` plugin permissions—only `desktop_update_status`,
+`desktop_update_check`, and `desktop_update_install`.
+
+Releases: the sign job of a stable signed release tars the stapled app
+(`desktop-signing.sh updater-archive`) and signs it with the primary key
+(`scripts/release/desktop-updater.mjs sign`, which verifies the signing key
+matches `plugins.updater.pubkey`). The publish job attaches `<prefix>.app.tar.gz`
+and `latest.json` (`desktop-updater.mjs manifest`, which re-verifies the
+signature). Signed betas and unsigned releases publish neither, so installed
+apps only auto-update across signed stable releases. Only Apple Silicon
+(`darwin-aarch64`) is built.
+
+Installs from before this updater need one manual update from the release's DMG
+or `desktop/scripts/exo-update.sh`; after that, signed stable updates install
+in-app.
+
+**Generating and rotating updater keys.** `scripts/release/desktop-updater.mjs
+generate` creates Tauri-compatible minisign keys using Node built-ins only,
+reading the password from a `0600` file or stdin so it never appears in process
+arguments or environment variables. Store the primary key and password as
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the
+`main`-only `desktop-release` environment, and keep the backup key separate for
+rotation (`plugins.updater.backupPubkey`). `desktop-bundle-config.mjs` requires
+either two placeholders or two distinct Ed25519 minisign keys.
+
+To verify backup rotation end to end with throwaway keys before a rotation:
+1. Build with a `tauri build --config` overlay trusting two throwaway keys and
+   pointing `endpoints` at a local `latest.json`.
+2. Serve a higher-version archive signed with the throwaway backup key and
+   confirm the app offers **Restart to update** and installs.
+3. Serve an archive signed with an untrusted third key and confirm nothing is
+   downloaded.
+
+To rotate keys, promote the backup key into `plugins.updater.pubkey` and the
+signing environment, add a newly generated `plugins.updater.backupPubkey`, and
+publish a stable release so existing installs move to the new key pair
+automatically.
 
 ### Before adding any signing secret: restrict `desktop-release` to main
 
@@ -314,7 +382,8 @@ Then add the 7 secrets (root README, "Signing", one-time setup) and set
 `EXO_DESKTOP_SIGNING` to `required`. Done for TC-611 on 2026-11-10: the
 environment is `main`-only, has no required reviewer, and holds the 7 secrets
 (Developer ID Application: TinyCloud, Inc. (R4QVKA785H); App Store Connect key
-`KLLY4KJK58`).
+`KLLY4KJK58`), plus the two updater secrets (`TAURI_SIGNING_PRIVATE_KEY`,
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) since 2026-11-24.
 
 ## Known constraints
 
