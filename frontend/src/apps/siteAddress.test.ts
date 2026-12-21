@@ -19,8 +19,8 @@ test("anything that isn't a tinycloud.site site is refused", () => {
 test("One's address for a site opens its screen, under Apps, and reads back the same site", () => {
   const target = { host: "my-app.tinycloud.site", path: "/r?x=1&y=2" };
   const url = new URL(openSitePath(target), "https://tinycloud.one");
-  expect(url.pathname).toBe(PATHS.openSite);
+  expect(url.pathname).toBe(PATHS.sites);
   expect(siteTargetOf(url.searchParams.get("site")!)).toEqual(target);
   expect(siteUrl(target)).toBe("https://my-app.tinycloud.site/r?x=1&y=2");
-  for (const addApp of [true, false]) expect(screenFor(PATHS.openSite, addApp)).toEqual({ id: "openSite", destination: "apps", noteId: null });
+  for (const addApp of [true, false]) expect(screenFor(PATHS.sites, addApp)).toEqual({ id: "sites", destination: "apps", noteId: null });
 });

@@ -19,7 +19,8 @@ import { captureCapabilities, captureEngineAvailable } from "@/lib/voiceNotes/ca
 import { OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
 import { installTranscriptSyncRetries, syncOnDeviceTranscript } from "@/lib/voiceNotes/onDeviceTranscriber";
 import { getDesktopWhisperQueue } from "@/lib/voiceNotes/desktop/desktopWhisper";
-import { isTinyCloudNetworkFailure, logVoiceNoteError, pendingSaveMessage, pendingStore, whenVoiceNoteSavesIdle } from "@/lib/voiceNotes/recorderSaves";
+import { isTinyCloudNetworkFailure, logVoiceNoteError, pendingSaveMessage, pendingStore } from "@/lib/voiceNotes/recorderSaves";
+import { registerPendingVoiceNotesRecovery, schedulePendingVoiceNotesRecovery } from "./pendingVoiceNotesRecovery";
 import { advanceAccountGeneration, captureAccountContext, currentAccountGeneration, isAccountContextCurrent, mountVoiceNoteAccount } from "@/lib/voiceNotes/accountContext";
 import { saveDeferredForAccountTransition, type VoiceNotePipeline } from "@/lib/voiceNotes/voiceNotePipeline";
 import { recheckVoiceNoteAvailabilityAutomatically, transcribeSavedNote, voiceNoteTranscriberFor } from "@/lib/voiceNotes/voiceNoteTranscription";
@@ -27,16 +28,7 @@ import { recoverStaleVoiceNotes } from "@/lib/voiceNotes/voiceNoteRecovery";
 import { createVoiceNoteRecoverySession } from "@/lib/voiceNotes/voiceNoteRecoverySession";
 import { runStorageRecoveryPass, runStorageRecoveryWork, storageScopeFor, subscribeStorageRecoveryWake } from "@/lib/storageStatus";
 
-let recovery: (() => Promise<void>) | null = null;
-/** Keep the mounted saver available to renewal without remounting the view. */
-export function registerPendingVoiceNotesRecovery(run: () => Promise<void>): () => void {
-  recovery = run;
-  return () => { if (recovery === run) recovery = null; };
-}
-/** A forced native session swap can abort a save without remounting this component. */
-export function schedulePendingVoiceNotesRecovery(): void {
-  void whenVoiceNoteSavesIdle().then(() => recovery?.());
-}
+export { registerPendingVoiceNotesRecovery, schedulePendingVoiceNotesRecovery };
 
 /**
  * An on-device transcription that finishes after its note is already saved (the common case: the

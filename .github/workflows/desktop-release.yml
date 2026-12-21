@@ -36,6 +36,18 @@ on:
         description: Release tag to build, e.g. exo-desktop@0.2.0-beta.3 (run this workflow from main)
         type: string
         required: true
+      inspect-app-id:
+        description: Check Apple App ID visibility only (signed beta tag; no build, signing or publication)
+        type: boolean
+        default: false
+      inspect-mobile-id:
+        description: During App ID inspection, check xyz.tinycloud.home instead of the Mac ID (requires inspect-app-id)
+        type: boolean
+        default: false
+      register-app-id:
+        description: Initial signed beta only. With Apple team approval, type xyz.tinycloud.exo to register if absent and continue release
+        type: string
+        default: ""
 
 concurrency:
   group: desktop-release-${{ inputs.tag }}
@@ -84,6 +96,31 @@ jobs:
           git fetch --force --no-tags origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/exo-desktop@*:refs/tags/exo-desktop@*'
           node scripts/release/desktop-release-plan.mjs --tag "$TAG" --notes "$RUNNER_TEMP/release-notes.md" --signing "$SIGNING"
 
+      - name: Require a signed beta plan for App ID inspection
+        if: inputs.inspect-app-id || inputs.inspect-mobile-id
+        env:
+          INSPECT: ${{ inputs.inspect-app-id }}
+          SIGNING: ${{ steps.plan.outputs.signing }}
+          BETA: ${{ steps.plan.outputs.prerelease }}
+        run: |
+          if [[ "$INSPECT:$SIGNING:$BETA" != true:required:true ]]; then
+            echo "::error::App ID inspection requires inspect-app-id=true, a beta tag and EXO_DESKTOP_SIGNING=required"
+            exit 1
+          fi
+
+      - name: Validate initial Mac App ID registration
+        if: inputs.register-app-id != ''
+        env:
+          REQUESTED: ${{ inputs.register-app-id }}
+          SIGNING: ${{ steps.plan.outputs.signing }}
+          BETA: ${{ steps.plan.outputs.prerelease }}
+          INSPECT: ${{ inputs.inspect-app-id || inputs.inspect-mobile-id }}
+        run: |
+          if [[ "$REQUESTED" != xyz.tinycloud.exo || "$SIGNING:$BETA:$INSPECT" != required:true:false ]]; then
+            echo "::error::Only the desktop ID may be registered, and only during a signed beta release"
+            exit 1
+          fi
+
       - name: Refuse to touch a published release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,11 +151,15 @@ jobs:
       ref: ${{ needs.plan.outputs.sha }}
       artifact-name: exo-${{ needs.plan.outputs.version }}-macos-arm64
       sign: ${{ needs.plan.outputs.signing == 'required' }}
+      inspect-app-id: ${{ inputs.inspect-app-id }}
+      inspect-mobile-id: ${{ inputs.inspect-mobile-id }}
+      register-app-id: ${{ inputs.register-app-id == 'xyz.tinycloud.exo' }}
 
   # The built app opens and renders its bundled page with this release's version line, or nothing is published
   # (desktop-launch-check.yml, TC-4459). A separate no-secrets job: the sign job runs no project code.
   launch:
     name: Launch check
+    if: ${{ !inputs.inspect-app-id }}
     needs: [plan, build]
     uses: ./.github/workflows/desktop-launch-check.yml
     with:
@@ -129,6 +170,7 @@ jobs:
 
   publish:
     name: Publish
+    if: ${{ !inputs.inspect-app-id }}
     needs: [plan, build, launch]
     runs-on: ubuntu-latest
     timeout-minutes: 15

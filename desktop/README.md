@@ -253,15 +253,32 @@ start from the workflow commit, not from the built tree.
 App Store Connect team key to [reuse](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-profiles)
 or [create](https://developer.apple.com/documentation/appstoreconnectapi/post-v1-profiles)
 a Developer ID profile. No profile secret is needed. The key must have access to
-Certificates, Identifiers & Profiles, and `xyz.tinycloud.exo` must already be an
-explicit Mac-compatible App ID on the team. The job never registers identifiers,
-changes capabilities, replaces certificates or revokes profiles. It checks the
-team, App ID, signing certificate and expiration before embedding the profile.
+Certificates, Identifiers & Profiles, and `xyz.tinycloud.exo` must be an
+explicit Mac-compatible App ID on the team. Normal releases require an existing
+registration. The job never changes capabilities, replaces certificates or
+revokes profiles. It checks the team, App ID, signing certificate and expiration
+before embedding the profile.
 Failure stops the beta. Stable releases retain the original entitlements.
 The beta claims only its own App ID and team for the
 [macOS Data Protection Keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains),
 not a shared group. Ad-hoc builds cannot persist Voiceprint renewal credentials.
 There is no fallback to the legacy file Keychain or preferences.
+
+**Initial registration only.** With explicit Apple team approval, a signed beta
+dispatch can set `register-app-id` to `xyz.tinycloud.exo`. This is a real
+release, not an inspection. Only the first attempt can register an absent ID,
+after verifying the original Mac team and its Developer ID certificate. An
+ambiguous or incompatible response stops the release. If interrupted, inspect
+the ID before continuing. Reruns cannot register it.
+
+To check whether the release key can see the exact Mac App ID, run
+`gh workflow run desktop-release.yml --ref main -f tag=exo-desktop@<version> -F inspect-app-id=true`
+with an unpublished, non-superseded beta tag and signing set to `required`.
+Add `-F inspect-mobile-id=true` alongside `-F inspect-app-id=true` to check
+whether Apple's registration for `xyz.tinycloud.home` supports macOS instead.
+The mobile option alone is rejected. Signing always uses `xyz.tinycloud.exo`.
+This runs only the plan and a read-only signing preflight. It does not create a
+profile, change registration, build the app or publish a release.
 
 The renewal item requires a device passcode, is not synchronized or backed up,
 and is bound to One's local app data. Replacing the app bundle keeps that

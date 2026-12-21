@@ -28,7 +28,8 @@ test('repository feature-flags.json covers all compose and preview-only wrangler
   });
 
   assert.deepEqual(result.errors, []);
-  assert.equal(wranglerPreviewOnlyFlags.includes('VITE_ONE_ADD_APP'), true);
+  // VITE_ONE_ADD_APP is on in production too, so it is no longer preview-only.
+  assert.equal(wranglerPreviewOnlyFlags.includes('VITE_ONE_ADD_APP'), false);
 });
 
 test('validateFeatureFlags fails when a compose or preview-only wrangler switch is unregistered', () => {

@@ -7,7 +7,7 @@
 // Background reads never prompt; they use needsOlderKeysApproval to report "needs the older-keys approval" instead.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { SecretsResult } from "./connectorSecrets";
-import { resolveLegacyConnectorKeys, type LegacyKeysOutcome } from "./legacyKeyReseal";
+import type { resolveLegacyConnectorKeys, LegacyKeysOutcome } from "./legacyKeyReseal";
 import { GRANOLA_MISSING_KEY_CODE, GRANOLA_RECONNECT_REQUIRED } from "./granolaStatus";
 import { connectorNamedKeyWritesEnabled } from "./namedKeyWrites";
 import { OLDER_KEYS_SYNC_DECLINED } from "../homeStrings";
@@ -39,7 +39,7 @@ export type OlderKeyRead<E> = SecretsResult<string, E> | { ok: false; error: E; 
 export async function readWithOlderKeysApproval<E>(
   tcw: ApprovalTcw,
   read: () => Promise<SecretsResult<string, E>>,
-  resolve: (tcw: ApprovalTcw, address: string) => Promise<LegacyKeysOutcome> = resolveLegacyConnectorKeys,
+  resolve?: (tcw: ApprovalTcw, address: string) => Promise<LegacyKeysOutcome>,
 ): Promise<OlderKeyRead<E>> {
   const first = await read();
   if (first.ok || !needsOlderKeysApproval(first.error)) return first;
@@ -47,7 +47,8 @@ export async function readWithOlderKeysApproval<E>(
   if (!address) return first;
   let outcome: LegacyKeysOutcome;
   try {
-    outcome = await resolve(tcw, address);
+    const runResolve = resolve ?? (await import("./legacyKeyReseal")).resolveLegacyConnectorKeys;
+    outcome = await runResolve(tcw, address);
   } catch {
     outcome = "failed";
   }

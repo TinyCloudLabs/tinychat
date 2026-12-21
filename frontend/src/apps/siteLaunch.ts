@@ -4,7 +4,8 @@
 //   1. lookUpSite: GET tinycloud.site/api/v0/sites/<name> says whether the site is gated and gives a public site's
 //      manifest. For a gated site, POST /api/v1/launch (signed by One's launcher key, kept in this browser) gives its
 //      owner the manifest and a single-use gate pass for the new session key.
-//   2. allowOwnSites: once per 30 days, the account signs in OpenKey that One's launcher key may open its gated sites.
+//   2. allowOwnSites: once per 30 days, the account signs in OpenKey that One's launcher key may list its sites and open
+//      its gated sites. listOwnSites: POST /api/v1/launch/sites (signed by the launcher key, each nonce once) lists them.
 //   3. finishLaunch: what One's session doesn't hold yet is one OpenKey approval, then one delegation per space to the
 //      session key, and the address to open. The site reads the fragment once and removes it from the address bar.
 //
@@ -68,6 +69,8 @@ export interface SiteLaunchDeps {
   stepUp: (permissions: PermissionEntry[]) => Promise<boolean>;
   /** A random 32-byte Ed25519 private key (tests pass fixed ones). */
   randomKey?: () => Uint8Array;
+  /** A fresh single-use request nonce, 16-64 letters or digits (tests pass fixed ones). */
+  randomNonce?: () => string;
 }
 
 export type SiteLaunchTcw = Pick<TinyCloudWeb, "session" | "hasPermissions" | "delegateTo"> & { hosts?: string[] };
@@ -260,7 +263,64 @@ export async function lookUpSite(tcw: SiteLaunchTcw, target: SiteTarget, deps: S
   throw new SiteLaunchError(answer.status === 404 ? "not_found" : "failed");
 }
 
-/** Asks the account once, in OpenKey, to let One open its gated sites. `lookUpSite` then goes straight through. */
+/** One of the account's own sites, as Your sites shows it. */
+export interface OwnSite {
+  host: string;
+  /** The name in the site's manifest, or its host. */
+  name: string;
+  description: string | null;
+  gated: boolean;
+  /** A short-lived preview image on tinycloud.site, when the site has one. */
+  screenshotUrl: string | null;
+}
+
+export type OwnSitesLookup =
+  | { kind: "sites"; sites: OwnSite[] }
+  /** The account hasn't let One list its sites: `allowOwnSites` asks, once for listing and opening. */
+  | { kind: "ask"; root: PreparedRoot };
+
+const SCREENSHOT_PREFIX = `${SITE_APEX}/api/v1/sites/`;
+
+function randomNonce(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function ownSiteOf(value: unknown): OwnSite | null {
+  if (typeof value !== "object" || value === null) return null;
+  const site = value as Record<string, unknown>;
+  const host = typeof site.host === "string" ? site.host : "";
+  if (siteTargetOf(host)?.host !== host) return null;
+  const shot = typeof site.screenshotUrl === "string" && site.screenshotUrl.startsWith(SCREENSHOT_PREFIX) ? site.screenshotUrl : null;
+  const name = typeof site.name === "string" && site.name.trim() !== "" ? site.name.trim() : host;
+  const description = typeof site.description === "string" && site.description.trim() !== "" ? site.description.trim() : null;
+  return { host, name, description, gated: site.gated === true, screenshotUrl: shot };
+}
+
+/** The account's own sites on tinycloud.site, newest first, or the one approval that lets One list them. */
+export async function listOwnSites(tcw: SiteLaunchTcw, deps: SiteLaunchDeps): Promise<OwnSitesLookup> {
+  const owner = ownerOf(tcw);
+  const launcher = readLauncher(deps, owner);
+  const root = liveRoot(launcher, owner, deps.now());
+  if (!root) return { kind: "ask", root: await prepareRoot(deps, owner, launcher) };
+
+  const nonce = deps.randomNonce?.() ?? randomNonce();
+  const issuedAt = isoSeconds(deps.now());
+  const message = ["tinycloud.site launch list v1", `root: ${root.nonce}`, `nonce: ${nonce}`, `issued: ${issuedAt}`].join("\n");
+  const signature = toBase64Url(ed25519.sign(utf8(message), fromBase64Url(launcher.d)));
+  const answer = await request<{ sites?: unknown; error?: string }>(deps, "/api/v1/launch/sites", { root, nonce, issuedAt, signature });
+  if (answer.status === 200 && Array.isArray(answer.json.sites)) {
+    return { kind: "sites", sites: answer.json.sites.map(ownSiteOf).filter((site): site is OwnSite => site !== null) };
+  }
+  if (answer.status === 401 && answer.json.error?.startsWith("launch_root")) {
+    // No longer accepted (expired, or from before One could list sites): ask for a new one.
+    const bare = { d: launcher.d, did: launcher.did };
+    saveLauncher(deps, owner, bare);
+    return { kind: "ask", root: await prepareRoot(deps, owner, bare) };
+  }
+  throw new SiteLaunchError("failed");
+}
+
+/** Asks the account once, in OpenKey, to let One list its sites and open its gated sites. Both then go straight through. */
 export async function allowOwnSites(tcw: SiteLaunchTcw, prepared: PreparedRoot, deps: SiteLaunchDeps): Promise<void> {
   const owner = ownerOf(tcw);
   const launcher = readLauncher(deps, owner);

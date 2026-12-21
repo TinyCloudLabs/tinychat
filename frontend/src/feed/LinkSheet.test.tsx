@@ -113,7 +113,7 @@ test("marks the iframe container data-vaul-no-drag and shows a slow-frame hint a
   }
 });
 
-test("a tinycloud.site link offers to open with the person's TinyCloud, and leads to Open a site with its address", async () => {
+test("a tinycloud.site link offers to open with the person's TinyCloud, and leads to Your sites with its address", async () => {
   restore = installDom();
   (window as unknown as HappyWindow).happyDOM.settings.disableIframePageLoading = true;
   const host = document.createElement("div");
@@ -123,7 +123,7 @@ test("a tinycloud.site link offers to open with the person's TinyCloud, and lead
   await click(host.querySelector("a")!);
   const open = [...sheet()!.querySelectorAll("a")].find((a) => a.textContent === "Open with your TinyCloud")!;
   const to = new URL(open.getAttribute("href")!, "https://tinycloud.one");
-  expect(to.pathname).toBe("/chat/apps/site");
+  expect(to.pathname).toBe("/chat/apps/sites");
   expect(to.searchParams.get("site")).toBe("notes.tinycloud.site/day?d=1");
   await click(open);
   expect(sheet()).toBeNull();

@@ -16,7 +16,7 @@ import { ONE_APPS, appRoute, appTarget, appUrl, framedApp, framesAppHere, type O
 import { useListedApps, type ListedAppsReader } from "@/apps/listedApps";
 import { PlatformContext } from "@/lib/platform";
 import { useSizeClass } from "@/lib/sizeClass";
-import { APP_CAPTIONS, CONNECTORS_NAME } from "@/apps/strings";
+import { APP_CAPTIONS, CONNECTORS_NAME, OPEN_SITE_TITLE } from "@/apps/strings";
 import { PAGE_COLUMN, PageHeader } from "@/shell/PageHeader";
 import { NAV_APP_IDS } from "@/shell/navApps";
 import { ONE_ADD_APP_ENABLED, ONE_APPS_ENABLED, ONE_NAV_ENABLED, appPinId, useNavPins, type PinId } from "@/shell/navPins";
@@ -63,12 +63,14 @@ export function gridTiles(pendingMeetings: number, apps: readonly OneApp[] = ONE
     };
   });
   tiles.push({ pin: "connectors", name: CONNECTORS_NAME, caption: APP_CAPTIONS.connectors, glyph: "connectors", path: PATHS.connectors, pending: pendingMeetings });
+  tiles.push({ name: OPEN_SITE_TITLE, caption: APP_CAPTIONS.sites, glyph: "sites", path: PATHS.sites });
   return tiles;
 }
 
 /** The grid on a phone: pinned apps first (in grid order), so a pinned app is one tap away; the rest keep their order. */
 export function pinnedFirst(tiles: readonly GridTile[], pins: readonly PinId[]): GridTile[] {
-  return [...tiles.filter((tile) => pins.includes(tile.pin)), ...tiles.filter((tile) => !pins.includes(tile.pin))];
+  const pinned = (tile: GridTile) => tile.pin !== undefined && pins.includes(tile.pin);
+  return [...tiles.filter(pinned), ...tiles.filter((tile) => !pinned(tile))];
 }
 
 function OneAppsPage({ accountDid, pendingMeetings, tcw }: { accountDid: string | null; pendingMeetings: number; tcw: ListedAppsReader | null }) {
@@ -87,7 +89,6 @@ function OneAppsPage({ accountDid, pendingMeetings, tcw }: { accountDid: string 
         onPin={pin}
         onUnpin={unpin}
         addApp={ONE_ADD_APP_ENABLED}
-        openSite
       />
     );
   }

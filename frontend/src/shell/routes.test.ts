@@ -179,5 +179,5 @@ describe("App routes through shell/routes.ts", () => {
 });
 
 test("Open a site is its own screen under Apps, not an app called site", () => {
-  expect(screenFor(PATHS.openSite)).toEqual({ id: "openSite", destination: "apps", noteId: null });
+  expect(screenFor(PATHS.sites)).toEqual({ id: "sites", destination: "apps", noteId: null });
 });
