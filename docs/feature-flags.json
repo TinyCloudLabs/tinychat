@@ -63,8 +63,8 @@
       "surface": "docker-compose.phala.yml, bots/docker-compose.phala.yml",
       "prodState": "off",
       "owner": "Clarissa",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Courier serves only accounts listed by address in BOTS_TEST_ACCOUNTS, and production now uses *. Turn on once Courier supports the * list."
+      "targetFlipDate": "2026-12-31",
+      "reason": "Turn on once Courier serves the * account list (production BOTS_TEST_ACCOUNTS is *) and the gateway uses the current Courier release. Until then the switch would show Courier setup to everyone while serving nobody."
     },
     {
       "name": "VITE_ONE_ADD_APP",
@@ -85,10 +85,10 @@
     {
       "name": "ACCOUNT_ERASE_ENABLED",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "In-app account deletion flow; confirm production flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment (production-api variable)."
     },
     {
       "name": "MEETING_CONTENT_RETRIEVAL_ENABLED",
@@ -109,10 +109,10 @@
     {
       "name": "EXO_CAPABILITIES_ENABLED",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Exo capability sync mailbox unset in production; confirm flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment (production-api variable); mounts /api/exo/v1."
     },
     {
       "name": "CONNECTOR_WEBHOOKS_ENABLED",
@@ -151,8 +151,8 @@
       "surface": "frontend/.env.example",
       "prodState": "off",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Feed rule approval UI gated on runtime enforcer; confirm target flip-on date."
+      "targetFlipDate": "2027-01-07",
+      "reason": "Turn on once the runtime applies an approved Feed rule and enforces its floor. Until then approving a rule would do nothing."
     },
     {
       "name": "GOOGLE_MEET_OAUTH_ENABLED",
