@@ -501,6 +501,9 @@ test('release cycle: betas with one web/desktop version, the Release stable PR, 
   const stableDispatch = step('dispatch.mjs', ['--channel', 'stable', '--tags', 'exo-desktop@0.2.0 @tinychat/frontend@0.2.0 @tinychat/backend@0.1.1', '--dry-run']);
   assert.match(stableDispatch, /^gh workflow run deploy-production\.yml --repo \S+ --ref main -f tag=@tinychat\/backend@0\.1\.1 -f backend=true -f web=true$/m);
   assert.match(stableDispatch, /^gh workflow run desktop-release\.yml --repo \S+ --ref main -f tag=exo-desktop@0\.2\.0$/m);
+  assert.match(stableDispatch, /^gh workflow run ios-testflight\.yml --repo \S+ --ref main -f mode=upload -f tag=@tinychat\/frontend@0\.2\.0$/m);
+  assert.match(stableDispatch, /^gh workflow run mobile-release-android\.yml --repo \S+ --ref main -f tag=@tinychat\/frontend@0\.2\.0$/m);
+  assert.equal(stableDispatch.match(/^gh workflow run /gm).length, 4, 'desktop, production, TestFlight and Play internal testing');
   assert.match(step('stable-pr.mjs', ['--body', body]), /^open=false$/m);
 
   // The next change starts a new beta cycle from the stable versions.
@@ -585,6 +588,8 @@ test('frontend+desktop stable promotion leaves backend prerelease pending', {
   assert.match(dispatch, /^gh workflow run deploy-production\.yml .* -f tag=@tinychat\/frontend@0\.11\.2 -f backend=false -f web=true$/m);
   assert.doesNotMatch(dispatch, /@tinychat\/backend@/);
   assert.match(dispatch, /^gh workflow run desktop-release\.yml .* -f tag=exo-desktop@0\.11\.2$/m);
+  assert.match(dispatch, /^gh workflow run ios-testflight\.yml .* --ref main -f mode=upload -f tag=@tinychat\/frontend@0\.11\.2$/m);
+  assert.match(dispatch, /^gh workflow run mobile-release-android\.yml .* --ref main -f tag=@tinychat\/frontend@0\.11\.2$/m);
 
   assert.match(step('stable-pr.mjs', ['--body', body]), /^open=true$/m);
   assert.deepEqual(JSON.parse(git(root, 'show', 'release/stable:.changeset/release-stable.json')), {
@@ -621,6 +626,42 @@ test('planDispatches deploys production only for stable tags, backend then web',
   assert.deepEqual(deploys('beta', ['@tinychat/frontend@0.2.0-beta.1', '@tinychat/backend@0.1.1-beta.0']), []);
   assert.deepEqual(deploys('none', ['exo-desktop@0.1.0', '@tinychat/frontend@0.1.0', '@tinychat/backend@0.1.0']), []);
   assert.throws(() => planDispatches({ channel: 'rc', tags: [] }), /Unknown release channel/);
+});
+
+// Mobile: TestFlight and Play internal testing for every new stable @tinychat/frontend tag, from main, on that tag.
+test('planDispatches starts TestFlight and Play internal testing for a new stable web tag only', () => {
+  const mobile = (channel, tags) => planDispatches({ channel, tags })
+    .filter(({ workflow }) => ['ios-testflight.yml', 'mobile-release-android.yml'].includes(workflow));
+  assert.deepEqual(mobile('stable', ['exo-desktop@0.2.0', '@tinychat/frontend@0.2.0', '@tinychat/backend@0.1.1']), [
+    { workflow: 'ios-testflight.yml', ref: 'main', inputs: { mode: 'upload', tag: '@tinychat/frontend@0.2.0' }, tags: ['@tinychat/frontend@0.2.0'] },
+    { workflow: 'mobile-release-android.yml', ref: 'main', inputs: { tag: '@tinychat/frontend@0.2.0' }, tags: ['@tinychat/frontend@0.2.0'] },
+  ]);
+  assert.deepEqual(mobile('stable', ['exo-desktop@0.11.2', '@tinychat/frontend@0.11.2']).map(({ workflow, inputs }) => `${workflow} ${JSON.stringify(inputs)}`), [
+    'ios-testflight.yml {"mode":"upload","tag":"@tinychat/frontend@0.11.2"}',
+    'mobile-release-android.yml {"tag":"@tinychat/frontend@0.11.2"}',
+  ]);
+  // The four stable targets of one web/desktop release, in dispatch order.
+  assert.deepEqual(planDispatches({ channel: 'stable', tags: ['exo-desktop@0.3.0', '@tinychat/frontend@0.3.0'] }).map(({ workflow }) => workflow),
+    ['desktop-release.yml', 'deploy-production.yml', 'ios-testflight.yml', 'mobile-release-android.yml']);
+  // Backend-only stable runs, betas and the 0.1.0 baseline (channel "none") start no mobile release.
+  assert.deepEqual(mobile('stable', ['@tinychat/backend@0.1.2']), []);
+  assert.deepEqual(mobile('stable', ['@tinychat/backend@0.1.2', '@tinychat/frontend@0.3.0-beta.1']), []);
+  assert.deepEqual(mobile('beta', ['exo-desktop@0.3.0-beta.1', '@tinychat/frontend@0.3.0-beta.1', '@tinychat/backend@0.1.2-beta.0']), []);
+  assert.deepEqual(mobile('none', ['exo-desktop@0.1.0', '@tinychat/frontend@0.1.0', '@tinychat/backend@0.1.0']), []);
+});
+
+test('dispatch.mjs starts the mobile releases on main with the stable web tag', t => {
+  const root = tagRepo(t);
+  const stable = commitAll(root, 'versions');
+  for (const name of ['exo-desktop@0.2.0', '@tinychat/frontend@0.2.0']) git(root, 'tag', '-a', name, '-m', name, stable);
+  const result = run('dispatch.mjs', ['--root', root, '--channel', 'stable', '--tags', 'exo-desktop@0.2.0 @tinychat/frontend@0.2.0', '--dry-run']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^gh workflow run ios-testflight\.yml --repo \S+ --ref main -f mode=upload -f tag=@tinychat\/frontend@0\.2\.0$/m);
+  assert.match(result.stdout, /^gh workflow run mobile-release-android\.yml --repo \S+ --ref main -f tag=@tinychat\/frontend@0\.2\.0$/m);
+  // A web tag that does not exist stops every dispatch.
+  const missing = run('dispatch.mjs', ['--root', root, '--channel', 'stable', '--tags', '@tinychat/frontend@0.2.1', '--dry-run']);
+  assert.notEqual(missing.status, 0);
+  assert.doesNotMatch(missing.stdout, /gh workflow run/);
 });
 
 test('dispatch.mjs refuses a production deploy whose stable tags are on different commits', t => {
@@ -1752,6 +1793,7 @@ const PROJECT_CODE = /\bbunx?\b|setup-bun|setup-node|\bnpm\b|\bnpx\b|gradlew|\bc
 test('TestFlight: secrets only in tooling-only jobs, the archive built with none, and exactly the verified .ipa uploaded', () => {
   const testflight = read(repo, '.github/workflows/ios-testflight.yml');
   assert.match(triggers('.github/workflows/ios-testflight.yml'), /^ {2}workflow_dispatch:\n {4}inputs:\n {6}mode:/m);
+  assert.match(triggers('.github/workflows/ios-testflight.yml'), /\n {6}tag:\n(?: {8}.*\n)*? {8}type: string\n {8}default: ""\n/);
   assert.doesNotMatch(triggers('.github/workflows/ios-testflight.yml'), /^\s+(push|pull_request|schedule|workflow_run):/m);
   assert.deepEqual(jobIds(testflight), ['plan', 'build', 'report']);
   const plan = jobText(testflight, 'plan');
@@ -1760,20 +1802,39 @@ test('TestFlight: secrets only in tooling-only jobs, the archive built with none
   assert.match(plan, /EXPECTED: \$\{\{ github\.repository \}\}\/\.github\/workflows\/ios-testflight\.yml@refs\/heads\/main/);
   assert.match(plan, /if \[ "\$GITHUB_REF" != refs\/heads\/main \] \|\| \[ "\$WORKFLOW_REF" != "\$EXPECTED" \]; then/);
   assert.ok(plan.indexOf('Require the TestFlight workflow from main') < plan.indexOf('scripts/release/ios-signing.sh check'));
-  assert.match(stepNamed(plan, 'Check out the release tooling'), /ref: \$\{\{ github\.workflow_sha \}\}\n\s+sparse-checkout: scripts\/release\n\s+persist-credentials: false/);
+  assert.match(stepNamed(plan, 'Check out the release tooling'), /ref: \$\{\{ github\.workflow_sha \}\}\n\s+sparse-checkout: scripts\/release\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
+  // The target commit is resolved, with no secret, before the secrets are checked; build and sign use only it.
+  const planOrder = ['Require the TestFlight workflow from main', 'Check out the release tooling', 'Resolve target commit', 'Check the ios-release secrets']
+    .map(name => plan.indexOf(`- name: ${name}\n`));
+  assert.ok(planOrder.every(index => index !== -1), `plan steps: ${planOrder}`);
+  assert.deepEqual([...planOrder].sort((a, b) => a - b), planOrder);
+  const resolveStep = stepNamed(plan, 'Resolve target commit');
+  assert.match(resolveStep, /\n\s+id: target\n/);
+  assert.match(resolveStep, /\n\s+TAG: \$\{\{ inputs\.tag \}\}\n/);
+  assert.match(resolveStep, /run: scripts\/release\/mobile-release-target\.sh resolve "\$TAG"\n/);
+  assert.doesNotMatch(resolveStep, /secrets\.|vars\./);
+  assert.ok(plan.indexOf('${{ secrets.') > plan.indexOf('- name: Resolve target commit\n'), 'no secret is referenced before the target is resolved');
+  for (const output of ['sha', 'version', 'short-version']) assert.match(plan, new RegExp(`\\n {6}${output}: \\$\\{\\{ steps\\.target\\.outputs\\.${output} \\}\\}\\n`));
+  assert.deepEqual([...new Set(withoutComments(plan).match(/[\w./-]*scripts\/release\/[\w.-]+/g))], ['scripts/release/mobile-release-target.sh', 'scripts/release/ios-signing.sh']);
   assert.doesNotMatch(withoutComments(plan), PROJECT_CODE);
-  assert.match(testflight, / {2}build:\n(?:.*\n)*?\s+needs: plan\n\s+uses: \.\/\.github\/workflows\/ios-build\.yml\n(?:\s+#.*\n)*\s+secrets: inherit\n\s+with:\n(?:.*\n){1}\s+sign: true\n/);
+  assert.match(testflight, / {2}build:\n(?:.*\n)*?\s+needs: plan\n\s+uses: \.\/\.github\/workflows\/ios-build\.yml\n(?:\s+#.*\n)*\s+secrets: inherit\n\s+with:\n\s+ref: \$\{\{ needs\.plan\.outputs\.sha \}\}\n\s+tag: \$\{\{ inputs\.tag \}\}\n\s+build-number: \$\{\{ github\.run_number \}\}\n\s+sign: true\n\s+mode: \$\{\{ inputs\.mode \}\}\n/);
   // Environment secrets reach a called workflow only through `secrets: inherit`; only the build call passes them.
   assert.equal((testflight.match(/secrets: inherit/g) ?? []).length, 1);
 
   const build = read(repo, '.github/workflows/ios-build.yml');
   assert.match(triggers('.github/workflows/ios-build.yml'), /^ {2}workflow_call:/m);
+  for (const input of ['ref', 'tag']) {
+    assert.match(triggers('.github/workflows/ios-build.yml'), new RegExp(`\\n {6}${input}:\\n(?: {8}.*\\n)*? {8}type: string\\n {8}default: ""\\n`), input);
+  }
   assert.deepEqual(jobIds(build), ['archive', 'sign']);
   assert.doesNotMatch(build, /continue-on-error|DEVELOPMENT_TEAM|secrets: inherit/);
 
   // The archive job: every build script, never an environment or a secret.
   const archive = jobText(build, 'archive');
   assert.doesNotMatch(withoutComments(archive), /environment:|secrets\.|vars\./);
+  // The archive is of the target commit; an empty ref (CI) keeps the default checkout.
+  assert.equal((archive.match(/uses: actions\/checkout@/g) ?? []).length, 1);
+  assert.match(archive, /uses: actions\/checkout@[0-9a-f]{40} # v\S+\n\s+with:\n\s+ref: \$\{\{ inputs\.ref \}\}\n\s+persist-credentials: false\n/);
   const archiveOrder = ['Install JS deps', 'Build workspace packages and the production frontend', 'Sync Capacitor', 'Bundle versions',
     'Archive Exo for iOS', 'Check the archive', 'Package the archive', 'Hand the archive to the sign job'].map(name => archive.indexOf(`- name: ${name}\n`));
   assert.ok(archiveOrder.every(index => index !== -1), `archive steps: ${archiveOrder}`);
@@ -1790,9 +1851,9 @@ test('TestFlight: secrets only in tooling-only jobs, the archive built with none
   assert.match(sign, /\n {4}needs: archive\n/);
   assert.match(sign, /environment: \$\{\{ inputs\.sign && 'ios-release' \|\| '' \}\}/);
   assert.equal((sign.match(/uses: actions\/checkout@/g) ?? []).length, 1);
-  assert.match(stepNamed(sign, 'Check out the release tooling'), /ref: \$\{\{ github\.workflow_sha \}\}\n\s+sparse-checkout: scripts\/release\n(?:.*\n)?\s+persist-credentials: false/);
+  assert.match(stepNamed(sign, 'Check out the release tooling'), /ref: \$\{\{ github\.workflow_sha \}\}\n\s+sparse-checkout: scripts\/release\n\s+fetch-depth: \$\{\{ inputs\.sign && '0' \|\| '1' \}\}\n\s+persist-credentials: false/);
   assert.doesNotMatch(withoutComments(sign), PROJECT_CODE);
-  assert.deepEqual([...new Set(withoutComments(sign).match(/[\w./-]*scripts\/release\/[\w.-]+/g))], ['scripts/release/ios-signing.sh']);
+  assert.deepEqual([...new Set(withoutComments(sign).match(/[\w./-]*scripts\/release\/[\w.-]+/g))], ['scripts/release/mobile-release-target.sh', 'scripts/release/ios-signing.sh']);
   assert.doesNotMatch(sign, /upload-artifact|\btee\b/, 'neither the .ipa nor a signing log becomes a public artifact');
   const signOrder = ['Check out the release tooling', 'Verify signing provenance', 'Check signing secrets', 'Download the archive', 'Unpack the archive',
     'Write the App Store Connect API key', 'Create a temporary keychain', 'Export and sign for the App Store', 'Verify the App Store signature',
@@ -1804,9 +1865,19 @@ test('TestFlight: secrets only in tooling-only jobs, the archive built with none
     assert.match(step, /\n\s+if: inputs\.sign(?: && inputs\.mode == '(?:upload|validate)')?\n/, step.split('\n')[0]);
   }
   const provenance = stepNamed(sign, 'Verify signing provenance');
-  assert.match(provenance, /git merge-base --is-ancestor "\$WORKFLOW_SHA" origin\/main/);
-  assert.match(provenance, /git merge-base --is-ancestor "\$GITHUB_SHA" origin\/main/);
+  assert.match(provenance, /\n\s+id: provenance\n\s+if: inputs\.sign\n/);
   assert.match(provenance, /EXPECTED: \$\{\{ github\.repository \}\}\/\.github\/workflows\/ios-testflight\.yml@refs\/heads\/main/);
+  assert.match(provenance, /WORKFLOW_SHA: \$\{\{ github\.workflow_sha \}\}\n/);
+  assert.match(provenance, /BUILD_REF: \$\{\{ inputs\.ref \|\| github\.sha \}\}\n/);
+  assert.match(provenance, /TAG: \$\{\{ inputs\.tag \}\}\n/);
+  assert.match(provenance, /if \[ "\$GITHUB_EVENT_NAME" != workflow_dispatch \] \|\| \[ "\$GITHUB_REF" != refs\/heads\/main \] \|\| \[ "\$WORKFLOW_REF" != "\$EXPECTED" \]; then/);
+  assert.match(provenance, /case "\$MODE" in upload \| validate\) ;; \*\) fail /);
+  assert.match(provenance, /\n\s+scripts\/release\/mobile-release-target\.sh verify "\$BUILD_REF" "\$TAG"\n/);
+  // The archive job's version is only a string: a signed build must report the verified commit's version.
+  const unpack = stepNamed(sign, 'Unpack the archive');
+  assert.match(unpack, /TARGET_SHORT_VERSION: \$\{\{ steps\.provenance\.outputs\.short-version \}\}\n/);
+  assert.match(unpack, /SIGN: \$\{\{ inputs\.sign \}\}\n/);
+  assert.match(unpack, /if \[ "\$SIGN" = true \] && \{ \[ -z "\$TARGET_SHORT_VERSION" \] \|\| \[ "\$SHORT_VERSION" != "\$TARGET_SHORT_VERSION" \]; \}; then\n\s+fail /);
 
   // One export (destination export, team from ExportOptions), and the upload sends that verified .ipa itself.
   assert.equal((withoutComments(build).match(/xcodebuild -exportArchive/g) ?? []).length, 1);
@@ -1864,8 +1935,9 @@ test('Android: the upload key only in tooling-only jobs, an unsigned build witho
   const rel = '.github/workflows/mobile-release-android.yml';
   const workflow = read(repo, rel);
   const on = triggers(rel);
-  assert.match(on, /^ {2}workflow_dispatch:\n/m);
+  assert.match(on, /^ {2}workflow_dispatch:\n {4}inputs:\n {6}tag:\n(?: {8}.*\n)*? {8}type: string\n {8}default: ""\n/m);
   assert.match(on, /^ {2}pull_request:\n/m);
+  assert.match(on, /\n {6}- "scripts\/release\/mobile-release-target\.sh"\n/);
   assert.doesNotMatch(on, /^ {2}(push|pull_request_target|workflow_run):/m);
   assert.doesNotMatch(workflow, /continue-on-error|secrets: inherit/);
   assert.deepEqual(jobIds(workflow), ['plan', 'build', 'sign']);
@@ -1880,6 +1952,19 @@ test('Android: the upload key only in tooling-only jobs, an unsigned build witho
   assert.match(plan, /EXPECTED: \$\{\{ github\.repository \}\}\/\.github\/workflows\/mobile-release-android\.yml@refs\/heads\/main/);
   assert.match(plan, /if \[ "\$GITHUB_REF" != refs\/heads\/main \] \|\| \[ "\$WORKFLOW_REF" != "\$EXPECTED" \]; then/);
   assert.ok(plan.indexOf('Require the release workflow from main') < plan.indexOf('${{ github.event_name == \'workflow_dispatch\' && secrets.'));
+  assert.match(stepNamed(plan, 'Check out the release tooling'), /ref: \$\{\{ github\.workflow_sha \}\}\n\s+sparse-checkout: scripts\/release\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
+  const planOrder = ['Require the release workflow from main', 'Check out the release tooling', 'Resolve target commit', 'Check signing secrets', 'Check the Play service account']
+    .map(name => plan.indexOf(`- name: ${name}\n`));
+  assert.ok(planOrder.every(index => index !== -1), `plan steps: ${planOrder}`);
+  assert.deepEqual([...planOrder].sort((a, b) => a - b), planOrder);
+  const resolveStep = stepNamed(plan, 'Resolve target commit');
+  assert.match(resolveStep, /\n\s+id: target\n/);
+  assert.match(resolveStep, /\n\s+TAG: \$\{\{ inputs\.tag \}\}\n/);
+  assert.match(resolveStep, /run: scripts\/release\/mobile-release-target\.sh resolve "\$TAG"\n/);
+  assert.doesNotMatch(resolveStep, /secrets\.|vars\./);
+  assert.ok(plan.indexOf('secrets.') > plan.indexOf('- name: Resolve target commit\n'), 'no secret is referenced before the target is resolved');
+  for (const output of ['sha', 'version']) assert.match(plan, new RegExp(`\\n {6}${output}: \\$\\{\\{ steps\\.target\\.outputs\\.${output} \\}\\}\\n`));
+  assert.deepEqual([...new Set(withoutComments(plan).match(/[\w./-]*scripts\/release\/[\w.-]+/g))], ['scripts/release/mobile-release-target.sh', 'scripts/release/android-signing.sh']);
   assert.match(stepNamed(plan, 'Check signing secrets'), /run: scripts\/release\/android-signing\.sh check\n/);
   assert.match(stepNamed(plan, 'Check signing secrets'), /vars\.ANDROID_UPLOAD_CERT_SHA256/);
   assert.match(stepNamed(plan, 'Check the Play service account'), /secrets\.PLAY_SERVICE_ACCOUNT_JSON/);
@@ -1890,6 +1975,9 @@ test('Android: the upload key only in tooling-only jobs, an unsigned build witho
   assert.match(build, /\n {4}needs: plan\n/);
   assert.match(build, /needs\.plan\.result == 'success' \|\| \(github\.event_name == 'pull_request' && needs\.plan\.result == 'skipped'\)/);
   assert.doesNotMatch(withoutComments(build), /environment:|secrets\.|vars\.|keytool|jarsigner|apksigner|ANDROID_KEY/);
+  // Releases build the commit plan resolved; PR rehearsals keep the default checkout.
+  assert.equal((build.match(/uses: actions\/checkout@/g) ?? []).length, 1);
+  assert.match(build, /uses: actions\/checkout@[0-9a-f]{40} # v\S+\n\s+with:\n\s+ref: \$\{\{ github\.event_name == 'workflow_dispatch' && needs\.plan\.outputs\.sha \|\| '' \}\}\n\s+persist-credentials: false\n/);
   const gradle = stepNamed(build, 'Build the unsigned AAB and APK');
   assert.match(gradle, /EXO_UNSIGNED_RELEASE: "true"/);
   assert.match(gradle, /run: \.\/gradlew --no-daemon bundleRelease assembleRelease --console=plain/);
@@ -1898,14 +1986,25 @@ test('Android: the upload key only in tooling-only jobs, an unsigned build witho
 
   // The sign job: android-release only for releases, its one checkout is the release tooling, no project code.
   const sign = jobText(workflow, 'sign');
-  assert.match(sign, /\n {4}needs: build\n/);
-  assert.match(sign, /\n {4}if: \$\{\{ !cancelled\(\) && needs\.build\.result == 'success' \}\}\n/);
+  assert.match(sign, /\n {4}needs: \[plan, build\]\n/);
+  assert.match(sign, /\n {4}if: \$\{\{ !cancelled\(\) && needs\.build\.result == 'success' && \(needs\.plan\.result == 'success' \|\| \(github\.event_name == 'pull_request' && needs\.plan\.result == 'skipped'\)\) \}\}\n/);
   assert.match(sign, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && 'android-release' \|\| '' \}\}/);
   assert.equal((sign.match(/uses: actions\/checkout@/g) ?? []).length, 1);
-  assert.match(stepNamed(sign, 'Check out the release tooling'), /ref: \$\{\{ github\.workflow_sha \}\}\n\s+sparse-checkout: scripts\/release\n\s+persist-credentials: false/);
+  assert.match(stepNamed(sign, 'Check out the release tooling'), /ref: \$\{\{ github\.workflow_sha \}\}\n\s+sparse-checkout: scripts\/release\n\s+fetch-depth: \$\{\{ github\.event_name == 'workflow_dispatch' && '0' \|\| '1' \}\}\n\s+persist-credentials: false/);
   assert.doesNotMatch(withoutComments(sign), PROJECT_CODE);
-  assert.deepEqual([...new Set(withoutComments(sign).match(/[\w./-]*scripts\/release\/[\w.-]+/g))], ['scripts/release/android-signing.sh', 'scripts/release/verify-android-release.sh']);
-  const order = ['Require the release workflow from main', 'Check out the release tooling', 'Download the unsigned build', 'Version',
+  assert.deepEqual([...new Set(withoutComments(sign).match(/[\w./-]*scripts\/release\/[\w.-]+/g))], ['scripts/release/mobile-release-target.sh', 'scripts/release/android-signing.sh', 'scripts/release/verify-android-release.sh']);
+  // Before any secret: the target commit is checked again, and the build's version must be the verified commit's.
+  const provenance = stepNamed(sign, 'Verify target provenance');
+  assert.match(provenance, /\n\s+id: provenance\n\s+if: env\.RELEASE == 'true'\n/);
+  assert.match(provenance, /BUILD_REF: \$\{\{ needs\.plan\.outputs\.sha \}\}\n/);
+  assert.match(provenance, /TAG: \$\{\{ inputs\.tag \}\}\n/);
+  assert.match(provenance, /WORKFLOW_SHA: \$\{\{ github\.workflow_sha \}\}\n/);
+  assert.match(provenance, /run: scripts\/release\/mobile-release-target\.sh verify "\$BUILD_REF" "\$TAG"\n/);
+  assert.ok(sign.indexOf('secrets.') > sign.indexOf('- name: Verify target provenance\n'), 'no secret is referenced before the provenance check');
+  const versionStep = stepNamed(sign, 'Version');
+  assert.match(versionStep, /TARGET_VERSION: \$\{\{ steps\.provenance\.outputs\.version \}\}\n/);
+  assert.match(versionStep, /if \[ "\$RELEASE" = true \] && \{ \[ -z "\$TARGET_VERSION" \] \|\| \[ "\$NAME" != "\$TARGET_VERSION" \]; \}; then\n\s+echo "::error::/);
+  const order = ['Require the release workflow from main', 'Check out the release tooling', 'Verify target provenance', 'Download the unsigned build', 'Version',
     'Sign the AAB and APK', 'Verify the signed AAB and APK', 'Name the release files', 'Upload AAB + APK'].map(name => sign.indexOf(`- name: ${name}\n`));
   assert.ok(order.every(index => index !== -1), `steps: ${order}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'main is checked first; verification passes before anything is uploaded');
@@ -1994,6 +2093,143 @@ test('android-signing.sh check names what is missing; sign refuses a key that is
   assert.match(wrong.stdout, /::error::the keystore's certificate is [0-9a-f]{64}, not the pinned upload certificate (?:ab){32} \(ANDROID_UPLOAD_CERT_SHA256\)\. Refusing to sign\./);
   assert.equal(existsSync(join(dir, 'signed')), false, 'nothing is signed');
   assert.match(signing({ ...key, ANDROID_KEYSTORE_PASSWORD: 'wrong' }, ...args).stdout, /::error::cannot open key ANDROID_KEY_ALIAS in the keystore/);
+});
+
+// mobile-release-target.sh: the commit a TestFlight or Play internal testing run builds and signs. An origin with a
+// stable and a beta release tag on main, a later untagged main commit, a tag off main and a tag whose
+// frontend/package.json is another version; the release tooling checkout is a clone of it.
+function mobileTargetRepo(t) {
+  const origin = tempDir(t);
+  initRepo(origin);
+  const frontend = version => write(origin, 'frontend/package.json', `${JSON.stringify({ name: '@tinychat/frontend', version, private: true }, null, 2)}\n`);
+  frontend('0.3.0-beta.2');
+  const beta = commitAll(origin, 'chore(release): beta versions');
+  git(origin, 'tag', '-a', '@tinychat/frontend@0.3.0-beta.2', '-m', 'beta', beta);
+  frontend('0.3.0');
+  const stable = commitAll(origin, 'chore(release): stable versions');
+  git(origin, 'tag', '-a', '@tinychat/frontend@0.3.0', '-m', 'stable', stable);
+  git(origin, 'tag', '-a', '@tinychat/frontend@0.3.1', '-m', 'wrong version', stable);
+  write(origin, 'README.md', 'later\n');
+  const later = commitAll(origin, 'later main work');
+  git(origin, 'checkout', '-q', '-b', 'feature');
+  frontend('0.4.0');
+  const off = commitAll(origin, 'off main');
+  git(origin, 'tag', '-a', '@tinychat/frontend@0.4.0', '-m', 'off main', off);
+  git(origin, 'checkout', '-q', 'main');
+  const renamed = tempDir(t);
+  initRepo(renamed);
+  write(renamed, 'frontend/package.json', '{"name":"@tinychat/web","version":"0.3.0"}\n');
+  const other = commitAll(renamed, 'another package');
+  git(renamed, 'tag', '-a', '@tinychat/frontend@0.3.0', '-m', 'renamed', other);
+  const clone = join(tempDir(t), 'clone');
+  git(origin, 'clone', '-q', '--no-tags', '--single-branch', '--branch', 'main', origin, clone);
+  return { origin, renamed, clone, beta, stable, later, off, other };
+}
+const mobileTarget = (cwd, args, env = {}) => spawnSync('bash', [join(repo, 'scripts/release/mobile-release-target.sh'), ...args], {
+  cwd,
+  encoding: 'utf8',
+  env: { PATH: process.env.PATH, ...env },
+});
+const targetOutputs = text => Object.fromEntries(text.trim().split('\n').map(line => line.split('=')));
+
+test('mobile-release-target.sh resolve builds a release tag\'s commit of main, or the dispatched commit of main', t => {
+  const { origin, renamed, clone, beta, stable, later, off, other } = mobileTargetRepo(t);
+  const out = join(tempDir(t), 'output');
+  const resolve = (args, env = {}) => mobileTarget(clone, ['resolve', ...args], { GITHUB_OUTPUT: out, ...env });
+  const refused = (result, pattern) => {
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, new RegExp(`::error::${pattern}`));
+  };
+
+  // A stable tag: fetched with main into the tooling clone, which had no tags.
+  writeFileSync(out, '');
+  const ok = resolve(['@tinychat/frontend@0.3.0']);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.deepEqual(targetOutputs(read(out, '')), { sha: stable, version: '0.3.0', 'short-version': '0.3.0' });
+  assert.deepEqual(targetOutputs(ok.stdout), { sha: stable, version: '0.3.0', 'short-version': '0.3.0' });
+  const betaRun = resolve(['@tinychat/frontend@0.3.0-beta.2']);
+  assert.equal(betaRun.status, 0, betaRun.stdout + betaRun.stderr);
+  assert.deepEqual(targetOutputs(betaRun.stdout), { sha: beta, version: '0.3.0-beta.2', 'short-version': '0.3.0' });
+  // The local flags: another main ref, no fetch.
+  const local = mobileTarget(origin, ['resolve', '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch']);
+  assert.equal(local.status, 0, local.stdout + local.stderr);
+  assert.equal(targetOutputs(local.stdout).sha, stable);
+
+  // No tag (a manual dispatch): GITHUB_SHA, on main.
+  const manual = resolve([''], { GITHUB_SHA: later });
+  assert.equal(manual.status, 0, manual.stdout + manual.stderr);
+  assert.deepEqual(targetOutputs(manual.stdout), { sha: later, version: '0.3.0', 'short-version': '0.3.0' });
+  assert.equal(resolve([], { GITHUB_SHA: later }).status, 0);
+  refused(resolve([''], { GITHUB_SHA: later.slice(0, 12) }), 'GITHUB_SHA must be a full commit SHA');
+  refused(resolve([''], {}), 'GITHUB_SHA must be a full commit SHA');
+  refused(resolve([''], { GITHUB_SHA: off }), `commit ${off} is not on main \\(origin/main\\)`);
+  refused(resolve([''], { GITHUB_SHA: 'f'.repeat(40) }), `unknown commit ${'f'.repeat(40)}`);
+  refused(mobileTarget(origin, ['resolve', '', '--main', 'main', '--no-fetch'], { GITHUB_SHA: off }), `commit ${off} is not on main \\(main\\)`);
+
+  // Bad format, missing tag, off main, mismatched or foreign frontend/package.json.
+  for (const bad of ['exo-desktop@0.3.0', '@tinychat/frontend@0.3', '@tinychat/frontend@0.3.0-rc.1', '@tinychat/frontend@v0.3.0', '@tinychat/frontend@0.3.0 ', '--main']) {
+    assert.notEqual(resolve([bad]).status, 0, bad);
+  }
+  refused(resolve(['@tinychat/frontend@0.3.0-rc.1']), 'tag must be @tinychat/frontend@X\\.Y\\.Z or @tinychat/frontend@X\\.Y\\.Z-beta\\.N');
+  refused(resolve(['@tinychat/frontend@9.9.9']), 'cannot fetch main and @tinychat/frontend@9\\.9\\.9 from origin');
+  refused(mobileTarget(origin, ['resolve', '@tinychat/frontend@9.9.9', '--main', 'main', '--no-fetch']), 'no tag @tinychat/frontend@9\\.9\\.9');
+  refused(resolve(['@tinychat/frontend@0.4.0']), `commit of @tinychat/frontend@0\\.4\\.0 ${off} is not on main`);
+  refused(resolve(['@tinychat/frontend@0.3.1']), `frontend/package.json at ${stable} has version 0\\.3\\.0, not 0\\.3\\.1`);
+  refused(mobileTarget(renamed, ['resolve', '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch']), `frontend/package.json at ${other} is '@tinychat/web', not @tinychat/frontend`);
+  refused(mobileTarget(clone, ['resolve', '@tinychat/frontend@0.3.0', '--main', 'nope', '--no-fetch']), 'unknown main ref nope');
+  assert.equal(mobileTarget(clone, ['resolve', 'a', 'b']).status, 2);
+  assert.equal(mobileTarget(clone, ['nope']).status, 2);
+});
+
+test('mobile-release-target.sh verify signs only the tag\'s commit of main from a workflow commit of main', t => {
+  const { origin, renamed, clone, beta, stable, later, off, other } = mobileTargetRepo(t);
+  const verify = (args, env = {}) => mobileTarget(clone, ['verify', ...args], { WORKFLOW_SHA: later, ...env });
+  const refused = (result, pattern) => {
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, new RegExp(`::error::Refusing to sign: ${pattern}`));
+  };
+
+  const ok = verify([stable, '@tinychat/frontend@0.3.0']);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.deepEqual(targetOutputs(ok.stdout), { sha: stable, version: '0.3.0', 'short-version': '0.3.0' });
+  const betaRun = verify([beta, '@tinychat/frontend@0.3.0-beta.2']);
+  assert.equal(betaRun.status, 0, betaRun.stdout + betaRun.stderr);
+  assert.deepEqual(targetOutputs(betaRun.stdout), { sha: beta, version: '0.3.0-beta.2', 'short-version': '0.3.0' });
+  // Empty tag (a manual dispatch): the commit and its version only.
+  const manual = verify([later, '']);
+  assert.equal(manual.status, 0, manual.stdout + manual.stderr);
+  assert.deepEqual(targetOutputs(manual.stdout), { sha: later, version: '0.3.0', 'short-version': '0.3.0' });
+  const out = join(tempDir(t), 'output');
+  writeFileSync(out, '');
+  assert.equal(mobileTarget(origin, ['verify', stable, '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: later, GITHUB_OUTPUT: out }).status, 0);
+  assert.deepEqual(targetOutputs(read(out, '')), { sha: stable, version: '0.3.0', 'short-version': '0.3.0' });
+
+  refused(verify([stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: '' }), 'WORKFLOW_SHA must be the workflow\'s full commit SHA');
+  refused(verify([stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: later.slice(0, 12) }), 'WORKFLOW_SHA must be the workflow\'s full commit SHA');
+  refused(verify([stable.slice(0, 12), '@tinychat/frontend@0.3.0']), 'the build ref must be a full commit SHA');
+  refused(verify(['', '@tinychat/frontend@0.3.0']), 'the build ref must be a full commit SHA');
+  refused(verify([stable, 'exo-desktop@0.3.0']), 'tag must be @tinychat/frontend@X\\.Y\\.Z');
+  refused(verify([stable, '@tinychat/frontend@9.9.9']), 'cannot fetch main and @tinychat/frontend@9\\.9\\.9');
+  refused(mobileTarget(origin, ['verify', stable, '@tinychat/frontend@9.9.9', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: later }), 'no tag @tinychat/frontend@9\\.9\\.9');
+  // An off-main workflow commit or build commit, a tag on another commit, a mismatched or foreign package.json.
+  refused(mobileTarget(origin, ['verify', stable, '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: off }), `workflow commit ${off} is not on main`);
+  refused(verify([stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: off }), `workflow commit ${off} is not on main \\(origin/main\\)`);
+  refused(verify([stable, '@tinychat/frontend@0.3.0'], { WORKFLOW_SHA: 'f'.repeat(40) }), `unknown workflow commit ${'f'.repeat(40)}`);
+  refused(verify([off, '']), `build commit ${off} is not on main`);
+  refused(mobileTarget(origin, ['verify', off, '@tinychat/frontend@0.4.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: later }), `build commit ${off} is not on main`);
+  refused(verify([later, '@tinychat/frontend@0.3.0']), `@tinychat/frontend@0\\.3\\.0 points at ${stable}, not the build commit ${later}`);
+  refused(verify([stable, '@tinychat/frontend@0.3.1']), `frontend/package.json at ${stable} has version 0\\.3\\.0, not 0\\.3\\.1`);
+  refused(mobileTarget(renamed, ['verify', other, '@tinychat/frontend@0.3.0', '--main', 'main', '--no-fetch'], { WORKFLOW_SHA: other }), `frontend/package.json at ${other} is '@tinychat/web', not @tinychat/frontend`);
+  assert.equal(mobileTarget(clone, ['verify']).status, 2);
+});
+
+test('mobile-release-target.sh is bash, git and jq only, executable, and runs no project code', () => {
+  const rel = 'scripts/release/mobile-release-target.sh';
+  const script = read(repo, rel);
+  assert.match(script, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n|^#!\/usr\/bin\/env bash\n(?:#.*\n)*set -euo pipefail\n/);
+  assert.doesNotMatch(script, PROJECT_CODE);
+  assert.doesNotMatch(script, /\bnode\b|\bpython3?\b|\bcurl\b|\bgh\b|secrets\./);
+  assert.equal(git(repo, 'ls-files', '-s', rel).split(/\s+/)[0], '100755');
 });
 
 test('every workflow that runs the Gradle wrapper validates it first, runs it without a daemon, and the distribution is pinned', () => {

@@ -217,6 +217,39 @@ the WebView over DevTools, and has an end-to-end voice-note smoke test (`smoke-v
 its README for setup and gotchas: the `-no-window` mic trap, OpenKey email-code sign-in, and the
 Android `_` CNAME DNS issue (fixed in production, TC-513).
 
+## Stable releases (TestFlight and Play internal testing)
+
+Every stable release ships mobile with desktop and web. When the Release stable
+PR merges and `@tinychat/frontend` gets a new stable tag
+`@tinychat/frontend@X.Y.Z`, `.github/workflows/release.yml` dispatches, from
+`main`:
+
+- `ios-testflight.yml` with `mode=upload` and `tag=@tinychat/frontend@X.Y.Z`:
+  the iOS build of that tag's commit, uploaded to **TestFlight**;
+- `mobile-release-android.yml` with `tag=@tinychat/frontend@X.Y.Z`: the Android
+  build of that tag's commit, released to Play's **internal testing** track.
+
+Both stop at TestFlight and Play internal testing. Nothing is promoted to the
+public App Store or to Play production automatically; promote a build in App
+Store Connect or Play Console. Beta releases and backend-only stable releases
+dispatch neither workflow.
+
+`scripts/release/mobile-release-target.sh` pins each run to the tag's commit:
+the `plan` job resolves it (the tag must point at a commit of `main` whose
+`frontend/package.json` is `@tinychat/frontend` at the tag's version), the build
+job checks that commit out, and the signing job checks it again before any
+secret, together with the version the build reports.
+
+Manual dispatch works the same way; `-f tag=...` is optional. Without it, the
+run builds the dispatched commit of `main`:
+
+```sh
+gh workflow run ios-testflight.yml --ref main -f tag=@tinychat/frontend@X.Y.Z          # retry one release on TestFlight
+gh workflow run mobile-release-android.yml --ref main -f tag=@tinychat/frontend@X.Y.Z  # retry one release on Play internal testing
+gh workflow run ios-testflight.yml --ref main -f tag=@tinychat/frontend@X.Y.Z-beta.N   # a beta build (betas are manual)
+gh workflow run mobile-release-android.yml --ref main                                  # main's tip
+```
+
 ## Android release
 
 A release build bundles the production web app and is signed with the Play
@@ -287,17 +320,21 @@ out=app/build/outputs
 and APK (for sideloading):
 
 ```sh
-gh workflow run mobile-release-android.yml --ref main
+gh workflow run mobile-release-android.yml --ref main                                  # the dispatched commit of main
+gh workflow run mobile-release-android.yml --ref main -f tag=@tinychat/frontend@X.Y.Z  # that release tag's commit
 ```
+
+Every stable release dispatches it with the new `@tinychat/frontend` tag
+([Stable releases](#stable-releases-testflight-and-play-internal-testing)).
 
 The upload key is never on a runner that runs project or third-party build
 code:
 
 | Job | Environment | Runs | Holds |
 |---|---|---|---|
-| `plan` (releases only) | `android-release` | `android-signing.sh check` from the workflow commit; no build | the secrets, only to check they are set |
-| `build` | none | bun install, Vite, `cap sync`, Gradle (`EXO_UNSIGNED_RELEASE=true`) | nothing secret |
-| `sign` | `android-release` (releases) | only `scripts/release` checked out at the workflow commit: `android-signing.sh sign`, `verify-android-release.sh` | the upload key, for one step |
+| `plan` (releases only) | `android-release` | `mobile-release-target.sh resolve`, `android-signing.sh check` from the workflow commit; no build | the secrets, only to check they are set |
+| `build` | none | the target commit: bun install, Vite, `cap sync`, Gradle (`EXO_UNSIGNED_RELEASE=true`) | nothing secret |
+| `sign` | `android-release` (releases) | only `scripts/release` checked out at the workflow commit: `mobile-release-target.sh verify`, `android-signing.sh sign`, `verify-android-release.sh` | the upload key, for one step |
 
 - It runs only from `main`, in the `android-release` environment, which is the
   only place the upload key lives. It refuses any other ref, and the `plan` job
@@ -619,12 +656,15 @@ or analytics.
 
 ### iOS release (TestFlight)
 
-`.github/workflows/ios-testflight.yml` stays dormant until the Apple account
-exists. Dispatch it from `main` only:
+`.github/workflows/ios-testflight.yml` runs from `main` only. Every stable
+release dispatches it with `mode=upload` and the new `@tinychat/frontend` tag
+([Stable releases](#stable-releases-testflight-and-play-internal-testing)).
+Dispatch it by hand the same way:
 
 ```sh
 gh workflow run ios-testflight.yml --ref main -f mode=validate  # sign; App Store Connect validates, no upload
 gh workflow run ios-testflight.yml --ref main                   # sign and upload to TestFlight
+gh workflow run ios-testflight.yml --ref main -f tag=@tinychat/frontend@X.Y.Z  # upload that release tag's commit
 ```
 
 If an `ios-release` secret is missing, the plan job fails within seconds and
@@ -636,16 +676,18 @@ or third-party build code:
 
 | Job | Environment | Runs | Holds |
 |---|---|---|---|
-| `plan` (ios-testflight.yml) | `ios-release` | `ios-signing.sh check` from the workflow commit; no build | the secrets, only to check they are set |
-| `archive` | none | bun install, Vite, `cap sync`, `xcodebuild archive` (unsigned, no team) | nothing secret |
+| `plan` (ios-testflight.yml) | `ios-release` | `mobile-release-target.sh resolve`, `ios-signing.sh check` from the workflow commit; no build | the secrets, only to check they are set |
+| `archive` | none | the target commit: bun install, Vite, `cap sync`, `xcodebuild archive` (unsigned, no team) | nothing secret |
 | `sign` | `ios-release` | only `scripts/release` checked out at the workflow commit; `xcodebuild -exportArchive`, `ios-signing.sh verify-ipa`, `altool` | the API key and Team ID |
 
 1. The archive job archives without signing and with no secret anywhere,
    checks the archive and hands it to the sign job (ditto-zipped, a 3-day
    artifact; it is unsigned and built from public code).
 2. The sign job re-checks provenance (main's `ios-testflight.yml`, both the
-   workflow commit and the archived commit on `main`), checks the secrets,
-   unpacks the archive and writes the API key.
+   workflow commit and the archived commit on `main`, the tag pointing at the
+   archived commit, `mobile-release-target.sh verify`), checks the secrets,
+   unpacks the archive (its version must match the verified commit's) and
+   writes the API key.
 3. `xcodebuild -exportArchive -allowProvisioningUpdates` signs the app and its
    frameworks with Xcode's cloud-managed Apple Distribution certificate and an
    App Store profile, creating both on first use. The team comes from

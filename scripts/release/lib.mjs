@@ -51,6 +51,8 @@ export const BRANCH_STABLE = 'release/stable';
 export const BRANCH_PRODUCTION = 'production';
 export const PRODUCTION_WORKFLOW = 'deploy-production.yml';
 export const DESKTOP_RELEASE_WORKFLOW = 'desktop-release.yml';
+export const IOS_TESTFLIGHT_WORKFLOW = 'ios-testflight.yml';
+export const ANDROID_RELEASE_WORKFLOW = 'mobile-release-android.yml';
 export const STABLE_SCOPE_FRONTEND_DESKTOP = 'frontend-desktop';
 
 /** Split a `<name>@<version>` tag; names may be scoped (`@tinychat/backend@0.1.1`). */
@@ -70,6 +72,12 @@ export function parseTag(tag) {
  *  - channel "stable": one production deploy on the stable version commit, backend first, then web, for the units
  *    that got a new stable tag;
  *  - channel "beta": no production deploy. Betas never deploy web or backend;
+ *  - channel "stable" with a new stable @tinychat/frontend tag: one TestFlight upload (ios-testflight.yml, mode
+ *    upload) and one Play internal testing release (mobile-release-android.yml), both dispatched on main with that
+ *    tag as an input; each workflow builds the commit the tag points at. A backend-only stable run starts neither;
+ *  - channel "beta": no mobile release. Beta mobile builds are manual:
+ *    `gh workflow run ios-testflight.yml --ref main -f tag=@tinychat/frontend@X.Y.Z-beta.N` (likewise
+ *    mobile-release-android.yml);
  *  - channel "none" (the 0.1.0 baseline tags of the first run): nothing.
  */
 export function planDispatches({ channel, tags }) {
@@ -95,6 +103,11 @@ export function planDispatches({ channel, tags }) {
         inputs: { tag: (backend ?? web).tag, backend: String(Boolean(backend)), web: String(Boolean(web)) },
         tags: [backend, web].filter(Boolean).map(({ tag }) => tag),
       });
+    }
+    if (web) {
+      // TestFlight and Play internal testing for the stable product version, from main, on the web tag's commit.
+      dispatches.push({ workflow: IOS_TESTFLIGHT_WORKFLOW, ref: 'main', inputs: { mode: 'upload', tag: web.tag }, tags: [web.tag] });
+      dispatches.push({ workflow: ANDROID_RELEASE_WORKFLOW, ref: 'main', inputs: { tag: web.tag }, tags: [web.tag] });
     }
   }
   return dispatches;

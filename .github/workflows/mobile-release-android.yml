@@ -5,21 +5,25 @@ name: Mobile release (Android)
 # without EXO_DEV_SERVER_URL, so there is no live-reload server.url).
 #
 # Three jobs, so the upload key is never on a runner that runs project or third-party build code:
-# - plan (releases only, `android-release` environment): main only, every secret and the pinned certificate variable
-#   present. Runs only scripts/release/android-signing.sh from the workflow commit; nothing is built if it fails.
-# - build (no environment, no secret): bun install, the Vite build, cap sync and Gradle (--no-daemon) build an
+# - plan (releases only, `android-release` environment): main only, the target commit resolved
+#   (scripts/release/mobile-release-target.sh resolve), every secret and the pinned certificate variable present. Runs
+#   only scripts/release from the workflow commit; nothing is built if it fails.
+# - build (no environment, no secret): checks out the target commit; bun install, the Vite build, cap sync and Gradle (--no-daemon) build an
 #   UNSIGNED release AAB and APK (EXO_UNSIGNED_RELEASE=true, the one exception mobile/android/app/build.gradle's
 #   verifyExoRelease gate allows) and hand them to the sign job as a short-lived artifact.
 # - sign (releases: `android-release` environment): checks out only scripts/release at the workflow commit and runs no
-#   project code. scripts/release/android-signing.sh signs the APK with apksigner and the AAB with jarsigner, after
+#   project code. Before any secret, scripts/release/mobile-release-target.sh verify checks the target commit again
+#   and the build's versionName must be its frontend/package.json version. scripts/release/android-signing.sh signs the APK with apksigner and the AAB with jarsigner, after
 #   refusing a keystore whose certificate is not vars.ANDROID_UPLOAD_CERT_SHA256 (pinned on its own, never derived
 #   from the keystore secret). scripts/release/verify-android-release.sh then checks both files against that variable
 #   before the verified AAB, APK and SHA256SUMS.txt are uploaded as the artifact exo-android-<versionName>-<versionCode>.
 #   Releases then upload the verified AAB to Google Play's internal testing track with a pinned
 #   r0adkll/upload-google-play, authenticated by the Play publisher service account in PLAY_SERVICE_ACCOUNT_JSON.
 #
-# - workflow_dispatch, from main only: `gh workflow run mobile-release-android.yml --ref main`. Every secret and
-#   variable reference is gated on workflow_dispatch, so no other event can read one.
+# - workflow_dispatch, from main only. Every stable release dispatches it (scripts/release/dispatch.mjs, tag
+#   @tinychat/frontend@X.Y.Z). Manually: `gh workflow run mobile-release-android.yml --ref main` builds the dispatched
+#   commit of main; add `-f tag=@tinychat/frontend@X.Y.Z` (or X.Y.Z-beta.N) to build the commit that release tag
+#   points at. Every secret and variable reference is gated on workflow_dispatch, so no other event can read one.
 # - pull_request: a rehearsal of the same three-job path without the plan: the same unsigned build, signed in the sign
 #   job with a throwaway key generated there and verified the same way (against the throwaway certificate). No
 #   environment, no secret; only the unsigned build is handed between the jobs, and nothing signed is uploaded.
@@ -34,6 +38,11 @@ name: Mobile release (Android)
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional @tinychat/frontend@X.Y.Z (or X.Y.Z-beta.N) release tag to build; empty builds the dispatched commit of main"
+        type: string
+        default: ""
   pull_request:
     paths:
       - "mobile/android/**"
@@ -42,6 +51,7 @@ on:
       - ".github/workflows/mobile-release-android.yml"
       - "scripts/release/android-signing.sh"
       - "scripts/release/verify-android-release.sh"
+      - "scripts/release/mobile-release-target.sh"
 
 concurrency:
   group: mobile-release-android-${{ github.event_name }}-${{ github.ref }}
@@ -58,6 +68,9 @@ jobs:
     # The upload key lives only in this environment (deployment branches: main).
     environment: android-release
     timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      version: ${{ steps.target.outputs.version }}
     steps:
       # Before any secret is referenced: only main's copy of this workflow, dispatched on main.
       - name: Require the release workflow from main
@@ -70,12 +83,21 @@ jobs:
             exit 1
           fi
 
+      # The release tooling from the workflow commit, with history to place the target on main.
       - name: Check out the release tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: scripts/release
+          fetch-depth: 0
           persist-credentials: false
+
+      # The commit to build: the tag's commit on main, or the dispatched commit of main.
+      - name: Resolve target commit
+        id: target
+        env:
+          TAG: ${{ inputs.tag }}
+        run: scripts/release/mobile-release-target.sh resolve "$TAG"
 
       # Before any build minutes are spent; a missing value fails with its name.
       - name: Check signing secrets
@@ -108,8 +130,10 @@ jobs:
     outputs:
       version-name: ${{ steps.version.outputs.name }}
     steps:
+      # Releases build the commit plan resolved; PR rehearsals keep the default checkout.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && needs.plan.outputs.sha || '' }}
           persist-credentials: false
 
       # gradle-wrapper.jar must be a published Gradle wrapper; gradle-wrapper.properties pins the distribution's SHA-256.
@@ -186,9 +210,9 @@ jobs:
 
   sign:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Sign, verify and upload (upload key)' || 'Sign and verify (rehearsal, throwaway key)' }}
-    needs: build
-    # Explicit: on PRs the skipped plan job would otherwise skip this one too.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [plan, build]
+    # Explicit: on PRs the skipped plan job would otherwise skip this one too. Releases need a passing plan.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.plan.result == 'success' || (github.event_name == 'pull_request' && needs.plan.result == 'skipped')) }}
     runs-on: ubuntu-latest
     # The upload key lives only in this environment (deployment branches: main). This job checks out nothing but
     # scripts/release at the workflow commit and runs no project code: no bun, no Gradle, no build plugin.
@@ -209,13 +233,25 @@ jobs:
             exit 1
           fi
 
-      # The only checkout: the release tooling from the workflow's own commit.
+      # The only checkout: the release tooling from the workflow's own commit, with history for the provenance check.
       - name: Check out the release tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: scripts/release
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
           persist-credentials: false
+
+      # Before any secret is referenced: the workflow commit and the target commit are on main, the tag (when given)
+      # points at the target, and its frontend/package.json is a release version.
+      - name: Verify target provenance
+        id: provenance
+        if: env.RELEASE == 'true'
+        env:
+          BUILD_REF: ${{ needs.plan.outputs.sha }}
+          TAG: ${{ inputs.tag }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: scripts/release/mobile-release-target.sh verify "$BUILD_REF" "$TAG"
 
       # keytool, jarsigner and the JDK apksigner runs on; apksigner and zipalign come from the runner's Android SDK.
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
@@ -229,15 +265,21 @@ jobs:
           name: exo-android-unsigned
           path: ${{ runner.temp }}/unsigned
 
-      # The build job's output is only a string: it must look like a product version before it names anything.
+      # The build job's output is only a string: it must look like a product version before it names anything, and a
+      # release must report the version of the commit provenance checked.
       - name: Version
         id: version
         env:
           NAME: ${{ needs.build.outputs.version-name }}
           CODE: ${{ github.run_number }}
+          TARGET_VERSION: ${{ steps.provenance.outputs.version }}
         run: |
           if ! [[ $NAME =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
             echo "::error::the build reports versionName '$NAME', not X.Y.Z or X.Y.Z-beta.N"
+            exit 1
+          fi
+          if [ "$RELEASE" = true ] && { [ -z "$TARGET_VERSION" ] || [ "$NAME" != "$TARGET_VERSION" ]; }; then
+            echo "::error::the build reports versionName '$NAME', not $TARGET_VERSION from the verified commit"
             exit 1
           fi
           (cd "$RUNNER_TEMP/unsigned" && sha256sum -c SHA256SUMS.txt)

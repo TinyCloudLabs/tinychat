@@ -16,7 +16,10 @@ name: iOS build (TinyCloud One)
 #   artifact; archive.log is uploaded for debugging.
 # - sign (sign: true: the `ios-release` environment; otherwise a dry run with no environment): checks out only
 #   scripts/release at the workflow commit and runs no project code. In a dry run it only downloads, unpacks and
-#   re-checks the archive, so CI proves the hand-off. Signed: "Verify signing provenance" first, then the API key is
+#   re-checks the archive, so CI proves the hand-off. Signed: "Verify signing provenance" first
+#   (scripts/release/mobile-release-target.sh verify: the workflow commit and the archived commit are on main, the
+#   tag, when given, points at the archived commit, and its frontend/package.json is the version the archive
+#   reports), then the API key is
 #   written and `xcodebuild -exportArchive` signs the app and its frameworks for App Store distribution with Xcode's
 #   cloud-managed certificate (-allowProvisioningUpdates creates the distribution certificate and App Store profile on
 #   first use; the team comes from ExportOptions.plist's teamID). scripts/release/ios-signing.sh verify-ipa then
@@ -36,6 +39,14 @@ name: iOS build (TinyCloud One)
 on:
   workflow_call:
     inputs:
+      ref:
+        description: Commit to archive (ios-testflight.yml passes the resolved target commit); empty checks out the triggering commit
+        type: string
+        default: ""
+      tag:
+        description: Optional @tinychat/frontend release tag that points at ref; the sign job checks it before signing
+        type: string
+        default: ""
       build-number:
         description: CFBundleVersion (TestFlight passes the run number)
         type: string
@@ -81,8 +92,10 @@ jobs:
       short-version: ${{ steps.versions.outputs.short-version }}
       build-number: ${{ steps.versions.outputs.build-number }}
     steps:
+      # ref is empty for CI (mobile.yml), which keeps the default checkout of the triggering commit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -276,23 +289,25 @@ jobs:
           fetch-depth: ${{ inputs.sign && '0' || '1' }}
           persist-credentials: false
 
-      # Before any secret is referenced: only main's ios-testflight.yml, signing an archive of a commit of main.
+      # Before any secret is referenced: only main's ios-testflight.yml, signing an archive of a commit of main (the
+      # tag's commit, when a tag is given) whose frontend/package.json is a release version.
       - name: Verify signing provenance
+        id: provenance
         if: inputs.sign
         env:
           EXPECTED: ${{ github.repository }}/.github/workflows/ios-testflight.yml@refs/heads/main
           WORKFLOW_REF: ${{ github.workflow_ref }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
+          BUILD_REF: ${{ inputs.ref || github.sha }}
+          TAG: ${{ inputs.tag }}
         run: |
           fail() { echo "::error::Refusing to sign: $1"; exit 1; }
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/main ] || [ "$WORKFLOW_REF" != "$EXPECTED" ]; then
             fail "signing runs only in $EXPECTED dispatched on main (got $GITHUB_EVENT_NAME, $GITHUB_REF, $WORKFLOW_REF)"
           fi
           case "$MODE" in upload | validate) ;; *) fail "mode must be upload or validate, got '$MODE'" ;; esac
-          git fetch --force --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          git merge-base --is-ancestor "$WORKFLOW_SHA" origin/main || fail "workflow commit $WORKFLOW_SHA is not on main"
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "the archived commit $GITHUB_SHA is not on main"
-          echo "Signing the archive of $GITHUB_SHA with $WORKFLOW_REF at $WORKFLOW_SHA ($MODE)"
+          scripts/release/mobile-release-target.sh verify "$BUILD_REF" "$TAG"
+          echo "Signing the archive of $BUILD_REF${TAG:+ ($TAG)} with $WORKFLOW_REF at $WORKFLOW_SHA ($MODE)"
 
       - name: Check signing secrets
         if: inputs.sign
@@ -314,13 +329,19 @@ jobs:
           name: exo-ios-xcarchive
           path: ${{ runner.temp }}/xcarchive-download
 
-      # The archive job already checked its contents; this proves the hand-off kept the bundle intact.
+      # The archive job already checked its contents; this proves the hand-off kept the bundle intact. The archive
+      # job's version is only a string: a signed build must also report the version of the commit provenance checked.
       - name: Unpack the archive
         env:
+          SIGN: ${{ inputs.sign }}
           SHORT_VERSION: ${{ needs.archive.outputs.short-version }}
           BUILD_NUMBER: ${{ needs.archive.outputs.build-number }}
+          TARGET_SHORT_VERSION: ${{ steps.provenance.outputs.short-version }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
+          if [ "$SIGN" = true ] && { [ -z "$TARGET_SHORT_VERSION" ] || [ "$SHORT_VERSION" != "$TARGET_SHORT_VERSION" ]; }; then
+            fail "the archive reports version '$SHORT_VERSION', not $TARGET_SHORT_VERSION from the verified commit"
+          fi
           ditto -x -k "$RUNNER_TEMP/xcarchive-download/Exo.xcarchive.zip" "$RUNNER_TEMP"
           app="$ARCHIVE/Products/Applications/App.app"
           plist="$app/Info.plist"
