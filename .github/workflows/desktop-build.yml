@@ -66,6 +66,10 @@ on:
         description: Check Mac compatibility of the mobile identifier during inspection only
         type: boolean
         default: false
+      register-app-id:
+        description: Permit first-attempt registration of the fixed desktop App ID during signed beta provisioning
+        type: boolean
+        default: false
       smoke:
         description: Build an isolated recorder-failpoints smoke artifact (CI only)
         type: boolean
@@ -634,6 +638,7 @@ jobs:
       - name: Provision the desktop App ID
         if: inputs.sign
         env:
+          REGISTER_DESKTOP_ID: ${{ inputs.register-app-id && !inputs.inspect-app-id && !inputs.inspect-mobile-id && github.run_attempt == '1' }}
           APPLE_TEAM_ID: ${{ inputs.sign && secrets.APPLE_TEAM_ID || '' }}
           APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
           APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}

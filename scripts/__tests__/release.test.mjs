@@ -1469,6 +1469,12 @@ test('desktop releases run main\'s workflow on a validated tag and publish unsig
     const result = spawnSync('bash', ['-euc', inspect], { env: { INSPECT, SIGNING, BETA }, encoding: 'utf8' });
     assert.equal(result.status, expected, result.stderr);
   }
+  const registration = stepScript(plan, 'Validate initial Mac App ID registration');
+  const valid = { REQUESTED: 'xyz.tinycloud.exo', SIGNING: 'required', BETA: 'true', INSPECT: 'false' };
+  for (const override of [{}, { REQUESTED: 'xyz.tinycloud.home' }, { SIGNING: 'unsigned' }, { BETA: 'false' }, { INSPECT: 'true' }]) {
+    const result = spawnSync('bash', ['-euc', registration], { env: { ...valid, ...override }, encoding: 'utf8' });
+    assert.equal(result.status, Object.keys(override).length ? 1 : 0, result.stderr);
+  }
   assert.match(jobText(release, 'build'), /\n\s+inspect-app-id: \$\{\{ inputs\.inspect-app-id \}\}\n/);
   // Signing (and the desktop-release environment) only for an explicit `required`. Environment secrets reach a called
   // workflow only through `secrets: inherit` (ios-testflight.yml run 42702360795 found all of them missing without

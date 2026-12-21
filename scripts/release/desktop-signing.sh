@@ -171,6 +171,13 @@ provision() {
     fail "Developer ID signing identity required for Keychain provisioning"
   security find-certificate -c "$APPLE_SIGNING_IDENTITY" -p "$EXO_KEYCHAIN" |
     openssl x509 -outform DER >"$dir/developer-id.der" || fail "cannot export the public signing certificate"
+  if [ "${REGISTER_DESKTOP_ID:-}" = true ]; then
+    # Match the existing Mac product's team, not just two mutually consistent CI secrets.
+    [ "$APPLE_TEAM_ID" = R4QVKA785H ] && [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] ||
+      fail "App ID registration requires the original desktop team and a first attempt"
+    openssl x509 -inform DER -in "$dir/developer-id.der" -noout -subject -nameopt RFC2253 |
+      grep -Eq "(^|,)OU=$APPLE_TEAM_ID(,|$)" || fail "Developer ID certificate is not on the desktop team"
+  fi
   EXO_SECRETS="$dir" xcrun swift "$here/desktop-profile.swift"
 
   # Claim only our own App ID (the default private access group), never the profile's wildcards.

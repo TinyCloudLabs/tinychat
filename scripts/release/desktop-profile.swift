@@ -61,7 +61,7 @@ struct Connect {
 
 private struct Resource: Decodable {
     struct Attributes: Decodable {
-        let identifier, platform, certificateType, certificateContent, profileType, profileState, profileContent: String?
+        let identifier, platform, seedId, certificateType, certificateContent, profileType, profileState, profileContent: String?
     }
     let id: String
     let attributes: Attributes
@@ -91,8 +91,12 @@ private struct Directory {
         }
     }
 
+    func bundleIDs(for bundleID: String) async throws -> [Resource] {
+        try await list("bundleIds", [.init(name: "filter[identifier]", value: bundleID)])
+    }
+
     func macAppID(for bundleID: String) async throws -> Resource {
-        let bundles = try await list("bundleIds", [.init(name: "filter[identifier]", value: bundleID)])
+        let bundles = try await bundleIDs(for: bundleID)
         let exact = bundles.filter { $0.attributes.identifier == bundleID }
         guard !exact.isEmpty else {
             throw ProvisionError("No exact App ID for \(bundleID) is visible to the release key. Check the Apple team and registration.")
@@ -131,19 +135,65 @@ struct Provisioner {
         return bytes
     }
 
-    func resolve() async throws -> Data {
+    private func signingCertificate(in directory: Directory) async throws -> Resource {
+        let types = ["DEVELOPER_ID_APPLICATION", "DEVELOPER_ID_APPLICATION_G2"]
+        let certificates = try await directory.list("certificates", [.init(name: "filter[certificateType]", value: types.joined(separator: ","))])
+        let matches = certificates.filter { c in
+            guard let type = c.attributes.certificateType, types.contains(type), let content = c.attributes.certificateContent else { return false }
+            return Data(base64Encoded: content) == certificate
+        }
+        guard matches.count == 1 else { throw ProvisionError("Expected one Developer ID Application certificate matching the imported signing identity") }
+        return matches[0]
+    }
+
+    // Only the explicit bootstrap path can register. A partial response, conflicting
+    // platform, duplicate, or unexpected prefix is never evidence of absence.
+    private func initialAppID(in directory: Directory) async throws -> String {
+        func verified(_ rows: [Resource]) throws -> String {
+            guard rows.count == 1, let row = rows.first, !row.id.isEmpty,
+                  row.attributes.identifier == bundleID, row.attributes.seedId == team,
+                  ["MAC_OS", "UNIVERSAL"].contains(row.attributes.platform) else {
+                throw ProvisionError("Desktop App ID or signing prefix is ambiguous or mismatched; stopping")
+            }
+            return row.id
+        }
+        let existing = try await directory.bundleIDs(for: bundleID)
+        if !existing.isEmpty { return try verified(existing) }
+
+        let body = try JSONSerialization.data(withJSONObject: ["data": [
+            "type": "bundleIds", "attributes": [
+                "identifier": bundleID, "name": "TinyCloud One Mac", "platform": "UNIVERSAL", "seedId": team
+            ]
+        ]])
+        // No retries or updates on a conflict. An interrupted write must be inspected first.
+        let created = try JSONDecoder().decode(Created.self, from: await request("bundleIds", [], body))
+        let id = try verified([created.data])
+        guard try await verified(directory.bundleIDs(for: bundleID)) == id else {
+            throw ProvisionError("Apple did not confirm the registered desktop App ID")
+        }
+        print("Verified new desktop App ID \(bundleID) on the signing team")
+        return id
+    }
+
+    func resolve(registerIfMissing: Bool = false) async throws -> Data {
         let directory = Directory { try await request($0, $1, nil) }
-        let id = try await directory.macAppID(for: bundleID).id
+        let id: String
+        let verifiedSigner: Resource?
+        if registerIfMissing {
+            // Prove the API key can see this exact signing certificate before any write.
+            verifiedSigner = try await signingCertificate(in: directory)
+            id = try await initialAppID(in: directory)
+        } else {
+            verifiedSigner = nil
+            id = try await directory.macAppID(for: bundleID).id
+        }
         for profile in try await directory.list("bundleIds/\(id)/profiles") {
             if let bytes = try matching(profile) { return bytes }
         }
-        let types = ["DEVELOPER_ID_APPLICATION", "DEVELOPER_ID_APPLICATION_G2"]
-        let certificates = try await directory.list("certificates", [.init(name: "filter[certificateType]", value: types.joined(separator: ","))])
-        guard let cert = certificates.first(where: { c in
-            guard let type = c.attributes.certificateType, types.contains(type), let content = c.attributes.certificateContent else { return false }
-            return Data(base64Encoded: content) == certificate
-        }) else { throw ProvisionError("No Developer ID Application certificate matches the imported signing identity") }
-        // The only write: issue a profile for these existing resources. Never edit capabilities or revoke profiles.
+        let cert: Resource
+        if let verifiedSigner { cert = verifiedSigner }
+        else { cert = try await signingCertificate(in: directory) }
+        // Issue a profile for these verified resources. Never edit capabilities or revoke profiles.
         let body = try JSONSerialization.data(withJSONObject: ["data": [
             "type": "profiles", "attributes": ["name": "TinyCloud One Mac \(cert.id) \(UUID().uuidString)", "profileType": direct],
             "relationships": ["bundleId": ["data": ["type": "bundleIds", "id": id]],
@@ -191,7 +241,7 @@ private enum DesktopProfile {
             }
             // The final CMS decoded above is the exact file to embed. On error
             // the caller exits before moving anything into the application.
-            _ = try await provisioner.resolve()
+            _ = try await provisioner.resolve(registerIfMissing: env["REGISTER_DESKTOP_ID"] == "true")
         } catch {
             let fallback = inspect ? "Could not inspect the desktop App ID" : "Could not obtain a verified Mac Developer ID profile from Apple"
             let reason = (error as? ProvisionError)?.message ?? fallback
