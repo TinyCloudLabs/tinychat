@@ -10,10 +10,10 @@ import { reasonChipsOf } from "./feedRules";
 import { shortTime } from "./ShortTime";
 import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
 
-const pill = "inline-flex min-h-11 items-center rounded-full border border-border px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-9";
+export const pill = "inline-flex min-h-11 items-center rounded-full border border-border px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-9";
 const primary = "inline-flex min-h-11 items-center rounded-full bg-foreground px-4 text-[13px] font-semibold text-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-9";
 const box = "mb-4 rounded-[20px] px-[18px] py-4 text-[15px] shadow-[inset_0_0_0_1px_hsl(var(--border))]";
-const quietBox = "my-4 rounded-2xl border border-dashed border-border px-4 py-3 text-[14px] text-muted-foreground [&_b]:text-foreground";
+export const quietBox = "my-4 rounded-2xl border border-dashed border-border px-4 py-3 text-[14px] text-muted-foreground [&_b]:text-foreground";
 
 /** What no rule ever does, in the owner's words. Shown wherever a rule is approved or listed. */
 export const RULE_FLOOR_COPY = "Rules never spend, grant access, send, publish, ship or make other rules, and never touch drafts, P0/P1 or urgent cards. Those always wait for you.";

@@ -8,9 +8,10 @@
 // - Records are append-only. Revoking appends a record with the same id and state "revoked"; any revoked record for an
 //   id ends that rule for good, and an expired rule ends on its own. Anything malformed or conflicting is not a rule.
 // - The safety floor (ruleFloorRefusal) is checked when a rule is suggested, when it is written, and when it is read,
-//   and again by the agent helper (feed-publish-decision.mjs --check-rules) before anything is auto-approved:
+//   and again on fresh data by the app's own enforcer (ruleEnforcer.ts) before a rule answers a card:
 //   nothing that spends, grants access, sends, publishes, ships or makes a rule; nothing outward-facing or destructive;
 //   no drafts, no edited answers, no P0/P1, nothing urgent. A rule can never approve a rule.
+// - An answer a rule gave carries its own private payload (feed.rule-answer), so it is never taken for the owner's tap.
 // The floor and the record format. Loaded on demand like the rest (the store imports it before a rule or reason write
 // or read); only the names in feedRuleNames.ts are in the app's first chunk. The suggestion, the Rules list and the
 // messages they write are in ruleSuggest.ts and RulesPanel.tsx.

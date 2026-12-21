@@ -43,7 +43,8 @@ import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { ownerActionMessage, type OwnerAction } from "./ownerActions";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
 import { editRefusal, lifecycleOver } from "./cardLifecycle";
-import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
+import { REASON_MESSAGE_TYPE, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
+import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
 import type { FeedRuleRecord } from "./feedRules";
 import { CARD_RATING_MESSAGE_TYPE } from "./cardRatingNames";
 import { cardRatingMessage, cardRatingRefusal, type FeedCardRatingPayloadData } from "./cardRating";
@@ -62,6 +63,8 @@ const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
  * ticket, a freshness check and a reload; one that drops soon after its ready keeps climbing the steps instead.
  */
 const STABLE_MS = 30_000;
+/** How long the owner's answer waits for a rule's write to the same card that is already on its way. */
+const RULE_RUN_WAIT_MS = 5_000;
 /** Bump when the registry schema batch below changes, so devices re-run it once. */
 const FEED_SCHEMA_VERSION = 1;
 /** Max agents read concurrently per Feed load (2 agents × 2 DBs = 4 SQL calls, matching the node's ~4-slot budget). */
@@ -483,8 +486,30 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     ));
   }
 
+  /** Agents the owner has rules for: only their cards can hold an answer a rule gave. */
+  const ruleSources = new Set<string>();
+  /** Cards the owner's answer is being saved to, and rule answers being written, on this page. */
+  const savingCards = new Map<string, number>();
+  const ruleRuns = new Map<string, Promise<unknown>>();
+  const cardKeyOf = (entry: HomeFeedEntry) => ownerCardKey(entry.source.sourceId, entry.state.card);
+
+  /**
+   * The owner's first answer to a card a rule already answered (on another device, or a moment ago) goes as a change of
+   * that answer, so the agent reads one answer and its correction instead of two answers.
+   */
+  async function overRuleAnswer(entry: HomeFeedEntry, response: NewFeedResponse): Promise<NewFeedResponse> {
+    if (response.kind !== "answer" || response.supersedesResponseId || !ruleSources.has(entry.source.sourceId)) return response;
+    const run = ruleRuns.get(cardKeyOf(entry));
+    if (run) await Promise.race([run.catch(() => {}), new Promise((resolve) => window.setTimeout(resolve, RULE_RUN_WAIT_MS))]);
+    const { storedRuleAnswerId } = await import("./ruleEnforcer");
+    const given = await storedRuleAnswerId(db(entry.source.responses.database), response);
+    return given ? { ...response, kind: "followup", supersedesResponseId: given } : response;
+  }
+
   async function saveResponse(entry: HomeFeedEntry, response: NewFeedResponse, payload?: FeedResponsePayload, options?: HomeFeedSaveOptions) {
     assertEntryScope(entry, response);
+    // Only the enforcer writes a rule's answer (answerByRule).
+    if (payload?.type.startsWith(RULE_MESSAGE_TYPE)) throw new RefusedWrite("Not saved: unknown rule message");
     if (isSetupChoice(entry)) {
       if (!isSetupChoiceIssuance(entry) || response.kind !== "answer" || response.supersedesResponseId !== undefined
           || response.text !== undefined || payload !== undefined
@@ -512,6 +537,8 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     }
     // Before the first await: a page that closes mid-write runs only this synchronous part for certain.
     const started = Date.now();
+    const cardKey = cardKeyOf(entry);
+    savingCards.set(cardKey, (savingCards.get(cardKey) ?? 0) + 1);
     try {
       if (options?.hold) holdAnswer(space, heldAnswerOf(entry, response, payload));
       const release = () => { if (options?.hold) releaseAnswer(space, { sourceId: entry.source.sourceId, ...response }); };
@@ -525,6 +552,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           throw new Error("Approval was re-issued; open its current issuance");
         }
       }
+      if (!isSetupChoice(entry)) response = await overRuleAnswer(entry, response);
       const result = await appendFeedResponse(db(entry.source.output.database), db(entry.source.responses.database), response, payload);
       // A definitive refusal clears the hold; a failed transport keeps it, so the answer still goes at the next launch.
       if (!result.ok && result.error.code === "INVALID_INPUT") { release(); throw new RefusedWrite(result.error.message); }
@@ -534,7 +562,30 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     } catch (error) {
       if (!(error instanceof RefusedWrite)) recordAnswerFailure(error, started);
       throw error;
+    } finally {
+      const left = savingCards.get(cardKey)! - 1;
+      if (left) savingCards.set(cardKey, left); else savingCards.delete(cardKey);
     }
+  }
+
+  /** See HomeFeedSource.answerByRule. Off with the rule approval flag: nothing is read or written. */
+  async function answerByRule(entry: HomeFeedEntry, leaveAlone: () => boolean): Promise<FeedResponse | undefined> {
+    if (!feedRuleApprovalEnabled()) return undefined;
+    assertEntryScope(entry);
+    const { sourceId } = entry.source;
+    const { cardId } = entry.state.card;
+    const cardKey = cardKeyOf(entry);
+    // An answer of the owner's that has not landed yet, from this or an earlier page, comes first.
+    const busy = () => leaveAlone() || savingCards.has(cardKey) || heldAnswers(space).some((held) => held.sourceId === sourceId && held.cardId === cardId && !held.cardRating);
+    if (busy() || ruleRuns.has(cardKey)) return undefined;
+    const run = import("./ruleEnforcer").then((enforcer) => enforcer.answerByRule({ output: db(entry.source.output.database), responses: db(entry.source.responses.database) }, entry, busy));
+    ruleSources.add(sourceId);
+    ruleRuns.set(cardKey, run);
+    try {
+      const answer = await run;
+      if (answer) wake();
+      return answer;
+    } finally { ruleRuns.delete(cardKey); }
   }
 
   /**
@@ -1041,9 +1092,12 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           // A held answer goes only to a card not answered from its answered revision on; a held follow-up
           // only while the answer it replaces is still the newest on its issuance.
           const newest = stored.filter((response) => sameIdentity(response, held)).sort((a, b) => a.sequence - b.sequence).at(-1);
+          // An answer a rule gave is not the owner's: what the owner said still goes, as a change of it (saveResponse).
+          const byRule = stored.filter((response) => response.payloadType === RULE_ANSWER_TYPE);
+          if (byRule.length) ruleSources.add(source.sourceId);
           const newer = held.supersedesResponseId
             ? newest?.responseId !== held.supersedesResponseId
-            : stored.some((response) => response.revision >= held.revision);
+            : stored.some((response) => response.revision >= held.revision && !byRule.includes(response));
           // The card shows that newer answer; nothing else to say.
           if (newer) { releaseAnswer(space, held); continue; }
           const state = unwrap(await getFeedCardState(output, responses, target));
@@ -1097,11 +1151,13 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           // An unreadable record fails the whole read (retried on the next refresh): a revocation is never skipped.
           const read = unwrap(await readFeedResponsePayload(responses, response));
           const rule = read?.type === RULE_MESSAGE_TYPE ? parseRule(read.data, response) : undefined;
+          if (rule) ruleSources.add(source.sourceId);
           if (rule) records.push({ sourceId: source.sourceId, agent: source.label, rule, response: { responseId: response.responseId, cardId: response.cardId, revision: response.revision, issuanceId: response.issuanceId, createdAt: response.createdAt } });
         }
       }
       return records;
     },
+    answerByRule,
     async sendMessage(entry, message, payload) {
       assertEntryScope(entry, message);
       // Rules and reasons (feedRules.ts, loaded here on demand): checked against the safety floor and the exact card
