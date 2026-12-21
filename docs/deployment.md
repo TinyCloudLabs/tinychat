@@ -454,7 +454,7 @@ Repository **variables** (all optional — defaults shown):
 | `TRANSCRIPTION_API_URL` | _(empty — repo **variable**; the TinyCloud Private Transcription API base URL. With `TRANSCRIPTION_API_KEY` set, `/api/transcriber/meetings` mounts and Settings → Transcriber lights up; either empty ⇒ 404 and the card says it is not configured)_ |
 | `TRANSCRIPTION_API_KEY` | _(empty — repo **secret**; the `tc_live_…` project key minted with the transcription service's `create-key` CLI. Never reaches the browser)_ |
 | `TRANSCRIPTION_BOT_NAME` | `TinyCloud Private Notetaker` (repo variable; the bot's display name in the meeting) |
-| `TRANSCRIPT_SERVER_DELIVERY_ENABLED` | `false` (repo variable; gates the narrow user-space transcript writer, the ptx webhook and POST `/api/delegations`). Keep false in production until **TC-825** ships on the node. |
+| `TRANSCRIPT_SERVER_DELIVERY_ENABLED` | `false` (repo variable; gates the narrow user-space transcript writer, the ptx webhook and POST `/api/delegations`). On in production (`production-api`); needs **TC-825** on the node (tinycloud-node 1.26.43 or later). |
 | `TRANSCRIPT_SERVER_DELIVERY_ADDRESSES` | _(empty = all addresses when enabled; set a comma-separated test cohort first)_ |
 | `TRANSCRIPTION_WEBHOOK_URL` | _(empty = sweep/list/calendar hooks only; absolute HTTPS callback for new meetings, loopback HTTP allowed locally)_ |
 | `TRANSCRIPTION_WEBHOOK_SECRET` | _(empty = unsigned-wake mode; when set, a `whsec_` plus 48 lowercase hex chars requiring raw-body HMAC)_ |

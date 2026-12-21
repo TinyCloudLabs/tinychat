@@ -53,10 +53,10 @@
     {
       "name": "BOTS_TEST_ACCOUNTS",
       "surface": "docker-compose.phala.yml, bots/docker-compose.phala.yml",
-      "prodState": "allowlist",
+      "prodState": "on",
       "owner": "Clarissa",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Allow-list gated before general rollout; confirm widen to * or set rollout date."
+      "targetFlipDate": null,
+      "reason": "Wildcard (*) enabled in the production API and bots environments."
     },
     {
       "name": "BOTS_COURIER_ENABLED",
@@ -64,23 +64,23 @@
       "prodState": "off",
       "owner": "Clarissa",
       "targetFlipDate": "2026-12-24",
-      "reason": "Courier Channels bot integration merged Dec 14; confirm production flip-on or rollout date."
+      "reason": "Courier serves only accounts listed by address in BOTS_TEST_ACCOUNTS, and production now uses *. Turn on once Courier supports the * list."
     },
     {
       "name": "VITE_ONE_ADD_APP",
       "surface": "wrangler.toml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "One Add-an-App UI enabled in previews only; confirm production flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production wrangler vars and frontend/.env.production."
     },
     {
       "name": "TRUSTBOT_STANDING_READS_ENABLED",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "TrustBot standing reads across user spaces; confirm production flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
     },
     {
       "name": "ACCOUNT_ERASE_ENABLED",
@@ -93,18 +93,18 @@
     {
       "name": "MEETING_CONTENT_RETRIEVAL_ENABLED",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Meeting content retrieval backend switch; confirm production flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
     },
     {
       "name": "MEETING_CONTENT_TEST_ACCOUNTS",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Meeting content rollout allowlist empty in production; confirm flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Wildcard (*) enabled in production API environment."
     },
     {
       "name": "EXO_CAPABILITIES_ENABLED",
@@ -117,26 +117,34 @@
     {
       "name": "CONNECTOR_WEBHOOKS_ENABLED",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Connector webhooks ingestion switch; confirm production flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production (repository variable)."
     },
     {
       "name": "FIREFLIES_SERVER_IMPORT_ENABLED",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Server-side Fireflies import; confirm production flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
+    },
+    {
+      "name": "VITE_FIREFLIES_SERVER_IMPORT_ENABLED",
+      "surface": "wrangler.toml, frontend/.env.production",
+      "prodState": "on",
+      "owner": "Amos",
+      "targetFlipDate": null,
+      "reason": "Enabled in production wrangler vars and frontend/.env.production."
     },
     {
       "name": "TRANSCRIPT_SERVER_DELIVERY_ENABLED",
       "surface": "docker-compose.phala.yml",
-      "prodState": "off",
+      "prodState": "on",
       "owner": "Amos",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Server-side transcript delivery switch; confirm production flip-on or rollout date."
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
     },
     {
       "name": "VITE_FEED_RULE_APPROVAL_ENABLED",
