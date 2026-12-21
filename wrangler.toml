@@ -17,7 +17,7 @@ VITE_BACKEND_URL = "https://api.tinycloud.chat"
 # One Apps with One's new navigation on previews and production web (TC-3650).
 VITE_ONE_APPS = "true"
 VITE_ONE_NAV = "true"
-# Add an app is still being worked out: previews only, never production.
+# Add an app, on previews and production web.
 VITE_ONE_ADD_APP = "true"
 # Adaptive, agent-programmable Feed (Phases 1 & 2).
 VITE_ADAPTIVE_FEED = "true"
@@ -29,7 +29,10 @@ VITE_OPENKEY_HOST = "https://openkey.so"
 VITE_BACKEND_URL = "https://api.tinycloud.chat"
 VITE_ONE_APPS = "true"
 VITE_ONE_NAV = "true"
+VITE_ONE_ADD_APP = "true"
 VITE_GRANOLA_CONNECTOR_ENABLED = "true"
+# Fireflies meetings imported by the server show in Library. Also needs the backend's firefliesServerImport capability.
+VITE_FIREFLIES_SERVER_IMPORT_ENABLED = "true"
 # Connector keys are saved under their own encryption key (TC-3284). Production only: previews leave it off.
 VITE_CONNECTOR_NAMED_KEY_WRITES = "true"
 # Suggested speaker names and Google Calendar linking in voice notes.
