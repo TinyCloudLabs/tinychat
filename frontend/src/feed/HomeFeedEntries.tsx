@@ -30,7 +30,7 @@ import type { BatchItem, BatchResult } from "./BatchApprove";
 import { DECIDE_COPY, decisionsCount, rankDecisions } from "./decideRank";
 import { readDecideView, saveDecideView } from "./feedViewMode";
 import { batchApprovalOf, choiceEdit, draftOf, editedTextProblem, RESOLUTION_WORD, resolutionOf, waitingOnOf } from "./cardLifecycle";
-import { REASON_MESSAGE_TYPE, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
+import { isUnseenRuleAnswer, REASON_MESSAGE_TYPE, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
 import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
@@ -3402,15 +3402,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     ...(source.sendMessage ? { send: async (entry: HomeFeedEntry, message: NewFeedMessage, payload: FeedResponsePayload) => { await source.sendMessage!(entry, message, payload); refreshRef.current(); } } : {}),
     onWritten: refreshRules, onRevoked: (record: FeedRuleRecord) => setRuleRecords((current) => [...(current ?? []), record]),
   });
-  /**
-   * The suggested rule: an offer after the cards that need the owner, never above them. When it goes ("Not now",
-   * Done), focus moves to the Needs you heading, or the first card.
-   */
-  const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()}
-    onLeave={() => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus())} /></div>;
+  /** Where focus goes when a rule's offer or update leaves the page: the Needs you heading, or the first card. */
+  const focusCards = () => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus());
+  /** The suggested rule: an offer after the cards that need the owner, never above them. */
+  const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()} onLeave={focusCards} /></div>;
   /** One update for each answer the owner's rules gave, with its revoke link, right after the cards that need the owner. */
-  const usedByRule = !filtersOn && agentPage === null && plainAll.some((entry) => entry.responses?.some(byRule));
-  const ruleUses = usedByRule && <LazyRuleUses key="rule-uses" entries={plainAll} now={clock} source={source} onOpenRules={(ruleId) => { setRulesOpen(ruleId); mainRef.current?.scrollTo({ top: 0 }); }} />;
+  const usedByRule = !filtersOn && agentPage === null && plainAll.some((entry) => entry.responses?.some((response) => isUnseenRuleAnswer(response, entry.view.seenAt)));
+  const ruleUses = usedByRule && <LazyRuleUses key="rule-uses" entries={plainAll} now={clock} source={source} onOpenRules={(ruleId) => { setRulesOpen(ruleId); mainRef.current?.scrollTo({ top: 0 }); }} onLeave={focusCards} />;
   const usesAfterNeeds = sections.some(([id]) => id === "needs");
   // A History row stays mounted past the window while the owner works on it: open, linked, focused, or counting down.
   const historyPinned = (row: Row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => {

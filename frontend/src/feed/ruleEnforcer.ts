@@ -1,7 +1,7 @@
 // Applies the owner's approved rules (feedRules.ts), from the owner's own app.
 //
 // Why here: only the owner's session can write an agent's response database, so an answer a rule gives reaches the agent
-// exactly as a tap does, whoever publishes the cards. Agents need no rule code of their own.
+// where a tap does, whoever publishes the cards, marked as the rule's (RULE_ANSWER_TYPE).
 //
 // Every decision is made on data read for it, never on the page's snapshot: the card as its agent last published it, and
 // the agent's whole rule record. The write then goes in only if nothing at all was added to the response database since
@@ -9,10 +9,10 @@
 // answer?" is always seen. Anything unreadable, conflicting or unexpected leaves the card to the owner.
 import { feedCardSchema, type FeedCard, type FeedDatabase, type FeedResponse } from "@tinycloud/sdk-services/feed";
 import { CARD_RATING_MESSAGE_TYPE } from "./cardRatingNames";
-import { RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
-import { parseRule, ruleConditionOf, sameCondition, type FeedRule, type FeedRuleRecord } from "./feedRules";
+import { isRuleType, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
+import { parseRule, type FeedRuleRecord } from "./feedRules";
 import type { HomeFeedEntry } from "./feedStoreTypes";
-import { rulesFor, ruleViews } from "./ruleSuggest";
+import { decidingRule } from "./ruleSuggest";
 import { isSetupChoice } from "./setupChoice";
 
 const PRIVATE = { redactErrors: true } as const;
@@ -23,22 +23,6 @@ type Identity = Pick<FeedCard, "cardId" | "revision" | "issuanceId">;
 
 /** One id per card issuance, so every tab and device that applies a rule to it writes the same single row. */
 export const ruleAnswerId = (card: Identity) => `rule:${JSON.stringify([card.cardId, card.revision, card.issuanceId])}`;
-
-/** The one rule that may answer this card now, from the agent's complete rule records; undefined leaves it to the owner. */
-export function decidingRule(card: FeedCard, sourceId: string, records: readonly FeedRuleRecord[], now: number): FeedRule | undefined {
-  const condition = ruleConditionOf(card);
-  // A post is answered question by question on its page (postAnswers.ts); a rule only ever gives one choice.
-  if (!condition || card.payload?.page !== undefined) return undefined;
-  const views = ruleViews(records, now);
-  // An id whose records disagree is not trusted, whichever of its records is about cards like this one.
-  const untrusted = new Set(views.filter((view) => view.status === "outside-floor").map((view) => view.rule.id));
-  if (records.some((item) => untrusted.has(item.rule.id) && sameCondition(item.rule.condition, condition))) return undefined;
-  const matches = rulesFor(card, sourceId, views, now);
-  if (matches.length !== 1) return undefined;
-  const { rule } = matches[0]!;
-  // Two choices under one id: which one the rule means is not certain.
-  return card.choices!.filter((choice) => choice.id === rule.action.choiceId).length === 1 ? rule : undefined;
-}
 
 interface ResponseState {
   /** The newest sequence when this was read: the write needs it unchanged. */
@@ -70,7 +54,7 @@ async function readResponses(responses: FeedDatabase, entry: HomeFeedEntry): Pro
   for (const [, sequence, responseId, cardId, json, type, version, payloadJson] of read.data.rows) {
     if (responseId === null) continue;
     if (responseId === ruleAnswerId(card) && type === RULE_ANSWER_TYPE) { state.answer = { ...JSON.parse(String(json)) as FeedResponse, sequence: Number(sequence), payloadType: type, payloadVersion: Number(version) }; continue; }
-    if (typeof type === "string" && type.startsWith(RULE_MESSAGE_TYPE) && type !== RULE_ANSWER_TYPE) {
+    if (isRuleType(type) && type !== RULE_ANSWER_TYPE) {
       const item = type === RULE_MESSAGE_TYPE && version === 1 ? ruleRecord(entry, String(json), String(payloadJson)) : undefined;
       if (item) records?.push(item); else records = undefined;
     } else if (cardId === card.cardId && type !== CARD_RATING_MESSAGE_TYPE) state.spoken = true;
@@ -98,7 +82,7 @@ async function latestCard(output: FeedDatabase, card: Identity): Promise<FeedCar
 }
 
 /**
- * Answers the card by the owner's rule when exactly one approved, active rule covers it, and returns that answer (also
+ * Answers the card by the owner's rule when an approved, active rule covers it and no other says otherwise (decidingRule), and returns that answer (also
  * when another tab or device wrote it first). Undefined: no rule may answer, so the card waits for the owner. Throws when
  * a read or the write fails: nothing was answered, and the card waits as it did.
  * `leaveAlone` is asked before the reads and once more, synchronously, right before the write.

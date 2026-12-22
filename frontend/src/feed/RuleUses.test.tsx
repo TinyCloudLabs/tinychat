@@ -50,7 +50,7 @@ function entry(cardId: string, payload: Record<string, unknown> = {}): HomeFeedE
   return {
     source: { sourceId: "agent-one", agentDid: "did:key:rule-uses-test-agent", label: "Avery", output: { spaceId: "test-space", database: "output" }, responses: { spaceId: "test-space", database: "responses" } },
     state: {
-      card: { ...identity(cardId), kind: "decision", needsResponse: true, title: `Review ${cardId}?`, body: "", urgency: 1, createdAt: "2026-12-03T10:00:00Z", choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "tinychat", priority: 3, summary: `Review ${cardId}?`, ...payload } },
+      card: { ...identity(cardId), kind: "decision", needsResponse: true, title: `Review ${cardId}?`, body: "", urgency: 1, createdAt: "2026-12-03T10:00:00Z", choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false, summary: `Review ${cardId}?`, ...payload } },
       response: null, acknowledgement: null, outcome: null,
     },
     view: { sourceId: "agent-one", ...identity(cardId) },
@@ -67,7 +67,7 @@ const rule: FeedRuleRecord = {
   response: { responseId: "resp-a", ...identity("a"), createdAt: "2026-12-01T00:00:00Z" },
 };
 
-function store(entries: HomeFeedEntry[], { fails = false } = {}) {
+function store(entries: HomeFeedEntry[], { fails = false, rules = [rule] } = {}) {
   let stored = entries;
   const listeners = new Set<() => void>();
   const asked: string[] = [];
@@ -78,7 +78,7 @@ function store(entries: HomeFeedEntry[], { fails = false } = {}) {
     load: async () => structuredClone({ entries: stored, historicalEntries: [], settings: { defaultSelector: "needs-action" as const } }),
     async saveResponse(_target, response) { const saved = { ...response, sequence: 9 } as FeedResponse; taps.push(saved); return saved; },
     async sendMessage() { throw new Error("not in this test"); },
-    listRules: async () => structuredClone([rule]),
+    listRules: async () => structuredClone(rules),
     async answerByRule(target, leaveAlone) {
       const { cardId } = target.state.card;
       asked.push(cardId);
@@ -139,6 +139,8 @@ test("Got it puts the update away; a use the owner has seen does not come back",
   await settle();
   expect(feed.seen).toContain("done");
   expect(updates(host)).toBeNull();
+  // Focus moves on to the cards instead of going with the update.
+  expect(host.contains(document.activeElement)).toBe(true);
   const seen = byRule(entry("done"));
   seen.view.seenAt = "2026-12-03T12:00:01.000Z";
   expect(updates(await mount(store([seen, entry("open", { project: "website" })]).source))).toBeNull();
@@ -230,4 +232,16 @@ test("with the flag off no card is handed to the store; updates and revoke links
   await settle(1000);
   expect(feed.asked).toEqual([]);
   expect(updates(host)!.querySelector('a[href$="?rules=rule-a"]')).not.toBeNull();
+});
+
+test("only cards the store could answer are handed to it, again after each refresh", async () => {
+  const other: FeedRuleRecord = { ...rule, rule: { ...rule.rule, id: "rule-b", approvedByResponseId: "resp-b", action: { choiceId: "hold", choiceLabel: "Hold" } }, response: { ...rule.response, responseId: "resp-b" } };
+  const both = store([entry("covered")], { rules: [rule, other] });
+  await mount(both.source);
+  await settle(1000);
+  expect(both.asked).toEqual([]);
+  const paged = store([entry("paged", { page: { version: 1 } }), entry("covered")]);
+  await mount(paged.source);
+  await settle(1000);
+  expect(paged.asked).toEqual(["covered"]);
 });

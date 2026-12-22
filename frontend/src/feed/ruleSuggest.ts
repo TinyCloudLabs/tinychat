@@ -37,17 +37,35 @@ export function ruleViews(records: readonly FeedRuleRecord[], now: number): Rule
   return views.sort((a, b) => Date.parse(b.rule.createdAt) - Date.parse(a.rule.createdAt) || a.rule.id.localeCompare(b.rule.id));
 }
 
-/** The active rule that would answer this card now, after the floor and the card's own lifecycle; else undefined. */
-export function ruleFor(card: FeedCard, sourceId: string, views: readonly RuleView[], now: number): RuleView | undefined {
-  return rulesFor(card, sourceId, views, now)[0];
-}
-/** Every rule ruleFor could name. More than one means they conflict, and none of them answers (ruleEnforcer.ts). */
+/** The active rules that cover this card now, after the floor and the card's own lifecycle, newest first. */
 export function rulesFor(card: FeedCard, sourceId: string, views: readonly RuleView[], now: number): RuleView[] {
   const condition = ruleConditionOf(card);
   if (!condition || lifecycleOver(card, now)) return [];
   return views.filter((view) => view.status === "active" && view.sourceId === sourceId && sameCondition(view.rule.condition, condition)
     && !ruleFloorRefusal(card, view.rule.action.choiceId)
     && card.choices?.find((choice) => choice.id === view.rule.action.choiceId)?.label === view.rule.action.choiceLabel);
+}
+
+/**
+ * The rule that may answer this card now, from the agent's complete rule records; undefined leaves it to the owner.
+ * Several rules that give the same answer count as one, the oldest; rules with different answers give none.
+ */
+export function decidingRule(card: FeedCard, sourceId: string, records: readonly FeedRuleRecord[], now: number): FeedRule | undefined {
+  const condition = ruleConditionOf(card);
+  // A post is answered question by question on its page (postAnswers.ts); a rule only ever gives one choice.
+  if (!condition || card.payload?.page !== undefined) return undefined;
+  const own = records.filter((item) => item.sourceId === sourceId);
+  if (!own.some((item) => sameCondition(item.rule.condition, condition))) return undefined;
+  const views = ruleViews(own, now);
+  // An id whose records disagree is not trusted, whichever of its records is about cards like this one.
+  const untrusted = new Set(views.filter((view) => view.status === "outside-floor").map((view) => view.rule.id));
+  if (own.some((item) => untrusted.has(item.rule.id) && sameCondition(item.rule.condition, condition))) return undefined;
+  const matches = rulesFor(card, sourceId, views, now);
+  // Newest first (ruleViews), so the last is the oldest.
+  const rule = matches.at(-1)?.rule;
+  if (!rule || matches.some((match) => match.rule.action.choiceId !== rule.action.choiceId)) return undefined;
+  // Two choices under one id: which one the rule means is not certain.
+  return card.choices!.filter((choice) => choice.id === rule.action.choiceId).length === 1 ? rule : undefined;
 }
 
 /** One plain answered card, as rule suggestions see it. */
@@ -127,7 +145,7 @@ export const ruleSentence = (rule: Pick<FeedRule, "condition" | "action">) => `A
  *   Feed has found it. Not found, or not the card named: not matched.
  * - otherwise the card itself (the resolution revision of the answered card).
  * That card must be inside the rule's condition, pass the safety floor for the rule's choice, and still offer that
- * choice under the rule's label: the same checks the publisher makes before a rule answers (ruleFor).
+ * choice under the rule's label: the same checks the publisher makes before a rule answers (rulesFor).
  */
 export function autoApprovalMatched(card: FeedCard, sourceId: string, views: readonly RuleView[], named?: FeedCard | null): boolean {
   const claim = card.payload?.autoApproval;

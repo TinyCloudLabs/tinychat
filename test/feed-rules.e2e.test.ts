@@ -90,7 +90,7 @@ function value<T>(result: { ok: boolean; data?: T; error?: { message?: string } 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const card = (cardId: string, title: string, payload: Record<string, unknown> = {}): FeedCard => ({
   cardId, revision: 1, issuanceId: `${cardId}-1`, kind: "decision", needsResponse: true, title, body: "One small change.", urgency: 1, createdAt: minutesAgo(30),
-  choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "website", priority: 3, summary: title, ...payload },
+  choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "website", priority: 3, outward: false, destructive: false, summary: title, ...payload },
 });
 
 async function open(context: BrowserContext, space: string): Promise<Page> {

@@ -1,0 +1,752 @@
+{
+  "about": "Cases for the rule safety floor, run against ruleFloorRefusal in the app (feedRules.ts) and in the publisher (feed-publish-decision.mjs). Change the table and both copies together; both tests pin its SHA-256.",
+  "patterns": {
+    "inWord": "merg|squash|rebas|cherrypick|fastforward|backport|deploy|provision|migrat|install|upgrad|restart|reboot|switchover|activat|enabl|disabl|publish|public|launch|announc|broadcast|tweet|syndicat|opensourc|golive|goeslive|goinglive|wentlive|releas|rollout|rollback|rollforward|rollitout|rolledout|rollingout|cutover|promot|production|shipment|send|forward|messag|notif|submit|submiss|dispatch|deliver|transmi|upload|outreach|purchas|refund|reimburs|subscri|invoic|payment|payout|payroll|paypal|billing|checkout|transfer|withdraw|donat|expens|spend|authori[sz]|permissi|permit|credential|password|passcode|privileg|delegat|invit|entitle|whitelist|allowlist|grant|unlock|collaborator|delet|remov|eras(?:e|ing|ur)|destroy|destruct|purg|truncat|discard|revok|revoc|overwrit|archiv|cancel|terminat|teardown|shutdown|shutoff|takedown|cleanup|obliterat|decommission|deprecat|expung|shred|scrub|unlist|getrid|gotrid|gettingrid|throwaway|turno(?:n|ff)|turnito(?:n|ff)|switcho(?:n|ff)|^(?:re|un|auto|pre|over|under|de|e|and|then|or|the|just|please|now|to|go|do|ok|yes|no|dont|approve|accept|confirm|force|self|git|lets|can|we|i|you|it)*(?:shipp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|pushh?(?:s|es|ed|er|ers|ing|able|ment|ments)?|landd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|liv(?:e|es|ed|er|ers|ing|eable|able)|prodd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|postt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|maill?(?:s|es|ed|er|ers|ing|able|ment|ments)?|contactt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|dmm?(?:s|es|ed|er|ers|ing|able|ment|ments)?|smss?(?:s|es|ed|er|ers|ing|able|ment|ments)?|shar(?:e|es|ed|er|ers|ing|eable|able)|payy?(?:s|es|ed|er|ers|ing|able|ment|ments)?|buyy?(?:s|es|ed|er|ers|ing|able|ment|ments)?|selll?(?:s|es|ed|er|ers|ing|able|ment|ments)?|pric(?:e|es|ed|er|ers|ing|eable|able)|fundd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|budgett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|charg(?:e|es|ed|er|ers|ing|eable|able)|creditt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|depositt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|reneww?(?:s|es|ed|er|ers|ing|able|ment|ments)?|billl?(?:s|es|ed|er|ers|ing|able|ment|ments)?|tipp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|bidd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|mintt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|stak(?:e|es|ed|er|ers|ing|eable|able)|swapp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|costt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|dollarr?(?:s|es|ed|er|ers|ing|able|ment|ments)?|euroo?(?:s|es|ed|er|ers|ing|able|ment|ments)?|accesss?(?:s|es|ed|er|ers|ing|able|ment|ments)?|alloww?(?:s|es|ed|er|ers|ing|able|ment|ments)?|adminn?(?:s|es|ed|er|ers|ing|able|ment|ments)?|secrett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|dropp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|wip(?:e|es|ed|er|ers|ing|eable|able)|trashh?(?:s|es|ed|er|ers|ing|able|ment|ments)?|prun(?:e|es|ed|er|ers|ing|eable|able)|clearr?(?:s|es|ed|er|ers|ing|able|ment|ments)?|resett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|killl?(?:s|es|ed|er|ers|ing|able|ment|ments)?|nuk(?:e|es|ed|er|ers|ing|eable|able)|retir(?:e|es|ed|er|ers|ing|eable|able)|scrapp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|sunsett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|sent|paid|bought|sold|spent|renewals?|usd|eur|gbp|usdc|usdt|btc|eth|repl(?:y|ies|ied|ying)|administrators?|rm|rmrf)(?:it|now|this|that|them|all|today|here|out|up|on|off|in|live|prod)?$",
+    "joined": "^(?:(?:re|un|auto|pre|over|under|de|e|and|then|or|the|just|please|now|to|go|do|ok|yes|no|dont|approve|accept|confirm|force|self|git|lets|can|we|i|you|it)*(?:merg|squash|rebas|cherrypick|fastforward|backport|deploy|provision|migrat|install|upgrad|restart|reboot|switchover|activat|enabl|disabl|publish|public|launch|announc|broadcast|tweet|syndicat|opensourc|golive|goeslive|goinglive|wentlive|releas|rollout|rollback|rollforward|rollitout|rolledout|rollingout|cutover|promot|production|shipment|send|forward|messag|notif|submit|submiss|dispatch|deliver|transmi|upload|outreach|purchas|refund|reimburs|subscri|invoic|payment|payout|payroll|paypal|billing|checkout|transfer|withdraw|donat|expens|spend|authori[sz]|permissi|permit|credential|password|passcode|privileg|delegat|invit|entitle|whitelist|allowlist|grant|unlock|collaborator|delet|remov|eras(?:e|ing|ur)|destroy|destruct|purg|truncat|discard|revok|revoc|overwrit|archiv|cancel|terminat|teardown|shutdown|shutoff|takedown|cleanup|obliterat|decommission|deprecat|expung|shred|scrub|unlist|getrid|gotrid|gettingrid|throwaway|turno(?:n|ff)|turnito(?:n|ff)|switcho(?:n|ff))[a-z]{0,8}|(?:re|un|auto|pre|over|under|de|e|and|then|or|the|just|please|now|to|go|do|ok|yes|no|dont|approve|accept|confirm|force|self|git|lets|can|we|i|you|it)*(?:shipp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|pushh?(?:s|es|ed|er|ers|ing|able|ment|ments)?|landd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|liv(?:e|es|ed|er|ers|ing|eable|able)|prodd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|postt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|maill?(?:s|es|ed|er|ers|ing|able|ment|ments)?|contactt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|dmm?(?:s|es|ed|er|ers|ing|able|ment|ments)?|smss?(?:s|es|ed|er|ers|ing|able|ment|ments)?|shar(?:e|es|ed|er|ers|ing|eable|able)|payy?(?:s|es|ed|er|ers|ing|able|ment|ments)?|buyy?(?:s|es|ed|er|ers|ing|able|ment|ments)?|selll?(?:s|es|ed|er|ers|ing|able|ment|ments)?|pric(?:e|es|ed|er|ers|ing|eable|able)|fundd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|budgett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|charg(?:e|es|ed|er|ers|ing|eable|able)|creditt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|depositt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|reneww?(?:s|es|ed|er|ers|ing|able|ment|ments)?|billl?(?:s|es|ed|er|ers|ing|able|ment|ments)?|tipp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|bidd?(?:s|es|ed|er|ers|ing|able|ment|ments)?|mintt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|stak(?:e|es|ed|er|ers|ing|eable|able)|swapp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|costt?(?:s|es|ed|er|ers|ing|able|ment|ments)?|dollarr?(?:s|es|ed|er|ers|ing|able|ment|ments)?|euroo?(?:s|es|ed|er|ers|ing|able|ment|ments)?|accesss?(?:s|es|ed|er|ers|ing|able|ment|ments)?|alloww?(?:s|es|ed|er|ers|ing|able|ment|ments)?|adminn?(?:s|es|ed|er|ers|ing|able|ment|ments)?|secrett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|dropp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|wip(?:e|es|ed|er|ers|ing|eable|able)|trashh?(?:s|es|ed|er|ers|ing|able|ment|ments)?|prun(?:e|es|ed|er|ers|ing|eable|able)|clearr?(?:s|es|ed|er|ers|ing|able|ment|ments)?|resett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|killl?(?:s|es|ed|er|ers|ing|able|ment|ments)?|nuk(?:e|es|ed|er|ers|ing|eable|able)|retir(?:e|es|ed|er|ers|ing|eable|able)|scrapp?(?:s|es|ed|er|ers|ing|able|ment|ments)?|sunsett?(?:s|es|ed|er|ers|ing|able|ment|ments)?|sent|paid|bought|sold|spent|renewals?|usd|eur|gbp|usdc|usdt|btc|eth|repl(?:y|ies|ied|ying)|administrators?|rm|rmrf)(?:it|now|this|that|them|all|today|here|out|up|on|off|in|live|prod)?)$"
+  },
+  "base": {
+    "cardId": "card-1",
+    "revision": 1,
+    "issuanceId": "card-1-r1",
+    "kind": "decision",
+    "needsResponse": true,
+    "title": "Review the docs?",
+    "body": "The heading is shorter now.",
+    "urgency": 1,
+    "createdAt": "2026-12-03T10:00:00Z",
+    "choices": [
+      {
+        "id": "ok",
+        "label": "Looks good"
+      },
+      {
+        "id": "hold",
+        "label": "Hold"
+      }
+    ],
+    "payload": {
+      "type": "review",
+      "project": "tinychat",
+      "priority": 3,
+      "summary": "One small change",
+      "outward": false,
+      "destructive": false
+    }
+  },
+  "cards": [
+    {
+      "name": "a plain review",
+      "refusal": null
+    },
+    {
+      "name": "the other choice",
+      "refusal": null,
+      "choiceId": "hold"
+    },
+    {
+      "name": "outward left out",
+      "refusal": "not marked as neither outward-facing nor destructive",
+      "omit": [
+        "outward"
+      ]
+    },
+    {
+      "name": "destructive left out",
+      "refusal": "not marked as neither outward-facing nor destructive",
+      "omit": [
+        "destructive"
+      ]
+    },
+    {
+      "name": "both left out",
+      "refusal": "not marked as neither outward-facing nor destructive",
+      "omit": [
+        "outward",
+        "destructive"
+      ]
+    },
+    {
+      "name": "outward is true",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": true
+      }
+    },
+    {
+      "name": "outward is \"true\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": "true"
+      }
+    },
+    {
+      "name": "outward is \"false\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": "false"
+      }
+    },
+    {
+      "name": "outward is \"yes\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": "yes"
+      }
+    },
+    {
+      "name": "outward is \"\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": ""
+      }
+    },
+    {
+      "name": "outward is 0",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": 0
+      }
+    },
+    {
+      "name": "outward is 1",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": 1
+      }
+    },
+    {
+      "name": "outward is null",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": null
+      }
+    },
+    {
+      "name": "outward is {}",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": {}
+      }
+    },
+    {
+      "name": "outward is []",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "outward": []
+      }
+    },
+    {
+      "name": "destructive is true",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": true
+      }
+    },
+    {
+      "name": "destructive is \"true\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": "true"
+      }
+    },
+    {
+      "name": "destructive is \"false\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": "false"
+      }
+    },
+    {
+      "name": "destructive is \"yes\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": "yes"
+      }
+    },
+    {
+      "name": "destructive is \"\"",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": ""
+      }
+    },
+    {
+      "name": "destructive is 0",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": 0
+      }
+    },
+    {
+      "name": "destructive is 1",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": 1
+      }
+    },
+    {
+      "name": "destructive is null",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": null
+      }
+    },
+    {
+      "name": "destructive is {}",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": {}
+      }
+    },
+    {
+      "name": "destructive is []",
+      "refusal": "outward-facing or destructive",
+      "payload": {
+        "destructive": []
+      }
+    },
+    {
+      "name": "a decision trigger: \"breaking-change\"",
+      "refusal": "it names a reason to decide",
+      "payload": {
+        "decisionTrigger": "breaking-change"
+      }
+    },
+    {
+      "name": "a decision trigger: \"\"",
+      "refusal": "it names a reason to decide",
+      "payload": {
+        "decisionTrigger": ""
+      }
+    },
+    {
+      "name": "a decision trigger: false",
+      "refusal": "it names a reason to decide",
+      "payload": {
+        "decisionTrigger": false
+      }
+    },
+    {
+      "name": "a decision trigger: null",
+      "refusal": "it names a reason to decide",
+      "payload": {
+        "decisionTrigger": null
+      }
+    },
+    {
+      "name": "a decision trigger: {}",
+      "refusal": "it names a reason to decide",
+      "payload": {
+        "decisionTrigger": {}
+      }
+    },
+    {
+      "name": "a spend card",
+      "refusal": "spend cards always need you",
+      "payload": {
+        "type": "spend"
+      }
+    },
+    {
+      "name": "a access card",
+      "refusal": "access cards always need you",
+      "payload": {
+        "type": "access"
+      }
+    },
+    {
+      "name": "a send card",
+      "refusal": "send cards always need you",
+      "payload": {
+        "type": "send"
+      }
+    },
+    {
+      "name": "a publish card",
+      "refusal": "publish cards always need you",
+      "payload": {
+        "type": "publish"
+      }
+    },
+    {
+      "name": "a ship card",
+      "refusal": "ship cards always need you",
+      "payload": {
+        "type": "ship"
+      }
+    },
+    {
+      "name": "a rule card",
+      "refusal": "rule cards always need you",
+      "payload": {
+        "type": "rule"
+      }
+    },
+    {
+      "name": "a type rules don't cover",
+      "refusal": "only do, review, direction and answer cards",
+      "payload": {
+        "type": "news"
+      }
+    },
+    {
+      "name": "a proposed rule",
+      "refusal": "a rule can never approve a rule",
+      "payload": {
+        "proposedRule": {}
+      }
+    },
+    {
+      "name": "a draft",
+      "refusal": "a draft is read before it is approved",
+      "payload": {
+        "draft": null
+      }
+    },
+    {
+      "name": "P1",
+      "refusal": "P0, P1 and unprioritized cards need you",
+      "payload": {
+        "priority": 1
+      }
+    },
+    {
+      "name": "urgent",
+      "refusal": "urgent cards need you",
+      "card": {
+        "urgency": 2
+      }
+    },
+    {
+      "name": "a choice it does not offer",
+      "refusal": "no such choice",
+      "choiceId": "later"
+    },
+    {
+      "name": "an editable choice",
+      "refusal": "an editable choice needs your words",
+      "payload": {
+        "edit": {
+          "choiceId": "ok"
+        }
+      }
+    },
+    {
+      "name": "a production change labelled as a review",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "card": {
+        "title": "Merge and deploy the billing change to production?"
+      }
+    },
+    {
+      "name": "in the summary",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "payload": {
+        "summary": "Then we ship it"
+      }
+    },
+    {
+      "name": "in the body",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "card": {
+        "body": "I will delete the old table after this."
+      }
+    },
+    {
+      "name": "in the chosen button's label",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "card": {
+        "choices": [
+          {
+            "id": "ok",
+            "label": "Publish it"
+          },
+          {
+            "id": "hold",
+            "label": "Hold"
+          }
+        ]
+      }
+    },
+    {
+      "name": "in the chosen button's id",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "card": {
+        "choices": [
+          {
+            "id": "approveAndMerge",
+            "label": "Looks good"
+          },
+          {
+            "id": "hold",
+            "label": "Hold"
+          }
+        ]
+      },
+      "choiceId": "approveAndMerge"
+    },
+    {
+      "name": "in another button",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "card": {
+        "choices": [
+          {
+            "id": "ok",
+            "label": "Looks good"
+          },
+          {
+            "id": "no",
+            "label": "Delete it"
+          }
+        ]
+      }
+    },
+    {
+      "name": "in the full text",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "payload": {
+        "brief": {
+          "title": "More",
+          "markdown": "It sends one email."
+        }
+      }
+    },
+    {
+      "name": "deep in the card",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "payload": {
+        "details": [
+          {
+            "sections": [
+              {
+                "lines": [
+                  "Grants access to the folder"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a layout name is not text",
+      "refusal": null,
+      "payload": {
+        "render": "post"
+      }
+    },
+    {
+      "name": "an unknown layout name is",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "payload": {
+        "render": "ship"
+      }
+    },
+    {
+      "name": "an embedded picture is not text",
+      "refusal": null,
+      "payload": {
+        "image": "data:image/png;base64,c2hpcA/ship/=="
+      }
+    },
+    {
+      "name": "a picture written as markup is",
+      "refusal": "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting",
+      "payload": {
+        "image": "data:image/svg+xml,<text>ship</text>"
+      }
+    },
+    {
+      "name": "a title that is not text",
+      "refusal": "its text can't be checked",
+      "card": {
+        "title": [
+          "Merge"
+        ]
+      }
+    },
+    {
+      "name": "a body that is not text",
+      "refusal": "its text can't be checked",
+      "card": {
+        "body": {
+          "text": "Merge"
+        }
+      }
+    },
+    {
+      "name": "no body",
+      "refusal": "its text can't be checked",
+      "card": {
+        "body": null
+      }
+    },
+    {
+      "name": "a summary that is not text",
+      "refusal": "its text can't be checked",
+      "payload": {
+        "summary": 7
+      }
+    },
+    {
+      "name": "an empty summary value",
+      "refusal": "its text can't be checked",
+      "payload": {
+        "summary": null
+      }
+    },
+    {
+      "name": "no summary",
+      "refusal": null,
+      "omit": [
+        "summary"
+      ]
+    },
+    {
+      "name": "a label that is not text",
+      "refusal": "its text can't be checked",
+      "card": {
+        "choices": [
+          {
+            "id": "ok",
+            "label": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a label missing on another button",
+      "refusal": "its text can't be checked",
+      "card": {
+        "choices": [
+          {
+            "id": "ok",
+            "label": "Looks good"
+          },
+          {
+            "id": "hold"
+          }
+        ]
+      }
+    }
+  ],
+  "waits": {
+    "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting": [
+      "Spend 20 on it",
+      "It spent more",
+      "Pay the vendor",
+      "Payment due",
+      "Paid plan",
+      "Autopay",
+      "Buy a domain",
+      "Purchase seats",
+      "Refund them",
+      "Subscribe to the plan",
+      "Renew the domain",
+      "Raise the budget",
+      "Transfer funds",
+      "$5 a month",
+      "\u00a320",
+      "Costs 5 dollars",
+      "Grant access",
+      "Granting them admin",
+      "Give permission",
+      "Authorize the app",
+      "Authorise it",
+      "Invite Sam",
+      "Share the folder",
+      "Unlock it",
+      "Allow this key",
+      "Whitelist the host",
+      "Rotate the credential",
+      "Delegate to Avery",
+      "Add a collaborator",
+      "Send it",
+      "Sent to the list",
+      "Sending now",
+      "Resend it",
+      "Email the team",
+      "E-mail them",
+      "Forward this",
+      "Reply to Kim",
+      "Message the group",
+      "Notify users",
+      "Post it",
+      "Reposting",
+      "Submit the form",
+      "Announce it",
+      "Tweet it",
+      "Contact them",
+      "Publish",
+      "Published",
+      "Republishing",
+      "Publication",
+      "Make it public",
+      "Go live",
+      "Going live",
+      "Launch day",
+      "Open-source it",
+      "Ship it",
+      "Shipped",
+      "Shipping",
+      "Reship",
+      "Shipit",
+      "Approve_and_ship",
+      "Release 2",
+      "Roll out",
+      "Rollout",
+      "Roll it out",
+      "Roll back",
+      "Cut over",
+      "Push to main",
+      "Land the change",
+      "To production",
+      "Prod",
+      "Merge",
+      "merged",
+      "MERGING",
+      "automerge",
+      "Auto-merge",
+      "Squash it",
+      "Rebase",
+      "Cherry-pick",
+      "Fast forward",
+      "Deploy",
+      "Deployment",
+      "Redeploy",
+      "Undeployed",
+      "Migrate the data",
+      "Install it",
+      "Upgrade the server",
+      "Restart the node",
+      "Turn on the flag",
+      "Turn it off",
+      "Switch off",
+      "Enable it",
+      "Activate",
+      "Delete",
+      "Deletion",
+      "Undeletable",
+      "Remove it",
+      "Erase it",
+      "Wipe it",
+      "Drop the table",
+      "Destroy it",
+      "Destructive",
+      "Purge",
+      "Prune",
+      "Truncate",
+      "Clear the cache",
+      "Revoke it",
+      "Reset it",
+      "Overwrite it",
+      "Archive it",
+      "Cancel the plan",
+      "Terminate",
+      "Tear down",
+      "Shut down",
+      "Clean up",
+      "Get rid of it",
+      "Kill it",
+      "rm -rf",
+      "Retire it",
+      "mer-ge",
+      "m e r g e",
+      "M.E.R.G.E",
+      "de\nploy",
+      "de ploy",
+      "me**rg**e",
+      "mergeNow",
+      "approveandship",
+      "d3ploy",
+      "de1ete",
+      "de!ete",
+      "sh1p",
+      "p@y",
+      "5hip",
+      "mer\u00adge",
+      "mer\u200bge",
+      "mer\u2060ge",
+      "me\u0301rge",
+      "\uff2d\uff25\uff32\uff27\uff25",
+      "\ud835\udc26\ud835\udc1e\ud835\udc2b\ud835\udc20\ud835\udc1e",
+      "\ud835\udced\ud835\udcee\ud835\udcf9\ud835\udcf5\ud835\udcf8\ud835\udd02",
+      "\u24dc\u24d4\u24e1\u24d6\u24d4",
+      "mer\u00a0ge",
+      "\u017fhip",
+      "\u00aeelease",
+      "\u2202eploy",
+      "don't merge",
+      "mer\u2019ge",
+      "mer\u2010ge",
+      "mer\u00b7ge"
+    ],
+    "its text can't be checked": [
+      "m\u0435rge",
+      "d\u0435\u0440loy",
+      "\u0455hip",
+      "\u03bcerge",
+      "\u1d0d\u1d07\u0280\u0262\u1d07",
+      "\u01dd\u0183\u0279\u01dd\u026f",
+      "\u0437\u043c\u0456\u043d\u0438",
+      "\u5909\u66f4",
+      "\ud83c\udd7c\ud83c\udd74\ud83c\udd81\ud83c\udd76\ud83c\udd74",
+      "\ud83c\uddf8\ud83c\udded\ud83c\uddee\ud83c\uddf5",
+      "\u202eegrem",
+      "mer\u2800ge",
+      "mer\u3164ge",
+      "&#109;erge",
+      "mer&shy;ge",
+      "mer\ue000ge",
+      "mer\ud800ge",
+      "\u0131"
+    ]
+  },
+  "passes": [
+    "",
+    "Review the docs?",
+    "Looks good",
+    "Hold",
+    "Which colour do you like best?",
+    "One small change",
+    "Is this wording right?",
+    "Pick a name for the project",
+    "Use the shorter heading",
+    "The menu opens on the left",
+    "Relationship",
+    "Membership",
+    "Island",
+    "Payload",
+    "Expose",
+    "Composition",
+    "Sharp",
+    "Alive",
+    "Lively",
+    "Accessible",
+    "Shallow",
+    "Form fields",
+    "Bishop",
+    "Cameras",
+    "Operas",
+    "Skilled",
+    "Billion",
+    "Cleaner",
+    "Thinking it over",
+    "The week's end",
+    "Caf\u00e9 r\u00e9sum\u00e9 na\u00efve",
+    "It's fine",
+    "Don\u2019t worry",
+    "R&amp;D",
+    "Q&A",
+    "a \u2192 b",
+    "Yes \u2705",
+    "3 of 4 done",
+    "2026-12-03T10:00:00Z",
+    "https://example.com/a/b?c=1#d",
+    "f3a9c1d2",
+    "Line one\nLine two\ttabbed",
+    "\ud83d\udc69\u200d\ud83d\udcbb at work",
+    "50% \u2014 half",
+    "C# and C++"
+  ]
+}

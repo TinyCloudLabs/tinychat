@@ -5,13 +5,14 @@ import { PATHS } from "@/shell/routes";
 import { isCardRating } from "./cardRatingNames";
 import { optionText } from "./cardKit";
 import { entryKey } from "./feedLineage";
-import { RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
+import { isUnseenRuleAnswer, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
 import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
 import { ruleAnswerOf } from "./ruleAnswer";
-import { ruleFor, ruleViews } from "./ruleSuggest";
+import { decidingRule } from "./ruleSuggest";
 import { pill, quietBox } from "./RulesPanel";
+import { isSetupChoice } from "./setupChoice";
 import { shortTime } from "./ShortTime";
 
 /** Nothing said on the card yet and never put off: only the owner's rules, reasons for them, and ratings are on it. */
@@ -38,8 +39,7 @@ export function RuleRunner({ records, current, now, source, busy }: {
   const [, next] = useReducer((count: number) => count + 1, 0);
   const candidates = useMemo(() => {
     if (!feedRuleApprovalEnabled() || !source.answerByRule || !records?.length) return [];
-    const views = ruleViews(records, now);
-    return current.filter((entry) => untouched(entry) && ruleFor(entry.state.card, entry.source.sourceId, views, now));
+    return current.filter((entry) => untouched(entry) && !isSetupChoice(entry) && decidingRule(entry.state.card, entry.source.sourceId, records, now));
   }, [records, current, now, source]);
   const busyNow = useRef(busy);
   const alive = useRef(true);
@@ -65,7 +65,10 @@ export function RuleRunner({ records, current, now, source, busy }: {
     let turnedTo = false;
     void source.answerByRule!(entry, () => !alive.current || (turnedTo ||= busyNow.current(entry))).then(
       (answer) => { if (!answer && turnedTo) keys.delete(entryKey(entry)); },
-      () => { retries.current.add(window.setTimeout(() => { keys.delete(entryKey(entry)); later(); }, RETRY_MS)); },
+      () => {
+        const timer = window.setTimeout(() => { retries.current.delete(timer); keys.delete(entryKey(entry)); later(); }, RETRY_MS);
+        retries.current.add(timer);
+      },
     ).finally(() => { running.current = false; later(); });
   });
   return null;
@@ -76,7 +79,7 @@ export interface RuleUse { key: string; entry: HomeFeedEntry; ruleId: string; ch
 /** Every answer a rule gave that the owner has not looked at since, newest first. Read from the answers themselves. */
 export function ruleUses(entries: readonly HomeFeedEntry[]): RuleUse[] {
   return entries.flatMap((entry) => (entry.responses ?? []).flatMap((response) => {
-    if (response.payloadType !== RULE_ANSWER_TYPE || Date.parse(entry.view.seenAt ?? "") >= Date.parse(response.createdAt)) return [];
+    if (!isUnseenRuleAnswer(response, entry.view.seenAt)) return [];
     const used = ruleAnswerOf(entry.responsePayloads?.[response.responseId]);
     const label = used?.choiceLabel ?? entry.state.card.choices?.find((choice) => choice.id === response.choiceId)?.label ?? "";
     return [{ key: response.responseId, entry, ruleId: used?.ruleId ?? "", choiceLabel: label, at: response.createdAt }];
@@ -96,10 +99,12 @@ export function RevokeLink({ ruleId, onOpenRules, className = pill }: { ruleId: 
 const SHOWN = 3;
 
 /** The updates: one line per answer a rule gave, until the owner taps Got it. Shown on every device. */
-export function RuleUses({ entries, now, source, onOpenRules }: {
+export function RuleUses({ entries, now, source, onOpenRules, onLeave }: {
   /** Every plain card the Feed holds, current and earlier. */
   entries: readonly HomeFeedEntry[];
   now: number; source: HomeFeedSource; onOpenRules: (ruleId: string) => void;
+  /** The last update is put away: focus moves on. */
+  onLeave: () => void;
 }) {
   const [done, setDone] = useState<ReadonlySet<string>>(() => new Set());
   const [failed, setFailed] = useState("");
@@ -111,7 +116,7 @@ export function RuleUses({ entries, now, source, onOpenRules }: {
     setFailed("");
     try { await source.markSeen(use.entry); } catch { setFailed(use.key); return; }
     setDone((current) => new Set(current).add(use.key));
-    heading.current?.focus();
+    if (uses.length > 1) heading.current?.focus(); else onLeave();
   }
   return <section aria-labelledby="feed-rule-uses" data-rule-uses className={quietBox}>
     <h2 id="feed-rule-uses" ref={heading} tabIndex={-1} className="text-[13px] font-semibold text-foreground focus-visible:outline-none">Answered by your rules</h2>

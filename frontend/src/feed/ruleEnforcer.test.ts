@@ -81,7 +81,7 @@ function value<T>(result: { ok: boolean; data?: T; error?: { message?: string } 
   return result.data as T;
 }
 
-const REVIEW = { type: "review", project: "tinychat", priority: 3, summary: "One small change" };
+const REVIEW = { type: "review", project: "tinychat", priority: 3, summary: "One small change", outward: false, destructive: false };
 function reviewCard(cardId: string, payload: Record<string, unknown> = {}, over: Partial<FeedCard> = {}): FeedCard {
   return {
     cardId, revision: 1, issuanceId: `${cardId}-1`, kind: "decision", needsResponse: true, title: `Review ${cardId}?`, body: "Body", urgency: 1,
@@ -224,6 +224,10 @@ describe("the safety floor: these cards wait for the owner even with a matching 
     ["a type rules don't cover", reviewCard("waiting", { type: "other" })],
     ["a card proposing a rule", reviewCard("waiting", { proposedRule: { id: "x" } })],
     ["a card carrying a rule", reviewCard("waiting", { rule: { id: "x" } })],
+    ["not marked as inward", reviewCard("waiting", { outward: undefined })],
+    ["not marked as harmless", reviewCard("waiting", { destructive: undefined })],
+    ["a reason to decide", reviewCard("waiting", { decisionTrigger: "breaking-change" })],
+    ["words about shipping", reviewCard("waiting", {}, { title: "Merge and deploy the billing change to production?" })],
     ["outward-facing", reviewCard("waiting", { outward: true })],
     ["outward-facing, as text", reviewCard("waiting", { outward: "yes" })],
     ["destructive", reviewCard("waiting", { destructive: true })],
@@ -288,6 +292,14 @@ describe("rules that do nothing", () => {
     await record(feed.agent, feed.taught, ruleData({ id: "rule-b", approvedByResponseId: "approval-b", action: { choiceId: "hold", choiceLabel: "Hold" } }), "approval-b");
     await expectWaiting(feed);
   });
+  test("two rules with the same answer for the same cards answer once, as the older one", async () => {
+    for (const [first, second] of [["rule-a", "rule-b"], ["rule-b", "rule-a"]] as const) {
+      const feed = await ruled(undefined, ruleData({ id: first, createdAt: "2026-12-01T00:00:00Z" }));
+      await record(feed.agent, feed.taught, ruleData({ id: second, approvedByResponseId: "approval-b", createdAt: "2026-12-01T00:00:01Z" }), "approval-b");
+      expect(await feed.source.answerByRule!(feed.entry, free)).toMatchObject({ choiceId: "ok" });
+      expect((await feed.agent.read()).filter(({ payload }) => payload?.type === RULE_ANSWER_TYPE).map(({ payload }) => (payload!.data as { ruleId: string }).ruleId)).toEqual([first]);
+    }
+  });
   test("two records that disagree about one rule", async () => {
     const feed = await ruled();
     await record(feed.agent, feed.taught, ruleData({ approvedByResponseId: "approval-b", action: { choiceId: "hold", choiceLabel: "Hold" } }), "approval-b");
@@ -298,6 +310,8 @@ describe("rules that do nothing", () => {
     ["a revocation that can't be read", { ...revocation(), condition: null }, {}],
     ["a record of a later version", ruleData({ id: "rule-b", approvedByResponseId: "unreadable" }), { version: 2 }],
     ["an unknown kind of rule record", ruleData({ id: "rule-b" }), { type: "feed.rule-pause" }],
+    ["a rule record named in other letter case", revocation(), { type: "Feed.Rule" }],
+    ["a rule's answer named in other letter case", { ruleId: "rule-a" }, { type: "FEED.RULE-ANSWER" }],
     ["a rule another response approved", ruleData({ id: "rule-b", approvedByResponseId: "someone-else" }), {}],
   ])("unreadable: %s", async (_name, data, options) => {
     const feed = await ruled();
@@ -312,7 +326,7 @@ describe("rules that do nothing", () => {
     expect(await feed.agent.answers()).toEqual([]);
   });
   test("the choice has another label now", async () => {
-    await expectWaiting(await ruled(reviewCard("waiting", {}, { choices: [{ id: "ok", label: "Looks good, merge it" }, { id: "hold", label: "Hold" }] })));
+    await expectWaiting(await ruled(reviewCard("waiting", {}, { choices: [{ id: "ok", label: "Looks good to me" }, { id: "hold", label: "Hold" }] })));
   });
   test("the choice is no longer offered", async () => {
     await expectWaiting(await ruled(reviewCard("waiting", {}, { choices: [{ id: "yes", label: "Looks good" }, { id: "hold", label: "Hold" }] })));
@@ -435,6 +449,26 @@ describe("the owner comes first", () => {
     const after = await entryOf(feed.source, "waiting");
     expect(after.state.response).toMatchObject({ responseId: "tap", choiceId: "hold" });
     expect(after.state.response?.payloadType).not.toBe(RULE_ANSWER_TYPE);
+  });
+
+  test("the same on a device that has only read the Feed", async () => {
+    const feed = await ruled();
+    await feed.source.answerByRule!(feed.entry, free);
+    // The page still shows the card as it was before the rule answered; the store has read the Feed since.
+    const second = feed.device();
+    await second.load();
+    await second.saveResponse(feed.entry, tap);
+    const answers = await feed.agent.answers();
+    expect(answers.map(({ responseId, kind, supersedesResponseId }) => [responseId, kind, supersedesResponseId])).toEqual([[ruleAnswerId(feed.waiting), "answer", undefined], ["tap", "followup", ruleAnswerId(feed.waiting)]]);
+  });
+
+  test("the same when the rule answered after that device's last read", async () => {
+    const feed = await ruled();
+    const second = feed.device();
+    const stale = await entryOf(second, "waiting");
+    await feed.source.answerByRule!(feed.entry, free);
+    await second.saveResponse(stale, tap);
+    expect((await feed.agent.answers()).map(({ responseId, kind, supersedesResponseId }) => [responseId, kind, supersedesResponseId])).toEqual([[ruleAnswerId(feed.waiting), "answer", undefined], ["tap", "followup", ruleAnswerId(feed.waiting)]]);
   });
 
   test("an answer held from a closed page still goes, over the rule's", async () => {

@@ -9,14 +9,16 @@
 //   id ends that rule for good, and an expired rule ends on its own. Anything malformed or conflicting is not a rule.
 // - The safety floor (ruleFloorRefusal) is checked when a rule is suggested, when it is written, and when it is read,
 //   and again on fresh data by the app's own enforcer (ruleEnforcer.ts) before a rule answers a card:
-//   nothing that spends, grants access, sends, publishes, ships or makes a rule; nothing outward-facing or destructive;
-//   no drafts, no edited answers, no P0/P1, nothing urgent. A rule can never approve a rule.
+//   only cards marked as neither outward-facing nor destructive; nothing that spends, grants access, sends, publishes,
+//   ships or makes a rule, by its type or by its words (ruleText.ts); no card that names a reason to decide; no drafts,
+//   no edited answers, no P0/P1, nothing urgent. A rule can never approve a rule.
 // - An answer a rule gave carries its own private payload (feed.rule-answer), so it is never taken for the owner's tap.
 // The floor and the record format. Loaded on demand like the rest (the store imports it before a rule or reason write
 // or read); only the names in feedRuleNames.ts are in the app's first chunk. The suggestion, the Rules list and the
 // messages they write are in ruleSuggest.ts and RulesPanel.tsx.
 import type { FeedCard, FeedResponse, FeedResponsePayload, NewFeedMessage } from "@tinycloud/sdk-services/feed";
 import { choiceEdit, riskFlagged } from "./cardLifecycle";
+import { ruleTextRefusal } from "./ruleText";
 
 /** Card types a rule may answer. Everything else is never offered. */
 export const RULE_TYPES: ReadonlySet<string> = new Set(["do", "review", "direction", "answer"]);
@@ -34,7 +36,7 @@ export const REASON_CHIPS_MAX = 5;
 export const REASON_CHIP_MAX = 32;
 
 export { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
-import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
+import { isRuleType, REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -99,7 +101,7 @@ export const sameCondition = (a: RuleCondition, b: RuleCondition) => a.type === 
 
 /**
  * The safety floor for answering `choiceId` on `card` by rule: a reason it is refused, or undefined when allowed.
- * Static (no clock); ruleFor adds the card's own lifecycle.
+ * Static (no clock); rulesFor adds the card's own lifecycle.
  */
 export function ruleFloorRefusal(card: FeedCard, choiceId: string): string | undefined {
   const payload = card.payload ?? {};
@@ -109,8 +111,10 @@ export function ruleFloorRefusal(card: FeedCard, choiceId: string): string | und
   if (RULE_FLOOR_TYPES.has(type)) return `${type} cards always need you`;
   if (!RULE_TYPES.has(type)) return "only do, review, direction and answer cards";
   if (payload.rule !== undefined || payload.proposedRule !== undefined) return "a rule can never approve a rule";
-  // Fail closed, as the publisher does: any flag value other than undefined or false ("true", 1, "yes") counts.
   if (riskFlagged(payload)) return "outward-facing or destructive";
+  // Only a card that says so itself is neither: a flag left out is not an answer.
+  if (payload.outward !== false || payload.destructive !== false) return "not marked as neither outward-facing nor destructive";
+  if (payload.decisionTrigger !== undefined) return "it names a reason to decide";
   if (payload.draft !== undefined) return "a draft is read before it is approved";
   const priority = payload.priority;
   if (typeof priority !== "number" || !Number.isInteger(priority) || priority < RULE_MIN_PRIORITY || priority > 5) return "P0, P1 and unprioritized cards need you";
@@ -118,7 +122,7 @@ export function ruleFloorRefusal(card: FeedCard, choiceId: string): string | und
   const choice = card.choices?.find((candidate) => candidate.id === choiceId);
   if (!choice) return "no such choice";
   if (choiceEdit(card, choiceId) !== undefined) return "an editable choice needs your words";
-  return undefined;
+  return ruleTextRefusal(card);
 }
 
 /** A rule record from a message payload, or undefined (malformed, outside the floor's types, or not self-approved). */
@@ -158,7 +162,7 @@ export function ownerTeachRefusal(card: FeedCard, message: Pick<NewFeedMessage, 
     const chip = record(payload.data)?.chip;
     return payload.version === 1 && typeof chip === "string" && reasonChipsOf(card).includes(chip) ? undefined : "not one of this card's reasons";
   }
-  if (payload.type !== RULE_MESSAGE_TYPE) return payload.type.startsWith("feed.rule") ? "unknown rule message" : undefined;
+  if (payload.type !== RULE_MESSAGE_TYPE) return isRuleType(payload.type) ? "unknown rule message" : undefined;
   if (payload.version !== 1) return "unknown rule version";
   const rule = parseRule(payload.data, message);
   if (!rule) return "malformed rule";

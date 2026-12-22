@@ -43,7 +43,7 @@ import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { ownerActionMessage, type OwnerAction } from "./ownerActions";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
 import { editRefusal, lifecycleOver } from "./cardLifecycle";
-import { REASON_MESSAGE_TYPE, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
+import { isRuleType, REASON_MESSAGE_TYPE, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
 import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
 import type { FeedRuleRecord } from "./feedRules";
 import { CARD_RATING_MESSAGE_TYPE } from "./cardRatingNames";
@@ -486,7 +486,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     ));
   }
 
-  /** Agents the owner has rules for: only their cards can hold an answer a rule gave. */
+  /** Agents whose responses hold a rule or a rule's answer: only their cards can hold an answer a rule gave. */
   const ruleSources = new Set<string>();
   /** Cards the owner's answer is being saved to, and rule answers being written, on this page. */
   const savingCards = new Map<string, number>();
@@ -509,7 +509,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
   async function saveResponse(entry: HomeFeedEntry, response: NewFeedResponse, payload?: FeedResponsePayload, options?: HomeFeedSaveOptions) {
     assertEntryScope(entry, response);
     // Only the enforcer writes a rule's answer (answerByRule).
-    if (payload?.type.startsWith(RULE_MESSAGE_TYPE)) throw new RefusedWrite("Not saved: unknown rule message");
+    if (isRuleType(payload?.type)) throw new RefusedWrite("Not saved: unknown rule message");
     if (isSetupChoice(entry)) {
       if (!isSetupChoiceIssuance(entry) || response.kind !== "answer" || response.supersedesResponseId !== undefined
           || response.text !== undefined || payload !== undefined
@@ -834,6 +834,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       const read = readByKey.get(keyOfSource(source)) ?? await agentRead(source);
       const historyKey = (identity: FeedCardIdentity) => JSON.stringify([source.sourceId, identity.cardId, identity.revision, identity.issuanceId]);
       const { cards, history: storedCards } = read;
+      if (read.responses.some((response) => isRuleType(response.payloadType))) ruleSources.add(source.sourceId);
       const histories = new Map<string, FeedResponse[]>();
       for (const response of read.responses) {
         const key = historyKey(response);
@@ -1162,7 +1163,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       assertEntryScope(entry, message);
       // Rules and reasons (feedRules.ts, loaded here on demand): checked against the safety floor and the exact card
       // before any write.
-      if (payload && (payload.type.startsWith(RULE_MESSAGE_TYPE) || payload.type === REASON_MESSAGE_TYPE)) {
+      if (payload && (isRuleType(payload.type) || payload.type === REASON_MESSAGE_TYPE)) {
         const { ownerTeachRefusal } = await import("./feedRules");
         const teach = ownerTeachRefusal(entry.state.card, message, payload);
         if (teach) throw new RefusedWrite(`Not saved: ${teach}`);

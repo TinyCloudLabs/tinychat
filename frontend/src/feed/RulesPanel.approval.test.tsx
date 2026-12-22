@@ -19,7 +19,7 @@ function answered(cardId: string, day: number): HomeFeedEntry {
   return {
     source: { sourceId: "agent-one", agentDid: "did:key:rules-test-agent", label: "Avery" },
     state: {
-      card: { cardId, revision: 1, issuanceId: `issuance-${cardId}`, kind: "decision", needsResponse: true, title: `Review ${cardId}?`, body: "", urgency: 1, createdAt: "2026-12-01T10:00:00Z", choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "tinychat", priority: 3 } },
+      card: { cardId, revision: 1, issuanceId: `issuance-${cardId}`, kind: "decision", needsResponse: true, title: `Review ${cardId}?`, body: "", urgency: 1, createdAt: "2026-12-01T10:00:00Z", choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false } },
       response: { responseId: `answer-${cardId}`, cardId, revision: 1, issuanceId: `issuance-${cardId}`, kind: "answer", choiceId: "ok", createdAt: `2026-12-0${day}T09:00:00Z`, sequence: day } as FeedResponse,
       acknowledgement: null, outcome: null,
     },

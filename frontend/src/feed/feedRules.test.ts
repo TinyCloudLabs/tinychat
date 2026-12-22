@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { FeedCard } from "@tinycloud/sdk-services/feed";
 import { ownerTeachRefusal, parseRule, reasonChipsOf, ruleFloorRefusal, RULE_FLOOR_TYPES, type FeedRule, type FeedRuleRecord } from "./feedRules";
-import { newRuleMessage, reasonMessage, revokeRuleMessage, ruleFor, ruleSuggestion, ruleViews, suggestionKey, type AnsweredCard } from "./ruleSuggest";
+import { newRuleMessage, reasonMessage, revokeRuleMessage, rulesFor, ruleSuggestion, ruleViews, suggestionKey, type AnsweredCard } from "./ruleSuggest";
 
 const NOW = Date.parse("2026-12-03T12:00:00Z");
 function card(cardId: string, payload: Record<string, unknown> = {}, over: Partial<FeedCard> = {}): FeedCard {
   return {
     cardId, revision: 1, issuanceId: `i-${cardId}`, kind: "decision", needsResponse: true, title: cardId, body: "", urgency: 1, createdAt: "2026-12-01T00:00:00Z",
     choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }],
-    payload: { type: "review", project: "tinychat", priority: 3, ...payload }, ...over,
+    payload: { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false, ...payload }, ...over,
   } as FeedCard;
 }
 const rule = (over: Partial<FeedRule> = {}): FeedRule => ({
@@ -67,16 +67,16 @@ describe("rule records", () => {
     expect(ruleViews([rec(rule({ condition: { type: "rule", project: "tinychat" } }))], NOW)[0]!.status).toBe("outside-floor");
   });
 
-  test("ruleFor: only an active rule of the same agent, condition and choice label, inside the floor, on a live card", () => {
+  test("rulesFor: only an active rule of the same agent, condition and choice label, inside the floor, on a live card", () => {
     const views = ruleViews([rec(rule())], NOW);
-    expect(ruleFor(card("x"), "agent-1", views, NOW)?.rule.id).toBe("rule-a");
-    expect(ruleFor(card("x"), "agent-2", views, NOW)).toBeUndefined();
-    expect(ruleFor(card("x", { project: "other" }), "agent-1", views, NOW)).toBeUndefined();
-    expect(ruleFor(card("x", { ruleKey: "k" }), "agent-1", views, NOW)).toBeUndefined();
-    expect(ruleFor(card("x", {}, { choices: [{ id: "ok", label: "Deploy" }, { id: "hold", label: "Hold" }] }), "agent-1", views, NOW)).toBeUndefined();
-    expect(ruleFor(card("x", { priority: 1 }), "agent-1", views, NOW)).toBeUndefined();
-    expect(ruleFor(card("x", { resolution: { state: "resolved", reason: "done" } }), "agent-1", views, NOW)).toBeUndefined();
-    expect(ruleFor(card("x"), "agent-1", ruleViews([rec(rule()), rec(rule({ state: "revoked" }), "r2")], NOW), NOW)).toBeUndefined();
+    expect(rulesFor(card("x"), "agent-1", views, NOW).map((view) => view.rule.id)).toEqual(["rule-a"]);
+    expect(rulesFor(card("x"), "agent-2", views, NOW)).toEqual([]);
+    expect(rulesFor(card("x", { project: "other" }), "agent-1", views, NOW)).toEqual([]);
+    expect(rulesFor(card("x", { ruleKey: "k" }), "agent-1", views, NOW)).toEqual([]);
+    expect(rulesFor(card("x", {}, { choices: [{ id: "ok", label: "Looks fine" }, { id: "hold", label: "Hold" }] }), "agent-1", views, NOW)).toEqual([]);
+    expect(rulesFor(card("x", { priority: 1 }), "agent-1", views, NOW)).toEqual([]);
+    expect(rulesFor(card("x", { resolution: { state: "resolved", reason: "done" } }), "agent-1", views, NOW)).toEqual([]);
+    expect(rulesFor(card("x"), "agent-1", ruleViews([rec(rule()), rec(rule({ state: "revoked" }), "r2")], NOW), NOW)).toEqual([]);
   });
 });
 
@@ -91,6 +91,9 @@ describe("rule suggestions", () => {
     expect(ruleSuggestion(["a", "bb", "ccc"].map((id) => answered(id, "ok", { type: "spend" })), [], new Set())).toBeUndefined();
     expect(ruleSuggestion(["a", "bb", "ccc"].map((id) => answered(id, "ok", { outward: true })), [], new Set())).toBeUndefined();
     expect(ruleSuggestion(["a", "bb", "ccc"].map((id) => answered(id, "ok", { priority: 1 })), [], new Set())).toBeUndefined();
+    expect(ruleSuggestion(["a", "bb", "ccc"].map((id) => answered(id, "ok", { outward: undefined })), [], new Set())).toBeUndefined();
+    expect(ruleSuggestion(["a", "bb", "ccc"].map((id) => answered(id, "ok", { decisionTrigger: "breaking-change" })), [], new Set())).toBeUndefined();
+    expect(ruleSuggestion(["a", "bb", "ccc"].map((id) => answered(id, "ok", { summary: "Then merge it" })), [], new Set())).toBeUndefined();
     expect(ruleSuggestion(["a", "bb", "ccc"].map((id) => answered(id, "ok", {}, { text: "my words" })), [], new Set())).toBeUndefined();
     expect(ruleSuggestion([answered("a"), answered("bb"), answered("ccc", "hold")], [], new Set())).toBeUndefined();
     expect(ruleSuggestion([answered("a"), answered("bb"), { ...answered("ccc"), sourceId: "agent-2" }], [], new Set())).toBeUndefined();
