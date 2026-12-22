@@ -63,8 +63,8 @@ beforeEach(() => {
     "/api/v0/sites/notes": () => ({ json: { status: "active", gated: false, manifest: MANIFEST } }),
     "/api/v1/launch/root": (body) => ({
       json: {
-        message: `tinycloud.one wants you to sign in\nURI: ${String(body!.launcherDid)}`,
-        rootDid: body!.rootDid, launcherDid: body!.launcherDid, domain: "tinycloud.one", nonce: "root-nonce",
+        message: `${String(body!.domain ?? "tinycloud.one")} wants you to sign in\nURI: ${String(body!.launcherDid)}`,
+        rootDid: body!.rootDid, launcherDid: body!.launcherDid, domain: body!.domain ?? "tinycloud.one", nonce: "root-nonce",
         issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * 86_400_000).toISOString(),
       },
     }),
@@ -246,18 +246,77 @@ describe("your sites", () => {
     await letOneIn();
     calls = [];
     const listed = await listOwnSites(tcw(), deps({ randomNonce: () => "abcdef0123456789abcdef0123456789" }));
+    const expectedSites = [
+      {
+        subdomain: "notes",
+        host: "notes.tinycloud.site",
+        url: "https://notes.tinycloud.site",
+        kind: "default",
+        name: "Notes",
+        description: "Daily notes",
+        status: "active",
+        redirectsTo: null,
+        gated: true,
+        groups: [],
+        updatedAt: null,
+        screenshotUrl: SHOT,
+      },
+      {
+        subdomain: "plain",
+        host: "plain.tinycloud.site",
+        url: "https://plain.tinycloud.site",
+        kind: "default",
+        name: "plain.tinycloud.site",
+        description: null,
+        status: "active",
+        redirectsTo: null,
+        gated: false,
+        groups: [],
+        updatedAt: null,
+        screenshotUrl: null,
+      },
+    ];
     expect(listed).toEqual({
       kind: "sites",
-      sites: [
-        { host: "notes.tinycloud.site", name: "Notes", description: "Daily notes", gated: true, screenshotUrl: SHOT },
-        { host: "plain.tinycloud.site", name: "plain.tinycloud.site", description: null, gated: false, screenshotUrl: null },
-      ],
+      sites: expectedSites,
+      overview: {
+        handle: null,
+        directoryUrl: null,
+        legacyHandles: [],
+        plan: null,
+        siteLimit: null,
+        activeSiteCount: 2,
+        sites: expectedSites,
+      },
     });
     const { body } = calls.find((call) => call.url.endsWith("/api/v1/launch/sites"))!;
     expect(body).toMatchObject({ nonce: "abcdef0123456789abcdef0123456789", issuedAt: "2026-12-19T12:00:00Z", root: { rootDid: ROOT_DID, nonce: "root-nonce" } });
     const launcher = JSON.parse(values.get(`tinychat:site-launcher:v1:1:${ADDRESS.toLowerCase()}`)!) as { d: string };
     const text = ["tinycloud.site launch list v1", "root: root-nonce", "nonce: abcdef0123456789abcdef0123456789", "issued: 2026-12-19T12:00:00Z"].join("\n");
     expect(ed25519.verify(Buffer.from(String(body!.signature), "base64url"), new TextEncoder().encode(text), ed25519.getPublicKey(Buffer.from(launcher.d, "base64url")))).toBe(true);
+  });
+
+  test("sends requested domain to launch/root and validates matching domain", async () => {
+    answers["/api/v1/launch/root"] = (body) => ({
+      json: {
+        message: `${String(body!.domain)} wants you to sign in\nURI: ${String(body!.launcherDid)}`,
+        rootDid: body!.rootDid, launcherDid: body!.launcherDid, domain: body!.domain, nonce: "root-nonce",
+        issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * 86_400_000).toISOString(),
+      },
+    });
+    const asked = await listOwnSites(tcw(), deps({ domain: "localhost" }));
+    expect(asked.kind).toBe("ask");
+    const rootCall = calls.find((call) => call.url.endsWith("/api/v1/launch/root"));
+    expect(rootCall?.body?.domain).toBe("localhost");
+
+    answers["/api/v1/launch/root"] = (body) => ({
+      json: {
+        message: `tinycloud.one wants you to sign in\nURI: ${String(body!.launcherDid)}`,
+        rootDid: body!.rootDid, launcherDid: body!.launcherDid, domain: "tinycloud.one", nonce: "root-nonce",
+        issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * 86_400_000).toISOString(),
+      },
+    });
+    expect(await codeOf(listOwnSites(tcw(), deps({ domain: "localhost" })))).toBe("failed");
   });
 
   test("each list uses a new nonce", async () => {

@@ -151,15 +151,40 @@ fn validate_non_private_https(url: &url::Url) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_URL_LEN: usize = 4_096;
+const MAX_TINYCLOUD_SITE_LAUNCH_URL_LEN: usize = 65_536;
+
+fn is_tinycloud_site_launch_url(parsed: &url::Url) -> bool {
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    let Some(sub) = normalized.strip_suffix(".tinycloud.site") else {
+        return false;
+    };
+    let valid_sub = !sub.is_empty()
+        && sub.len() <= 63
+        && !sub.contains('.')
+        && !sub.starts_with('-')
+        && !sub.ends_with('-')
+        && sub
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    valid_sub && parsed.fragment().is_some_and(|f| f.starts_with("tc-launch="))
+}
+
 /// Validates an external URL before loading or navigating inside the child WebView.
 /// Passkey/account hosts are rejected here so they stay in the system browser for WebAuthn.
 pub fn validate_in_app_url(raw: &str) -> Result<url::Url, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 4_096 {
+    if trimmed.is_empty() || trimmed.len() > MAX_TINYCLOUD_SITE_LAUNCH_URL_LEN {
         return Err("Invalid or oversized URL.".to_owned());
     }
     let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
     validate_non_private_https(&parsed)?;
+    if trimmed.len() > MAX_URL_LEN && !is_tinycloud_site_launch_url(&parsed) {
+        return Err("Invalid or oversized URL.".to_owned());
+    }
     if let Some(host) = parsed.host_str() {
         if is_passkey_host(host) {
             return Err("Passkey and account hosts must open in the system browser.".to_owned());
@@ -492,6 +517,25 @@ mod tests {
         assert!(allow_main_frame_page_load(&url::Url::parse("https://example.com/doc").unwrap()));
         assert!(!allow_main_frame_page_load(&url::Url::parse("about:srcdoc").unwrap()));
         assert!(!allow_main_frame_page_load(&url::Url::parse("https://openkey.so/login").unwrap()));
+    }
+
+    #[test]
+    fn allows_large_tinycloud_site_launch_urls_only() {
+        let payload_12k = "a".repeat(12_000);
+        let ok_url = format!("https://notes.tinycloud.site/#tc-launch={payload_12k}");
+        assert!(validate_in_app_url(&ok_url).is_ok());
+
+        let wrong_host = format!("https://example.com/#tc-launch={payload_12k}");
+        assert!(validate_in_app_url(&wrong_host).is_err());
+
+        let nested_sub = format!("https://a.b.tinycloud.site/#tc-launch={payload_12k}");
+        assert!(validate_in_app_url(&nested_sub).is_err());
+
+        let no_fragment = format!("https://notes.tinycloud.site/{}", "a".repeat(12_000));
+        assert!(validate_in_app_url(&no_fragment).is_err());
+
+        let too_large = format!("https://notes.tinycloud.site/#tc-launch={}", "a".repeat(70_000));
+        assert!(validate_in_app_url(&too_large).is_err());
     }
 
     #[test]
