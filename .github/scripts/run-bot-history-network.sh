@@ -2,7 +2,7 @@
 # Runs the Main, sibling, legacy, and revoke bot-history suites against an isolated TinyCloud node. Details: TC-3968
 set -euo pipefail
 
-image=ghcr.io/tinycloudlabs/tinycloud-node:1.26.22@sha256:03ea20ea9136b47cf6cf1f6b05ebae262dadda297d23d568c98fccf9c86f0c62
+image=ghcr.io/tinycloudlabs/tinycloud-node:1.26.51@sha256:a4fad697187bb42704fddd8444c06ffd24dd7a79ea711eb7455f7ea73cf85a9d
 run=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bot-history.XXXXXX")
 container=
 node_pid=
@@ -19,7 +19,7 @@ trap 'exit 143' TERM
 
 docker pull "$image"
 container=$(docker create "$image")
-docker cp "$container:/tinycloud" "$run/tinycloud"
+docker cp -L "$container:/tinycloud" "$run/tinycloud"
 docker rm "$container" >/dev/null
 container=
 mkdir "$run/data" "$run/home" "$run/tmp"

@@ -58,6 +58,9 @@ jobs:
       - name: Release script tests (also-host check)
         run: node --test scripts/__tests__/release-also-host.test.mjs
 
+      - name: SDK bump script tests
+        run: node --test scripts/__tests__/bump-sdks.test.mjs
+
       # The desktop in-app updater's signing and latest.json (desktop-updater.mjs), against Tauri's minisign format.
       - name: Desktop updater release script tests
         run: node --test scripts/__tests__/desktop-updater.test.mjs
