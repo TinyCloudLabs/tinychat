@@ -151,7 +151,7 @@ test("three of the same answer suggest a rule; nothing is written until the owne
   await settle();
   const review = suggestionOf(host)!;
   expect(review.textContent).toContain("Approve this rule?");
-  expect(review.textContent).toContain("Rules never spend, grant access, send, publish, ship or make other rules");
+  expect(review.textContent).toContain("Rules never spend, grant access, send, publish, ship, merge, deploy, delete or make other rules, and never touch drafts, top-priority or urgent cards. Those always wait for you.");
   expect(feed.messages).toHaveLength(0);
   await act(async () => button(review, "Approve rule")!.click());
   await settle();
@@ -369,7 +369,7 @@ test("a card that says a rule answered it is marked when no active rule of that 
   // The update names the card the rule answered, as the publisher writes it.
   const answered = entry("answered", "Is the docs fix right?", { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false }, [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }]);
   const claim = (cardId: string, ruleId: string) => {
-    const item = entry(cardId, `Auto-approved by rule: ${cardId}`, { type: "news", autoApproval: { ruleId, choiceId: "ok", cardId: "answered", revision: 1, issuanceId: "issuance-answered" } }, []);
+    const item = entry(cardId, `Answered by your rule: ${cardId}`, { type: "news", autoApproval: { ruleId, choiceId: "ok", cardId: "answered", revision: 1, issuanceId: "issuance-answered" } }, []);
     item.state.card = { ...item.state.card, kind: "update", needsResponse: false, createdAt: "2026-12-03T11:00:00Z" };
     return item;
   };
@@ -398,12 +398,12 @@ test("an update is marked when the card it names is missing, outside the rule, o
     entry("relabelled", "Is the site page right?", reviewPayload, [{ id: "ok", label: "Looks fine" }, { id: "hold", label: "Hold" }]),
   ];
   const update = (cardId: string, names: string) => {
-    const item = entry(cardId, `Auto-approved by rule: ${names}`, { type: "news", autoApproval: { ruleId: "rule-a", choiceId: "ok", cardId: names, revision: 1, issuanceId: `issuance-${names}` } }, []);
+    const item = entry(cardId, `Answered by your rule: ${names}`, { type: "news", autoApproval: { ruleId: "rule-a", choiceId: "ok", cardId: names, revision: 1, issuanceId: `issuance-${names}` } }, []);
     item.state.card = { ...item.state.card, kind: "update", needsResponse: false, createdAt: "2026-12-03T11:00:00Z" };
     return item;
   };
   const resolution = (cardId: string, payload: Record<string, unknown>, choices = looksGood) => {
-    const item = entry(cardId, `Resolved ${cardId}`, { ...payload, autoApproval: { ruleId: "rule-a", choiceId: "ok" }, resolution: { state: "resolved", reason: "Auto-approved by rule", at: "2026-12-03T11:00:00Z" } }, choices);
+    const item = entry(cardId, `Resolved ${cardId}`, { ...payload, autoApproval: { ruleId: "rule-a", choiceId: "ok" }, resolution: { state: "resolved", reason: "Answered by your rule", at: "2026-12-03T11:00:00Z" } }, choices);
     item.state.card = { ...item.state.card, revision: 2, issuanceId: `${cardId}-r2`, createdAt: "2026-12-03T11:00:00Z" };
     item.view = { ...item.view, revision: 2, issuanceId: `${cardId}-r2` };
     return item;

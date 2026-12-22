@@ -16,7 +16,7 @@ const box = "mb-4 rounded-[20px] px-[18px] py-4 text-[15px] shadow-[inset_0_0_0_
 export const quietBox = "my-4 rounded-2xl border border-dashed border-border px-4 py-3 text-[14px] text-muted-foreground [&_b]:text-foreground";
 
 /** What no rule ever does, in the owner's words. Shown wherever a rule is approved or listed. */
-export const RULE_FLOOR_COPY = "Rules never spend, grant access, send, publish, ship or make other rules, and never touch drafts, P0/P1 or urgent cards. Those always wait for you.";
+export const RULE_FLOOR_COPY = "Rules never spend, grant access, send, publish, ship, merge, deploy, delete or make other rules, and never touch drafts, top-priority or urgent cards. Those always wait for you.";
 const STATUS_WORD = { revoked: "Revoked", expired: "Expired", "outside-floor": "Never applied: outside what rules may do" } as const;
 
 /** The Rules list: active rules with one-tap Revoke, then the ones that ended. */

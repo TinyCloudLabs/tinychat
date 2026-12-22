@@ -20,7 +20,7 @@ const cardOf = ({ omit = [], payload, card }: Case): FeedCard => {
 
 test("this is the table and these are the patterns the publisher is tested with", () => {
   // Changing either means changing the publisher's copy and its test in the same way.
-  expect(createHash("sha256").update(file).digest("hex")).toBe("0a17606cab6dd5c46b3adbd82882c8166c5ad22f477eb6caeed855b358e0fe12");
+  expect(createHash("sha256").update(file).digest("hex")).toBe("f4a36947ed75f269a65d48fc5df0a146e659c8b956c3915b12cfae57d51595c0");
   expect(RULE_TEXT_SOURCES).toEqual(table.patterns);
 });
 

@@ -57,8 +57,9 @@ export const RULE_TEXT_UNREADABLE = "its text can't be checked";
 
 /** Characters standing in for letters ("d3ploy", "d 3 p l 0 y"). `1`, `!` and `|` are tried as both l and i. */
 const STANDS_FOR: Record<string, string> = { "0": "o", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "@": "a", "+": "t", "∂": "d", "©": "c", "®": "r" };
-/** Read twice: every piece by itself, and single letters and digits with spaces between them as one. */
-const PIECES = [/[a-z0-9@+!|∂©®]+/g, /\b[a-z0-9](?:\s+[a-z0-9])+\b|[a-z0-9@+!|∂©®]+/g];
+/** Read three times: every piece by itself, single letters and digits with spaces between them as one, and the same with the signs that stand for letters. */
+const PIECES = [/[a-z0-9@+!|∂©®]+/g, /\b[a-z0-9](?:\s+[a-z0-9])+\b|[a-z0-9@+!|∂©®]+/g,
+  /(?<![a-z0-9@+!|∂©®])[a-z0-9@+!|∂©®](?:\s+[a-z0-9@+!|∂©®])+(?![a-z0-9@+!|∂©®])|[a-z0-9@+!|∂©®]+/g];
 const asLetters = (text: string, one: string, pieces: RegExp) => text.replace(pieces, (word) =>
   /[a-z]/.test(word) ? word.replace(/[^a-z\s]/g, (sign) => "1!|".includes(sign) ? one : STANDS_FOR[sign] ?? " ") : word);
 /** Every way a text is read, starting with how it is written. */
@@ -93,8 +94,8 @@ export function ruleWordsRefusal(raw: string, seen = nothingSeen()): string | un
   // Text direction signs, and escaped characters a page would show as something else.
   if (/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw) || /&(?:#|(?!(?:amp|lt|gt|quot|apos|nbsp);)[a-z][a-z0-9]*;)/i.test(raw)) return RULE_TEXT_UNREADABLE;
   // One plain spelling: escaped marks as the page shows them, wide, styled and accented letters as a to z, and nothing
-  // invisible inside a word. An escaped apostrophe is read both ways: left out, and as a space.
-  const plain = (apos: string) => raw.replace(/&(?:nbsp|amp|lt|gt|quot);/gi, " ").replace(/&apos;/gi, apos).replace(/\p{M}/gu, "").normalize("NFKD").replace(/[\p{M}\p{Cf}'’ʼ]|(?!\s)\p{Cc}/gu, "");
+  // invisible inside a word. An apostrophe, typed or escaped, is read both ways: left out, and as a space.
+  const plain = (apos: string) => raw.replace(/&(?:nbsp|amp|lt|gt|quot);/gi, " ").replace(/&apos;/gi, apos).replace(/\p{M}/gu, "").normalize("NFKD").replace(/['’ʼ]/g, apos).replace(/[\p{M}\p{Cf}]|(?!\s)\p{Cc}/gu, "");
   const text = plain(""), apart = plain(" ");
   if (/\p{Sc}/u.test(text)) return RULE_TEXT_ACTS;
   // Letters or digits of another script, letters drawn as symbols, and a symbol in the middle of a word.
