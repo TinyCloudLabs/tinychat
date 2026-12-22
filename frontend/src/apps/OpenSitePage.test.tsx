@@ -50,8 +50,8 @@ beforeEach(() => {
     fetch: async (url, init) => {
       const path = new URL(url).pathname;
       if (path === "/api/v1/launch/root") {
-        const { rootDid, launcherDid } = JSON.parse(String(init!.body)) as { rootDid: string; launcherDid: string };
-        return Response.json({ message: `for ${launcherDid}`, rootDid, launcherDid, domain: "tinycloud.one", nonce: "n", issuedAt: "", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() });
+        const { rootDid, launcherDid, domain } = JSON.parse(String(init!.body)) as { rootDid: string; launcherDid: string; domain?: string };
+        return Response.json({ message: `for ${launcherDid}`, rootDid, launcherDid, domain: domain ?? "tinycloud.one", nonce: "n", issuedAt: "", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() });
       }
       if (path === "/api/v1/launch/sites") return mine();
       if (path === "/api/v1/launch") return Response.json({ manifest: null, gate: { challengeId: "c", nonce: "n", policyCid: "p" } });
@@ -81,7 +81,7 @@ const mount = async (query = "", client: TinyCloudWeb | null = tcw) => {
   await act(async () => root.render(<MemoryRouter initialEntries={[`${PATHS.sites}${query}`]}><OpenSitePage tcw={client} deps={deps} /></MemoryRouter>));
   await settle();
 };
-const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.includes(label));
+const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.includes(label) || node.getAttribute("aria-label") === label);
 const press = async (label: string) => {
   await act(async () => { button(label)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
   await settle();
@@ -91,41 +91,48 @@ const submit = async () => {
   await settle();
 };
 const opened = () => tabs.filter((tab) => !tab.closed).map((tab) => tab.url);
+const framed = () => host.querySelector<HTMLIFrameElement>('[data-testid="site-viewer-iframe"]')?.getAttribute("src") ?? null;
 
 test("a link to the page shows what the site will get and opens nothing until the click", async () => {
   await mount("?site=notes.tinycloud.site/day");
   expect(host.textContent).toContain("Read files");
   expect(host.textContent).toContain("notes/ in your app data");
   expect(host.textContent).not.toContain(OPEN_SITE_ASKS_OPENKEY);
+  expect(framed()).toBeNull();
   expect(tabs).toEqual([]);
   await press(OPEN_SITE_OPEN);
-  expect(opened()).toEqual([expect.stringContaining("https://notes.tinycloud.site/day#tc-launch=")]);
+  expect(framed()).toContain("https://notes.tinycloud.site/day#tc-launch=");
+  expect(tabs).toEqual([]);
   expect(stepUps).toBe(0);
 });
 
 test("a site opened before opens with one click; one that now asks for more shows the list first", async () => {
   await mount("?site=notes");
   await press(OPEN_SITE_OPEN);
+  expect(framed()).toContain("#tc-launch=");
+  await press("Back to Your sites");
   expect(host.querySelector(`[aria-label="${OPEN_SITE_RECENT}"]`)!.textContent).toContain("notes.tinycloud.site");
   tabs = [];
   await press("Notes");
-  expect(opened()).toEqual([expect.stringContaining("#tc-launch=")]);
+  expect(framed()).toContain("#tc-launch=");
+  await press("Back to Your sites");
   tabs = [];
   site = { ...site, manifest: manifest("") };
   await press("Notes");
-  expect(opened()).toEqual([]);
+  expect(framed()).toBeNull();
   expect(host.textContent).toContain("Everything in your app data");
 });
 
 test("a site that needs nothing opens straight from its address", async () => {
   site = { status: "active", gated: false, manifest: null };
   await mount("?site=notes");
-  expect(tabs).toEqual([]);
+  expect(framed()).toBeNull();
   await submit();
-  expect(opened()).toEqual(["https://notes.tinycloud.site/"]);
+  expect(framed()).toBe("https://notes.tinycloud.site/");
+  expect(tabs).toEqual([]);
 });
 
-test("OpenKey comes before the tab; a no shows why and opens nothing", async () => {
+test("OpenKey comes before the viewer; a no shows why and opens nothing", async () => {
   held = false;
   deps.stepUp = async () => { expect(tabs).toEqual([]); stepUps++; return false; };
   await mount("?site=notes");
@@ -133,6 +140,7 @@ test("OpenKey comes before the tab; a no shows why and opens nothing", async () 
   await press(OPEN_SITE_OPEN);
   expect(stepUps).toBe(1);
   expect(host.querySelector('[role="alert"]')!.textContent).toBe(OPEN_SITE_ERRORS.declined);
+  expect(framed()).toBeNull();
   expect(opened()).toEqual([]);
   expect(button(OPEN_SITE_OPEN)).toBeDefined();
 });
@@ -142,7 +150,7 @@ test("a private site offers both ways in; letting One open it goes straight thro
   await mount("?site=notes");
   expect(button(OPEN_SITE_SOMEONE_ELSES)).toBeDefined();
   await press(OPEN_SITE_ALLOW);
-  expect(opened()).toEqual([expect.stringContaining("https://notes.tinycloud.site/#tc-launch=")]);
+  expect(framed()).toContain("https://notes.tinycloud.site/#tc-launch=");
 });
 
 test("a private site opened normally gets no key", async () => {
@@ -155,7 +163,7 @@ test("a private site opened normally gets no key", async () => {
 test("a tab the browser refuses becomes a button that opens the same address", async () => {
   blockTabs = true;
   await mount("?site=notes");
-  await press(OPEN_SITE_OPEN);
+  await press("Open in browser");
   expect(host.textContent).toContain(OPEN_SITE_READY);
   blockTabs = false;
   await press(openSiteLink("notes.tinycloud.site"));
@@ -194,8 +202,9 @@ test("Your sites asks once in OpenKey, then lists the account's sites, and one c
   expect(yours()!.querySelector("img")!.getAttribute("src")).toBe(OWN[0]!.screenshotUrl);
   site = { status: "active", gated: true };
   await press("Notes");
-  expect(opened()).toEqual([expect.stringContaining("https://notes.tinycloud.site/#tc-launch=")]);
+  expect(framed()).toContain("https://notes.tinycloud.site/#tc-launch=");
   expect(signs).toBe(1);
+  await press("Back to Your sites");
   // Recent leaves out the account's own sites: they're listed above.
   expect(host.querySelector(`[aria-label="${OPEN_SITE_RECENT}"]`)).toBeNull();
   // Back on the page later, the list loads without asking again.
@@ -210,6 +219,7 @@ test("letting One into a private site also lists the account's sites", async () 
   await mount("?site=notes");
   await press(OPEN_SITE_ALLOW);
   expect(signs).toBe(1);
+  await press("Back to Your sites");
   expect(yours()!.textContent).toContain("Plain");
 });
 

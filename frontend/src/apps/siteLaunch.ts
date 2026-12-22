@@ -63,6 +63,8 @@ export interface SiteLaunchDeps {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   storage: Pick<Storage, "getItem" | "setItem">;
   now: () => number;
+  /** The SIWE domain requested from `/api/v1/launch/root`; defaults from the current origin. */
+  domain?: string;
   /** The account's EIP-191 signature of the launch root's text, through OpenKey (`openKeyOwnerSigner`). */
   signRoot: (message: string) => Promise<string>;
   /** One OpenKey approval for these permissions on One's session (`stepUpForApp`); true when they are now held. */
@@ -71,6 +73,27 @@ export interface SiteLaunchDeps {
   randomKey?: () => Uint8Array;
   /** A fresh single-use request nonce, 16-64 letters or digits (tests pass fixed ones). */
   randomNonce?: () => string;
+}
+
+/** The launch-root SIWE domain OpenKey accepts for `origin`. */
+export function launchDomainForOrigin(origin?: string): "tinycloud.one" | "localhost" | "tauri.localhost" {
+  const raw = origin ?? (typeof window !== "undefined" ? window.location.origin : "");
+  if (raw === "tauri://localhost") return "localhost";
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "[::1]") return "localhost";
+    if (host === "tauri.localhost") return "tauri.localhost";
+  } catch {
+    // Fallback to production origin domain.
+  }
+  return "tinycloud.one";
+}
+
+/** Removes any `#tc-launch=...` fragment so launch credentials are never shown in UI text. */
+export function stripLaunchFragment(url: string): string {
+  const hashAt = url.indexOf("#");
+  if (hashAt < 0) return url;
+  return url.slice(hashAt + 1).startsWith("tc-launch=") ? url.slice(0, hashAt) : url;
 }
 
 export type SiteLaunchTcw = Pick<TinyCloudWeb, "session" | "hasPermissions" | "delegateTo"> & { hosts?: string[] };
@@ -200,9 +223,20 @@ async function request<T>(deps: SiteLaunchDeps, path: string, body?: unknown): P
 }
 
 async function prepareRoot(deps: SiteLaunchDeps, owner: SiteOwner, launcher: StoredLauncher): Promise<PreparedRoot> {
-  const { status, json } = await request<PreparedRoot>(deps, "/api/v1/launch/root", { rootDid: ownerDid(owner), launcherDid: launcher.did });
-  // The account only ever signs for this browser's launcher key.
-  if (status !== 200 || json.launcherDid !== launcher.did || typeof json.message !== "string" || !json.message.includes(launcher.did)) {
+  const domain = deps.domain ?? launchDomainForOrigin();
+  const { status, json } = await request<PreparedRoot>(deps, "/api/v1/launch/root", {
+    rootDid: ownerDid(owner),
+    launcherDid: launcher.did,
+    domain,
+  });
+  // The account only ever signs for this browser's launcher key and expected domain.
+  if (
+    status !== 200
+    || json.launcherDid !== launcher.did
+    || json.domain !== domain
+    || typeof json.message !== "string"
+    || !json.message.includes(launcher.did)
+  ) {
     throw new SiteLaunchError("failed");
   }
   return json;
@@ -263,26 +297,79 @@ export async function lookUpSite(tcw: SiteLaunchTcw, target: SiteTarget, deps: S
   throw new SiteLaunchError(answer.status === 404 ? "not_found" : "failed");
 }
 
+export interface SiteGroupSummary {
+  orgId?: string | null;
+  handle: string | null;
+  displayName: string | null;
+}
+
 /** One of the account's own sites, as Your sites shows it. */
 export interface OwnSite {
+  subdomain: string;
   host: string;
+  url: string;
+  kind: string;
   /** The name in the site's manifest, or its host. */
   name: string;
   description: string | null;
+  status: "active" | "linked" | string;
+  redirectsTo: string | null;
   gated: boolean;
+  groups: SiteGroupSummary[];
+  updatedAt: string | null;
   /** A short-lived preview image on tinycloud.site, when the site has one. */
   screenshotUrl: string | null;
 }
 
+export interface LegacyHandleSummary {
+  handle: string;
+  directoryUrl: string;
+}
+
+export interface OwnSitesOverview {
+  handle: string | null;
+  directoryUrl: string | null;
+  legacyHandles: LegacyHandleSummary[];
+  plan: string | null;
+  siteLimit: number | null;
+  activeSiteCount: number;
+  sites: OwnSite[];
+}
+
 export type OwnSitesLookup =
-  | { kind: "sites"; sites: OwnSite[] }
+  | { kind: "sites"; sites: OwnSite[]; overview: OwnSitesOverview }
   /** The account hasn't let One list its sites: `allowOwnSites` asks, once for listing and opening. */
   | { kind: "ask"; root: PreparedRoot };
 
 const SCREENSHOT_PREFIX = `${SITE_APEX}/api/v1/sites/`;
 
+function safeTinyCloudSiteUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const target = siteTargetOf(value);
+  return target ? siteUrl({ host: target.host, path: target.path }) : null;
+}
+
 function randomNonce(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function ownGroupOf(value: unknown): SiteGroupSummary | null {
+  if (typeof value !== "object" || value === null) return null;
+  const group = value as Record<string, unknown>;
+  const handle = typeof group.handle === "string" && group.handle.trim() !== "" ? group.handle.trim() : null;
+  const displayName = typeof group.displayName === "string" && group.displayName.trim() !== "" ? group.displayName.trim() : null;
+  if (!handle && !displayName) return null;
+  const orgId = typeof group.orgId === "string" && group.orgId.trim() !== "" ? group.orgId.trim() : null;
+  return { orgId, handle, displayName };
+}
+
+function legacyHandleOf(value: unknown): LegacyHandleSummary | null {
+  if (typeof value !== "object" || value === null) return null;
+  const entry = value as Record<string, unknown>;
+  const handle = typeof entry.handle === "string" && entry.handle.trim() !== "" ? entry.handle.trim() : null;
+  const directoryUrl = safeTinyCloudSiteUrl(entry.directoryUrl);
+  if (!handle || !directoryUrl) return null;
+  return { handle, directoryUrl };
 }
 
 function ownSiteOf(value: unknown): OwnSite | null {
@@ -290,10 +377,33 @@ function ownSiteOf(value: unknown): OwnSite | null {
   const site = value as Record<string, unknown>;
   const host = typeof site.host === "string" ? site.host : "";
   if (siteTargetOf(host)?.host !== host) return null;
+  const subdomain = typeof site.subdomain === "string" && site.subdomain.trim() !== ""
+    ? site.subdomain.trim().toLowerCase()
+    : host.split(".")[0]!;
   const shot = typeof site.screenshotUrl === "string" && site.screenshotUrl.startsWith(SCREENSHOT_PREFIX) ? site.screenshotUrl : null;
   const name = typeof site.name === "string" && site.name.trim() !== "" ? site.name.trim() : host;
   const description = typeof site.description === "string" && site.description.trim() !== "" ? site.description.trim() : null;
-  return { host, name, description, gated: site.gated === true, screenshotUrl: shot };
+  const kind = typeof site.kind === "string" && site.kind.trim() !== "" ? site.kind.trim() : "default";
+  const status = typeof site.status === "string" && site.status.trim() !== "" ? site.status.trim() : "active";
+  const redirectsTo = safeTinyCloudSiteUrl(site.redirectsTo);
+  const groups = Array.isArray(site.groups)
+    ? site.groups.map(ownGroupOf).filter((group): group is SiteGroupSummary => group !== null)
+    : [];
+  const updatedAt = typeof site.updatedAt === "string" && site.updatedAt.trim() !== "" ? site.updatedAt.trim() : null;
+  return {
+    subdomain,
+    host,
+    url: `https://${host}`,
+    kind,
+    name,
+    description,
+    status,
+    redirectsTo,
+    gated: site.gated === true,
+    groups,
+    updatedAt,
+    screenshotUrl: shot,
+  };
 }
 
 /** The account's own sites on tinycloud.site, newest first, or the one approval that lets One list them. */
@@ -307,9 +417,33 @@ export async function listOwnSites(tcw: SiteLaunchTcw, deps: SiteLaunchDeps): Pr
   const issuedAt = isoSeconds(deps.now());
   const message = ["tinycloud.site launch list v1", `root: ${root.nonce}`, `nonce: ${nonce}`, `issued: ${issuedAt}`].join("\n");
   const signature = toBase64Url(ed25519.sign(utf8(message), fromBase64Url(launcher.d)));
-  const answer = await request<{ sites?: unknown; error?: string }>(deps, "/api/v1/launch/sites", { root, nonce, issuedAt, signature });
+  const answer = await request<{
+    sites?: unknown;
+    handle?: unknown;
+    directoryUrl?: unknown;
+    legacyHandles?: unknown;
+    plan?: unknown;
+    siteLimit?: unknown;
+    activeSiteCount?: unknown;
+    error?: string;
+  }>(deps, "/api/v1/launch/sites", { root, nonce, issuedAt, signature });
   if (answer.status === 200 && Array.isArray(answer.json.sites)) {
-    return { kind: "sites", sites: answer.json.sites.map(ownSiteOf).filter((site): site is OwnSite => site !== null) };
+    const sites = answer.json.sites.map(ownSiteOf).filter((site): site is OwnSite => site !== null);
+    const handle = typeof answer.json.handle === "string" && answer.json.handle.trim() !== "" ? answer.json.handle.trim() : null;
+    const directoryUrl = safeTinyCloudSiteUrl(answer.json.directoryUrl);
+    const legacyHandles = Array.isArray(answer.json.legacyHandles)
+      ? answer.json.legacyHandles.map(legacyHandleOf).filter((entry): entry is LegacyHandleSummary => entry !== null)
+      : [];
+    const plan = typeof answer.json.plan === "string" && answer.json.plan.trim() !== "" ? answer.json.plan.trim() : null;
+    const siteLimit = typeof answer.json.siteLimit === "number" && Number.isFinite(answer.json.siteLimit) ? answer.json.siteLimit : null;
+    const activeSiteCount = typeof answer.json.activeSiteCount === "number" && Number.isFinite(answer.json.activeSiteCount)
+      ? answer.json.activeSiteCount
+      : sites.filter((site) => site.status === "active").length;
+    return {
+      kind: "sites",
+      sites,
+      overview: { handle, directoryUrl, legacyHandles, plan, siteLimit, activeSiteCount, sites },
+    };
   }
   if (answer.status === 401 && answer.json.error?.startsWith("launch_root")) {
     // No longer accepted (expired, or from before One could list sites): ask for a new one.
