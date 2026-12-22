@@ -23,6 +23,8 @@ const props = (over: Partial<NoteViewProps> = {}): NoteViewProps => ({
   layout: "desktop",
   md: "Ask Dana",
   onChange: noop,
+  tab: "notes",
+  onTabChange: noop,
   view: "write",
   onViewChange: noop,
   noteStatus: "ready",
@@ -165,7 +167,7 @@ describe("NoteView", () => {
     expect(out).toContain("Listening");
   });
 
-  test("unavailable live transcript explains fallback honestly with capture settings action", () => {
+  test("unavailable live transcript explains fallback honestly, with nothing to press where it cannot be downloaded", () => {
     const out = html({}, { ...recording, recordingId: "rec-test" }, {
       inputs: sampleInputs,
       defaultTab: "transcript",
@@ -180,7 +182,8 @@ describe("NoteView", () => {
     });
     expect(out).toContain("Live transcript unavailable");
     expect(out).toContain("Download a local speech model for live transcripts.");
-    expect(out).toContain("Capture settings");
+    expect(out).not.toContain("Capture settings");
+    expect(out).not.toContain("Download live transcript");
   });
 
   test("degraded live transcript shows Live off badge instead of Paused while recording continues", () => {
@@ -200,6 +203,16 @@ describe("NoteView", () => {
     expect(out).toContain(">Live off<");
     expect(out).not.toContain(">Paused<");
     expect(out).toContain("Live transcript is off for now. Full transcript runs when you stop.");
+  });
+
+  test("the tab comes from above: notes shows the note, transcript shows the transcript", () => {
+    const seed = { inputs: sampleInputs, liveTranscript: sampleTranscript };
+    const notes = html({ tab: "notes" }, { ...recording, recordingId: "rec-test" }, seed);
+    expect(notes).toContain("<textarea");
+    expect(notes).not.toContain('data-testid="desktop-live-transcript"');
+    const transcript = html({ tab: "transcript" }, { ...recording, recordingId: "rec-test" }, seed);
+    expect(transcript).toContain('data-testid="desktop-live-transcript"');
+    expect(transcript).not.toContain("<textarea");
   });
 
   test("audio pill popover renders quick actions, mic level meter, Auto input, and settings link", () => {

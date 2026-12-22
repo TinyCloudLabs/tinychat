@@ -71,6 +71,23 @@ describe("notesUiState", () => {
     expect(state(mount("1")).view).toBe("write");
   });
 
+  test("notes open on My notes unless Transcript is asked for, and the tab survives a layout switch", () => {
+    mount("1");
+    expect(handle.tab).toBe("notes");
+    handle.openNotes("write", "transcript");
+    mount("1");
+    expect(handle.tab).toBe("transcript");
+    handle.setTab("notes");
+    mount("1");
+    expect(handle.tab).toBe("notes");
+    handle.setTab("transcript");
+    handle.closeNotes();
+    mount("1");
+    handle.openNotes("preview");
+    mount("1");
+    expect(handle.tab).toBe("notes");
+  });
+
   test("a failed save outlives the sheet closing", () => {
     mount("1");
     handle.openNotes("write");

@@ -56,7 +56,7 @@ afterEach(async () => {
   await Promise.all(contexts.splice(0).map((context) => context.close()));
 });
 
-async function open(size = DESKTOP) {
+async function open(size = DESKTOP, screen = "recorder-final-desktop-interactive") {
   const context = await browser.newContext({
     viewport: size,
     reducedMotion: "reduce",
@@ -74,7 +74,7 @@ async function open(size = DESKTOP) {
   });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(
-    `http://127.0.0.1:${server.port}/?screen=recorder-final-desktop-interactive&theme=dark&platform=tauri`,
+    `http://127.0.0.1:${server.port}/?screen=${screen}&theme=dark&platform=tauri`,
   );
   await shown(page.getByTestId("desktop-recorder"));
   return {
@@ -133,6 +133,31 @@ describe.serial(`desktop recorder interactions (${engineName})`, () => {
     await expect(ring(page).getAttribute("aria-label")).resolves.toBe(
       "Pause recording",
     );
+    expect(errors).toEqual([]);
+  });
+
+  test("View transcript opens the transcript, and one button each downloads and starts it", async () => {
+    const { page, errors, calls } = await open(DESKTOP, "recorder-final-desktop-interactive-transcript");
+    await view(page).getByRole("button", { name: "View transcript" }).click();
+    const tab = page.getByRole("tab", { name: "Transcript" });
+    await attr(tab, "aria-selected", "true");
+    const download = page.getByRole("button", { name: "Download live transcript" });
+    await shown(download);
+    expect((await download.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await download.click();
+    const start = page.getByRole("button", { name: "Start live transcript" });
+    await shown(start);
+    await focused(start);
+    expect(await calls()).toEqual([]);
+    await start.dblclick();
+    await until("the recording to go on", async () => (await calls()).length === 2);
+    await sleep(500);
+    expect(await calls()).toEqual(["pause", "resume"]);
+
+    // The notes button goes to the notes, whichever tab was open last.
+    await page.getByRole("button", { name: "Expand" }).click();
+    await view(page).getByRole("button", { name: /notes$/ }).click();
+    await attr(page.getByRole("tab", { name: "My notes" }), "aria-selected", "true");
     expect(errors).toEqual([]);
   });
 

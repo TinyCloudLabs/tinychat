@@ -67,12 +67,21 @@
 .dr[data-compact="true"] .pr-extra {
   min-height: 20px;
 }
+/* Above the ring's ticks, which reach up here in the smallest window. */
+.dr-pages {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
 .dr-notes {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-height: 34px;
-  margin-top: 4px;
   padding: 7px 14px 7px 12px;
   border-radius: 999px;
   font-size: 13px;

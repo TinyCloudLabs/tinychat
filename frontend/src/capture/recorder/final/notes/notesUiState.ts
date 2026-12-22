@@ -1,10 +1,14 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import type { NotesView } from "../notesViewPreference";
 
+/** The desktop note view's two pages. The phone sheet has notes only and does not read it. */
+export type NotesTab = "notes" | "transcript";
+
 /** What the notes UI holds for the recording in progress, above whichever layout is mounted. */
 export interface NotesUiFields {
   /** The notes sheet (phone) or note view (desktop) is open. */
   open: boolean;
+  tab: NotesTab;
   view: NotesView;
   /** Typed text that has not been committed through `setNoteText` yet; null when nothing is waiting. */
   draft: string | null;
@@ -19,16 +23,19 @@ export interface NotesUiFields {
 export interface NotesUi extends NotesUiFields {
   /**
    * Opens the notes in `view` ("write" or "preview"). The desktop note view's "Write notes" passes `"write"`; the
-   * phone's "View notes" passes the view the user last used. Does nothing when no recording is in progress.
+   * phone's "View notes" passes the view the user last used. `tab` is the page to land on, "notes" unless given.
+   * Does nothing when no recording is in progress.
    */
-  openNotes(view: NotesView): void;
+  openNotes(view: NotesView, tab?: NotesTab): void;
   closeNotes(): void;
+  setTab(tab: NotesTab): void;
   setView(view: NotesView): void;
   setDraft(md: string): void;
 }
 
 const INITIAL: NotesUiFields = {
   open: false,
+  tab: "notes",
   view: "preview",
   draft: null,
   saveFailed: false,
@@ -139,8 +146,9 @@ export function useNotesUi(
     };
     return {
       ...now,
-      openNotes: (view) => set(() => ({ open: true, view })),
+      openNotes: (view, tab = "notes") => set(() => ({ open: true, view, tab })),
       closeNotes: () => set(() => ({ open: false })),
+      setTab: (tab) => set(() => ({ tab })),
       setView: (view) => set(() => ({ view })),
       setDraft: (md) => set(() => ({ draft: md })),
     };
