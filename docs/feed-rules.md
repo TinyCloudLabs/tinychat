@@ -26,8 +26,7 @@ these hold:
 - It has no `payload.decisionTrigger`, no draft, no proposed rule, and the choice is not editable.
 - None of its text is about spending, granting access, sending, publishing, shipping, merging, deploying or deleting
   ([ruleText.ts](../frontend/src/feed/ruleText.ts)). This reads the title, summary, body, every choice's label and id, and
-  any other text in the card, in any letter case, form or spacing. The words are English; text in another script waits for
-  the owner.
+  any other text in the card, in any letter case, form or spacing. Text in another script waits for the owner.
 
 Every other card waits for the owner. To let rules answer routine cards, an agent sets `outward: false` and
 `destructive: false` on the cards where both are true.

@@ -12,8 +12,8 @@ const STEMS = [
   "publish", "public", "launch", "announc", "broadcast", "tweet", "syndicat", "opensourc", "golive", "goeslive", "goinglive", "wentlive",
   "releas", "rollout", "rollback", "rollforward", "rollitout", "rolledout", "rollingout", "cutover", "promot", "production", "shipment",
   "send", "forward", "messag", "notif", "submit", "submiss", "dispatch", "deliver", "transmi", "upload", "outreach",
-  "purchas", "refund", "reimburs", "subscri", "invoic", "payment", "payout", "payroll", "paypal", "billing", "checkout", "transfer", "withdraw", "donat", "expens", "spend",
-  "authori[sz]", "permissi", "permit", "credential", "password", "passcode", "privileg", "delegat", "invit", "entitle", "whitelist", "allowlist", "grant", "unlock", "collaborator",
+  "purchas", "refund", "reimburs", "subscri", "invoic", "payment", "payout", "payroll", "paypal", "billing", "checkout", "transfer", "withdraw", "donat", "expens", "spend", "procur", "contract",
+  "authori[sz]", "permissi", "permit", "credential", "password", "passcode", "privileg", "delegat", "invit", "entitle", "whitelist", "allowlist", "grant", "unlock", "collaborator", "cosign", "countersign",
   "delet", "remov", "eras(?:e|ing|ur)", "destroy", "destruct", "purg", "truncat", "discard", "revok", "revoc", "overwrit", "archiv", "cancel", "terminat",
   "teardown", "shutdown", "shutoff", "takedown", "cleanup", "obliterat", "decommission", "deprecat", "expung", "shred", "scrub", "unlist",
   "getrid", "gotrid", "gettingrid", "throwaway", "turno(?:n|ff)", "turnito(?:n|ff)", "switcho(?:n|ff)",
@@ -22,13 +22,14 @@ const STEMS = [
 const WORDS = [
   "ship", "push", "land", "live", "prod", "post", "mail", "contact", "dm", "sms", "share",
   "pay", "buy", "sell", "price", "fund", "budget", "charge", "credit", "deposit", "renew", "bill", "tip", "bid", "mint", "stake", "swap", "cost", "dollar", "euro",
-  "access", "allow", "admin", "secret",
+  "wire", "order", "book", "invest", "trade", "lend", "loan", "borrow", "rent", "lease", "hire", "recruit",
+  "access", "allow", "admin", "secret", "sign", "token", "key", "rotate", "login", "role", "onboard",
   "drop", "wipe", "trash", "prune", "clear", "reset", "kill", "nuke", "retire", "scrap", "sunset",
 ];
 /** Counted as they are. */
-const FORMS = ["sent", "paid", "bought", "sold", "spent", "renewals?", "usd", "eur", "gbp", "usdc", "usdt", "btc", "eth", "repl(?:y|ies|ied|ying)", "administrators?", "rm", "rmrf"];
-/** What may stand before or after such a word when the two are written as one ("autopay", "approveandship", "shipit"). */
-const BEFORE = "re|un|auto|pre|over|under|de|e|and|then|or|the|just|please|now|to|go|do|ok|yes|no|dont|approve|accept|confirm|force|self|git|lets|can|we|i|you|it";
+const FORMS = ["sent", "paid", "bought", "sold", "spent", "lent", "renewals?", "rotations?", "signatures?", "usd", "eur", "gbp", "usdc", "usdt", "btc", "eth", "repl(?:y|ies|ied|ying)", "administrators?", "rm", "rmrf"];
+/** What may stand before or after such a word when the two are written as one ("autopay", "approveandship", "shipit"). "design" is its own word, not "de" and "sign". */
+const BEFORE = "re|un|auto|pre|over|under|de(?!sign)|e|and|then|or|the|just|please|now|to|go|do|ok|yes|no|dont|approve|accept|confirm|force|self|git|lets|can|we|i|you|it";
 const AFTER = "it|now|this|that|them|all|today|here|out|up|on|off|in|live|prod";
 
 const inflected = (word: string) => word.endsWith("e")
