@@ -712,6 +712,22 @@ export async function setSetting(tcw: TinyCloudWeb, key: string, value: string):
   if (!res.ok) throw new SqlOpError(res.error, "setSetting", scope);
 }
 
+/** Read related preferences together without issuing another request when a screen needs both. */
+export async function getSettingPair(tcw: TinyCloudWeb, first: string, second: string): Promise<[string | null, string | null]> {
+  const local = localStores.get(tcw);
+  if (local) return [local.settings.get(first) ?? null, local.settings.get(second) ?? null];
+  const scope = storageScopeFor(tcw);
+  const res = await store(tcw, scope).query("SELECT key, value FROM settings WHERE key IN (?, ?)", [first, second]);
+  if (!res.ok) throw new SqlOpError(res.error, "getSettingPair", scope);
+  const values: [string | null, string | null] = [null, null];
+  for (const row of res.data.rows) {
+    const key = cellStr(row, 0, "");
+    if (key === first) values[0] = cellStr(row, 1, "");
+    if (key === second) values[1] = cellStr(row, 1, "");
+  }
+  return values;
+}
+
 /** Read every cross-device setting whose key starts with `prefix`, in one query. */
 export async function getSettingsByPrefix(tcw: TinyCloudWeb, prefix: string): Promise<Map<string, string>> {
   const scope = storageScopeFor(tcw);

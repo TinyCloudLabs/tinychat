@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { captureEvents } from "../captureEvents";
-import { NO_CALL_SPEAKER_LABELS, readCallParticipants, speakerChoices, suggestCallSpeakerNames, suggestSpeakerNames, type CallParticipants,
+import { callSpeakerLabels, NO_CALL_SPEAKER_LABELS, readCallParticipants, speakerChoices, suggestCallSpeakerNames, suggestSpeakerNames, type CallParticipants,
   type CallSpeakerLabels } from "./callParticipants";
 import { NO_SPEAKER_NAMES, NO_SUGGESTED_SPEAKER_NAMES, SPEAKER_SUGGESTIONS_KEY, readSpeakerNames, readSuggestedSpeakerNames, speakerDisplayName, suggestedSpeakers,
   withoutSuggestedSpeakerName, withSpeakerName, type SpeakerNames, type SuggestedSpeakerNames } from "./speakerNames";
@@ -9,6 +9,8 @@ import { readCallNamesOnThisMac, saveCallNames, saveCallSpeakerNames } from "@/l
 import { patchRowSpeakerName } from "@/lib/voiceNotes/voiceNoteRows";
 import { readLedgerSpeakerNames, saveLedgerSpeakerNames } from "@/lib/voiceNotes/ledgerSpeakerNames";
 import { VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
+import type { VoiceNoteRecording } from "@/lib/voiceNotes/nativeVoiceNotes";
+import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 
 export interface SpeakerNameChange {
   original: string;
@@ -18,12 +20,15 @@ export interface SpeakerNameChange {
   undone: boolean;
 }
 
-export interface SpeakerNamesController {
+export interface SpeakerNamesDisplay {
   names: SpeakerNames;
   /** Labels whose name the app suggested and the user has not confirmed or changed. */
   suggested: ReadonlySet<string>;
   /** Subset with a stored acoustic match, not a calendar or transcript inference. */
   voiceprintLabels?: ReadonlySet<string>;
+}
+
+export interface SpeakerNamesController extends SpeakerNamesDisplay {
   /** Names to offer when renaming `original`: the people seen in the call window, from the row or this Mac. */
   choices: (original: string) => readonly string[];
   /** Renames `original`; saving a suggested label's name unchanged confirms the suggestion. */
@@ -92,6 +97,32 @@ function withCallSuggestions(names: SpeakerNames, ended: readonly string[], part
     : { names: shown, suggestions: Object.freeze(suggestions) };
 }
 
+/** Only this recording's local file, never a space or a naming service. */
+function useLocalParticipants(source: string | null) {
+  const [native, setNative] = useState<{ source: string; participants: CallParticipants } | null>(null);
+  useEffect(() => {
+    if (source === null) return;
+    let active = true;
+    void readCallNamesOnThisMac(source).then((participants) => {
+      if (active && participants !== null) setNative({ source, participants });
+    });
+    return () => { active = false; };
+  }, [source]);
+  return native?.source === source ? native.participants : null;
+}
+
+/** The offline recorder has no writable space. Only an owned, still-local note's ledger is authoritative. */
+export function useDeviceSpeakerNames(note: VoiceNoteRecording | null, sentences: readonly FirefliesSentence[] | undefined): SpeakerNamesDisplay | undefined {
+  const labels = useMemo(() => sentences ? callSpeakerLabels(sentences) : NO_CALL_SPEAKER_LABELS, [sentences]);
+  const participants = useLocalParticipants(note?.channels === 2 &&
+    (labels !== NO_CALL_SPEAKER_LABELS || sentences?.some((line) => line.speaker_name === "Them")) ? note.id : null);
+  if (!note || !sentences) return undefined;
+  const names = readSpeakerNames({ speaker_names: note.ledger?.speakerNames });
+  const shown = withCallSuggestions(names, note.ledger?.speakerSuggestionsEnded ?? [], participants, labels);
+  if (shown.names === NO_SPEAKER_NAMES) return undefined;
+  return { names: shown.names, suggested: suggestedSpeakers(shown.names, shown.suggestions) };
+}
+
 /**
  * The open note's speaker names. On a space row they live in its metadata; a note still on this
  * phone keeps them in its capture ledger (`localId`) and the row takes them when the note lands.
@@ -130,8 +161,7 @@ export function useSpeakerNames(options: {
   const ledger = useRef<LedgerNames>(NO_LEDGER_NAMES);
   // The names the desktop app still holds for a note whose row does not have them (read once per note).
   const nativeSource = row === null ? (localId ?? unreadRow?.sourceId ?? null) : null;
-  const [native, setNative] = useState<{ source: string; participants: CallParticipants } | null>(null);
-  const participantsHere = native !== null && native.source === nativeSource ? native.participants : null;
+  const participantsHere = useLocalParticipants(nativeSource);
   const nativeRef = useRef(participantsHere);
   nativeRef.current = participantsHere;
   const speakersRef = useRef(callSpeakers);
@@ -180,18 +210,6 @@ export function useSpeakerNames(options: {
     return () => { active = false; };
   }, [tcw, localId, row]);
 
-  // Names in the call, from this Mac. A read that fails, finds nothing or never answers leaves the page as it is.
-  useEffect(() => {
-    if (nativeSource === null) return;
-    let active = true;
-    void readCallNamesOnThisMac(nativeSource).then((participants) => {
-      if (!active || participants === null) return;
-      setNative({ source: nativeSource, participants });
-      if (intents.current.length === 0) setLocal(null);
-    });
-    return () => { active = false; };
-  }, [nativeSource]);
-
   const writeNames = useCallback(async (intent: Intent): Promise<Shown> => {
     if (row !== null) {
       const target = applyIntent(landed.current, intent);
@@ -236,19 +254,19 @@ export function useSpeakerNames(options: {
       try {
         landed.current = await writeNames(intent);
         intents.current = intents.current.filter((queued) => queued.id !== intent.id);
-        // Off the space, with nothing left in flight, what landed is what shows: the call's names may have come
-        // from this Mac meanwhile. A row's next read does this for a row.
-        if (row === null && intents.current.length === 0) setLocal({ key, shown: landed.current });
+        // Once the ledger has the edit, derive suggestions from the current transcript again. A snapshot
+        // taken here would hide participant IDs that arrive later with a completed transcription.
+        if (row === null && intents.current.length === 0) setLocal(localId !== null ? null : { key, shown: landed.current });
       } catch {
         // Drop the failed change and replay what is still queued over what landed, so a queued
         // write computed on top of it cannot smuggle the failed name back in.
         intents.current = intents.current.filter((queued) => queued.id !== intent.id);
-        setLocal({ key, shown: intents.current.reduce(applyIntent, landed.current) });
+        setLocal(localId !== null && intents.current.length === 0 ? null : { key, shown: intents.current.reduce(applyIntent, landed.current) });
         setChange(null);
         setFailure(key);
       }
     });
-  }, [key, row, writeNames]);
+  }, [key, row, localId, writeNames]);
 
   const rename = useCallback((original: string, shown: string) => {
     if (key === null) return;

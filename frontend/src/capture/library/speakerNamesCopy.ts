@@ -29,6 +29,7 @@ export const SPEAKER_NAMES_COPY = {
   /** What the name rests on. For a name from the transcript the quoted words follow; an invited name has none. */
   basis: {
     "self-introduction": "They say their own name:",
+    "speaking-marker": "This Mac matched separate stretches of this voice to the call window’s speaking indicator.",
     introduced: "Someone introduces them or speaks to them by name:",
     thanked: "Someone thanks them by name:",
     inferred: "Worked out from what is said:",
@@ -39,6 +40,8 @@ export const SPEAKER_NAMES_COPY = {
   suggestionsFound: (count: number) => `Names suggested for ${count} speakers.`,
   useAll: "Use all",
   suggestNames: "Suggest names",
+  suggestLocal: "Suggest names on this Mac",
+  localHelp: "For Local recordings on Mac, suggestions use only this Mac’s speaker separation and names from the call window. No credits or voiceprints. Review suggestions before saving.",
   // Settings → Voice notes.
   setting: "Suggest speaker names",
   settingHelp: "Unnamed speakers are named automatically from the note's transcript and the names in your meetings, marked Suggested so you can edit or reset them anytime. Naming uses credits like a chat message. Off: names are suggested only when you choose Suggest names in a note's transcript menu.",

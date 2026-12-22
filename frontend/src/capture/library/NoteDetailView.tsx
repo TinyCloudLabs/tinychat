@@ -56,7 +56,7 @@ import { NameSuggestionsContext, SpeakerLabel, SpeakerNamesContext, SpeakerNames
 import { applySpeakerNames, NO_SPEAKER_NAMES, speakerDisplayName, type SpeakerNames } from "./speakerNames";
 import { SPEAKER_NAMES_COPY } from "./speakerNamesCopy";
 import type { NameSuggestionsController } from "./useNameSuggestions";
-import type { SpeakerNamesController } from "./useSpeakerNames";
+import type { SpeakerNamesController, SpeakerNamesDisplay } from "./useSpeakerNames";
 import { TranscriptProvenanceNote } from "./TranscriptProvenanceNote";
 import { hasPrivateCloudTimingProvenance, hasSegmentTimes, transcriptMarkdown } from "./transcriptSegments";
 import type { TranscriptProvenance } from "@/lib/voiceNotes/voiceNoteCommits";
@@ -115,7 +115,7 @@ export interface NoteDetailViewProps {
   onDeleteGranola?: () => void;
   onDeleteSource?: () => void;
   /** The note's speaker names (TC-2189); without them the labels stay as stored. */
-  speakerNames?: SpeakerNamesController;
+  speakerNames?: SpeakerNamesDisplay | SpeakerNamesController;
   /** The note's suggested speaker names; without them none is shown and the menu has no "Suggest names". */
   nameSuggestions?: NameSuggestionsController;
   /** The note's calendar event; without it none is shown or offered. */
@@ -541,7 +541,8 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
                 {timed && <button type="button" className="block min-h-11 w-full rounded-sm px-3 py-2 text-left text-meta hover:bg-accent" onClick={() => void exportMarkdown()}>Export as Markdown</button>}
                 {suggestNames !== null && <button type="button" data-testid="note-suggest-names" className="block min-h-11 w-full rounded-sm px-3 py-2 text-left text-meta hover:bg-accent"
                   // The run shows nothing while it goes, so the menu closes to answer the tap.
-                  onClick={(event) => { suggestNames(); event.currentTarget.closest("details")?.removeAttribute("open"); }}>{SPEAKER_NAMES_COPY.suggestNames}</button>}
+                  onClick={(event) => { suggestNames(); event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                  {props.nameSuggestions?.local ? SPEAKER_NAMES_COPY.suggestLocal : SPEAKER_NAMES_COPY.suggestNames}</button>}
               </div>
             </details>}
           </div>

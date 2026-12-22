@@ -7,6 +7,7 @@ import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
 
 import { captureEngineKind } from "./captureEngine";
+import { subscribeAccountGeneration } from "./accountContext";
 import { commandAbsent } from "./desktop/tauriDesktopCaptureExtras";
 import { getDesktopCaptureExtras } from "./desktopCaptureExtras";
 import type { LocalTranscript } from "./nativeVoiceNotes";
@@ -241,6 +242,22 @@ export function attachLocalTranscriptDiarization(
       };
     }),
   };
+}
+
+// Reuse the job's actual acoustic intervals on detail/reopen. Keep only the last recording's
+// anonymous intervals in memory; no samples, features, names or cross-recording speaker profile.
+let recent: { owner: string; id: string; bridge: ReturnType<typeof getDesktopCaptureExtras>;
+  result: Promise<DiarizationTurn[] | null> } | null = null;
+subscribeAccountGeneration(() => { recent = null; });
+
+export function localSpeakerTurns(id: string, owner?: string | null): Promise<DiarizationTurn[] | null> {
+  if (!owner) return diarizeChannelOnThisMac(id, false);
+  const bridge = getDesktopCaptureExtras();
+  if (recent?.id === id && recent.owner === owner && recent.bridge === bridge) return recent.result;
+  const result = diarizeChannelOnThisMac(id, false);
+  recent = { owner, id, bridge, result };
+  void result.then((turns) => { if (!turns && recent?.result === result) recent = null; });
+  return result;
 }
 
 let nativeDiarizerAbsent = false;
