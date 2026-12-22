@@ -1,6 +1,6 @@
 import type { SessionStore } from "@tinyboilerplate/client";
 
-import { withDeadline } from "./abortTimeout";
+import { DeadlineExceededError, withDeadline } from "./abortTimeout";
 
 /**
  * TC-514 — restoring a persisted session must survive launching offline.
@@ -47,6 +47,8 @@ export interface RestoreDeps<M, T> {
   loadManifest: () => Promise<M>;
   /** restoreTinyCloudWebSession, bound to the app's host + restore config. */
   restore: (address: string, manifest: M) => Promise<RestoreAttempt<T>>;
+  /** Clean up a client returned by a `restore` call that resolved after its deadline expired. */
+  cleanupLateRestore?: (tcw: T) => void;
   /** Explicit lease bootstrap verifies one live read before publishing its client. Details: TC-2872 */
   renewalVerification?: {
     /** Runs under RENEWAL_READ_DEADLINE_MS; pass `signal` to the read. A hang returns `unavailable`. */
@@ -63,9 +65,15 @@ export interface RestoreDeps<M, T> {
   };
   /** True when the browser reports no connectivity (`navigator.onLine`). */
   isOffline: () => boolean;
-  /** Tests only: override the renewal deadlines. */
-  deadlines?: { readMs: number; reissueMs: number };
+  /** Tests only: override the restore and renewal deadlines. */
+  deadlines?: { restoreMs?: number; readMs?: number; reissueMs?: number };
 }
+
+/**
+ * Deadline on the boot restore call (including local-copy setup, WASM init, and SDK session restore).
+ * Past this, restore settles as `unavailable` without clearing the saved session so the user sees Try again.
+ */
+export const RESTORE_SESSION_DEADLINE_MS = 15_000;
 
 /**
  * Deadlines on the day-30 renewal path (S3). A hanging network used to leave restore on
@@ -201,9 +209,27 @@ export async function restorePersistedSession<M, T>(
   }
 
   let restored: RestoreAttempt<T>;
+  let restoreTimedOut = false;
   try {
-    restored = await deps.restore(address, manifest);
+    const attempt = Promise.resolve().then(() => deps.restore(address, manifest));
+    attempt.then(
+      (late) => {
+        if (restoreTimedOut && late.status === "restored" && late.tcw) {
+          try {
+            (deps.cleanupLateRestore ?? deps.renewalVerification?.cleanup)?.(late.tcw);
+          } catch {
+            // Best-effort cleanup of a late-resolving restore client.
+          }
+        }
+      },
+      () => {},
+    );
+    restored = await withDeadline(
+      deps.deadlines?.restoreMs ?? RESTORE_SESSION_DEADLINE_MS,
+      () => attempt,
+    );
   } catch (caught) {
+    if (caught instanceof DeadlineExceededError) restoreTimedOut = true;
     // restoreTinyCloudWebSession reports its failures as a status; reaching
     // here means something outside it threw. Same split as a status would get.
     if (classifyRestoreFailure({ status: "restore-failed", error: caught }, deps.isOffline()) === "transient") {
