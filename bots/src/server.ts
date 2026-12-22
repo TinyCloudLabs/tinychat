@@ -42,7 +42,7 @@ const isFeedControl = (rest: string) => rest === "/feed-tasks" || rest === "/fee
 
 function operationOf(rest: string, method: string): Operation | undefined {
   if (isFeedControl(rest)) return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
-  if (rest.startsWith("/courier/")) return "read";
+  if (rest.startsWith("/courier/") || rest.startsWith("/mcp-events/")) return "read";
   if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest)) return "read";
   if (rest === "/messages/with-history") return method === "POST" ? "turn" : undefined;
   if (rest === "/messages") return method === "POST" ? "turn" : "read";
@@ -102,6 +102,8 @@ export interface AppOptions {
   courierControlSocket?: string;
   /** Private Main Feed controls use the same local gateway socket independently of Courier. */
   feedTasksControlSocket?: string;
+  /** Gateway control socket for SEP-3415 MCP Events watch management and signed webhook ingress. */
+  mcpEventsControlSocket?: string;
   bots: {
     forOwner(ownerDid: string): BotApi;
     /** A sibling by key. Without it the service has only Main. */
@@ -311,6 +313,30 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     const url = new URL(incoming.url);
     const path = url.pathname;
     if (incoming.method === "GET" && path === "/healthz") return new Response("ok");
+    const mcpWebhookMatch = /^\/v1\/mcp-events\/webhook\/([0-9a-f]{64})\/([0-9a-f]{32})$/.exec(path);
+    if (mcpWebhookMatch) {
+      if (incoming.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
+      if (!options.mcpEventsControlSocket) return new Response(null, { status: 404 });
+      const body = await incoming.arrayBuffer().catch(() => null);
+      if (!body || body.byteLength > 64 * 1024) return new Response(null, { status: body ? 413 : 400 });
+      try {
+        const headers = new Headers();
+        for (const key of ["content-type", "webhook-id", "webhook-timestamp", "webhook-signature", "mcp-subscription-id"]) {
+          const val = incoming.headers.get(key);
+          if (val !== null) headers.set(key, val);
+        }
+        return await fetch(`http://gateway/mcp-events-webhook/${mcpWebhookMatch[1]}/${mcpWebhookMatch[2]}`, {
+          unix: options.mcpEventsControlSocket,
+          method: "POST",
+          headers,
+          body,
+          redirect: "error",
+          signal: AbortSignal.timeout(10_000),
+        } as RequestInit & { unix: string });
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
     if (path === INTERNAL_TELEMETRY_PATH) {
       if (!options.telemetry) return new Response(null, { status: 404 });
       if (incoming.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
@@ -399,6 +425,19 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
         const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
         return await fetch(target, {
           unix: options.courierControlSocket, method: req.method,
+          ...(body?.byteLength ? { body, headers: { "content-type": "application/json" } } : {}),
+          signal: AbortSignal.timeout(10_000),
+        } as RequestInit & { unix: string });
+      } catch { return new Response(null, { status: 503 }); }
+    }
+    if (rest.startsWith("/mcp-events/")) {
+      if (!signed) return new Response(null, { status: 401 });
+      if (key !== MAIN_KEY || !options.mcpEventsControlSocket) return new Response(null, { status: 404 });
+      const target = `http://gateway/mcp-events/${encodeURIComponent(owner)}${rest.slice("/mcp-events".length)}${url.search}`;
+      try {
+        const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+        return await fetch(target, {
+          unix: options.mcpEventsControlSocket, method: req.method,
           ...(body?.byteLength ? { body, headers: { "content-type": "application/json" } } : {}),
           signal: AbortSignal.timeout(10_000),
         } as RequestInit & { unix: string });
