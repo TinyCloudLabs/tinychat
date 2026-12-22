@@ -93,15 +93,16 @@ export function ruleWordsRefusal(raw: string, seen = nothingSeen()): string | un
   // Text direction signs, and escaped characters a page would show as something else.
   if (/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw) || /&(?:#|(?!(?:amp|lt|gt|quot|apos|nbsp);)[a-z][a-z0-9]*;)/i.test(raw)) return RULE_TEXT_UNREADABLE;
   // One plain spelling: escaped marks as the page shows them, wide, styled and accented letters as a to z, and nothing
-  // invisible inside a word.
-  const text = raw.replace(/&(?:nbsp|amp|lt|gt|quot);/gi, " ").replace(/&apos;/gi, "").normalize("NFKD").replace(/[\p{M}\p{Cf}'’ʼ]|(?!\s)\p{Cc}/gu, "");
+  // invisible inside a word. An escaped apostrophe is read both ways: left out, and as a space.
+  const plain = (apos: string) => raw.replace(/&(?:nbsp|amp|lt|gt|quot);/gi, " ").replace(/&apos;/gi, apos).replace(/\p{M}/gu, "").normalize("NFKD").replace(/[\p{M}\p{Cf}'’ʼ]|(?!\s)\p{Cc}/gu, "");
+  const text = plain(""), apart = plain(" ");
   if (/\p{Sc}/u.test(text)) return RULE_TEXT_ACTS;
   // Letters or digits of another script, letters drawn as symbols, and a symbol in the middle of a word.
   if (/(?![A-Za-z])\p{L}|(?![0-9])\p{N}|[\p{Cn}\p{Co}\p{Cs}\u{1f150}-\u{1f189}\u{1f1e6}-\u{1f1ff}]|[A-Za-z](?![∂©®])[^\p{ASCII}\s\p{P}][A-Za-z]/u.test(text)) return RULE_TEXT_UNREADABLE;
   // Capitals can start a word ("mergeNow", "APIKey") or stand anywhere in it ("DEPloy"): read it split and whole.
-  const split = text.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ");
+  const split = (one: string) => one.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ");
   const done = new Set<string>();
-  for (const written of [split.toLowerCase(), text.toLowerCase()]) for (const reading of READINGS) {
+  for (const written of [split(text), text, split(apart), apart].map((one) => one.toLowerCase())) for (const reading of READINGS) {
     const spelling = reading(written);
     if (done.has(spelling)) continue;
     done.add(spelling);

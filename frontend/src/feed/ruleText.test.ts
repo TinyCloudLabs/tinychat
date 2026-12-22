@@ -20,7 +20,7 @@ const cardOf = ({ omit = [], payload, card }: Case): FeedCard => {
 
 test("this is the table and these are the patterns the publisher is tested with", () => {
   // Changing either means changing the publisher's copy and its test in the same way.
-  expect(createHash("sha256").update(file).digest("hex")).toBe("a741b784898f6af8177538c138f8745618a35374aadee3fc53d53974e9c9a5df");
+  expect(createHash("sha256").update(file).digest("hex")).toBe("0a17606cab6dd5c46b3adbd82882c8166c5ad22f477eb6caeed855b358e0fe12");
   expect(RULE_TEXT_SOURCES).toEqual(table.patterns);
 });
 
@@ -70,5 +70,14 @@ describe("the words of a card", () => {
     const texts = [1, 2, 3, 4].map((seed) => pieces(500, seed));
     for (const text of texts) expect(ruleTextRefusal({ ...base, body: text })).toBeUndefined();
     expect(ruleTextRefusal({ ...base, payload: { ...base.payload, details: texts } })).toBe(unreadable);
+  });
+
+  test("a long run of accent marks is read like any other text", () => {
+    // Long enough to notice a slow reading, short enough that one still ends within seconds.
+    const marks = "\u0301\u0316".repeat(30_000);
+    const start = performance.now();
+    expect(ruleWordsRefusal(`a${marks}`)).toBeUndefined();
+    expect(ruleWordsRefusal(`d${marks}elete`)).toBe(ruleWordsRefusal("delete"));
+    expect(performance.now() - start).toBeLessThan(1_000);
   });
 });
