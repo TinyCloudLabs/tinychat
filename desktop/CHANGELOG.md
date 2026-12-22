@@ -1,5 +1,12 @@
 # exo-desktop
 
+## 0.35.0
+
+### Patch Changes
+
+- 424434a: Mac Local recordings can now suggest speaker names on this Mac from speaking indicators or clear self-introductions corroborated by names captured in the call. Review the evidence, use a name, correct it or dismiss it. Local transcription no longer loses available speaker names when a model becomes ready or a note is opened offline.
+- 560a66a: Your sites in TinyCloud One now works in the desktop app, renders the full tinycloud.site sites dashboard (previews, search, Active/All filters, grid and list views, handle and quota summary), and loads sites natively inside TinyCloud One.
+
 ## 0.35.0-beta.1
 
 ### Patch Changes
