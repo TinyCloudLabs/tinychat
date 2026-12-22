@@ -21,7 +21,7 @@
     },
     "backend": {
       "name": "@tinychat/backend",
-      "version": "0.18.2-beta.0",
+      "version": "0.18.3",
       "dependencies": {
         "@phala/aci-verifier": "0.11.0",
         "@scalar/express-api-reference": "^0.4.0",
@@ -52,7 +52,7 @@
     },
     "desktop": {
       "name": "exo-desktop",
-      "version": "0.31.1-beta.1",
+      "version": "0.33.1-beta.0",
       "dependencies": {
         "@tauri-apps/api": "^2.9.0",
       },
@@ -62,7 +62,7 @@
     },
     "frontend": {
       "name": "@tinychat/frontend",
-      "version": "0.31.1-beta.1",
+      "version": "0.33.1-beta.0",
       "dependencies": {
         "@assistant-ui/react": "^0.14.13",
         "@assistant-ui/react-markdown": "0.14.1",
@@ -74,7 +74,7 @@
         "@franken-suite/franken-markdown": "0.5.0",
         "@noble/curves": "1.9.7",
         "@noble/hashes": "1.8.0",
-        "@openkey/sdk": "0.13.0-beta.10",
+        "@openkey/sdk": "0.13.0-beta.12",
         "@openkey/sdk-capacitor": "0.2.0-beta.2",
         "@peculiar/x509": "^2.0.0",
         "@radix-ui/react-alert-dialog": "^1.1.4",
@@ -154,12 +154,12 @@
         "@tinycloud/sdk-core": "3.32.0",
       },
       "devDependencies": {
-        "@openkey/sdk": "0.13.0-beta.10",
+        "@openkey/sdk": "0.13.0-beta.12",
         "@tinycloud/web-sdk": "3.32.0",
         "typescript": "^5.7.0",
       },
       "peerDependencies": {
-        "@openkey/sdk": "0.13.0-beta.10",
+        "@openkey/sdk": "0.13.0-beta.12",
         "@tinycloud/web-sdk": "3.32.0",
       },
     },
@@ -614,9 +614,9 @@
 
     "@nodelib/fs.walk": ["@nodelib/fs.walk@1.2.8", "", { "dependencies": { "@nodelib/fs.scandir": "2.1.5", "fastq": "^1.6.0" } }, "sha512-oGB+UxlgWcgQkgwo8GcEGwemoTFt3FIO9ababBmaGwXIoBKZ+GTy0pP185beGg7Llih/NSHSV2XAs1lnznocSg=="],
 
-    "@openkey/core": ["@openkey/core@0.13.0-beta.5", "", { "dependencies": { "@noble/curves": "^1.9.7", "@tinycloud/share-envelope": "1.7.0" } }, "sha512-xc1lhbnkoWKgFPlO7plNsqteQeIPlWR0MTWOGy8HpyThRJKUPwafhkR+o9+Xk717sr0I3wMppEVvkpJzBEKTDw=="],
+    "@openkey/core": ["@openkey/core@0.13.0-beta.12", "", { "dependencies": { "@noble/curves": "^1.9.7", "@tinycloud/share-envelope": "1.8.0" } }, "sha512-CBDpK/2y7OfSqS3kSINIlZw5ogUQ1B1lQV9V7xVkvmUhHdyf61Y8z2wuAMGXPiMf/exzkKpiVEhLBvaMPnYYGw=="],
 
-    "@openkey/sdk": ["@openkey/sdk@0.13.0-beta.10", "", { "dependencies": { "@openkey/core": "^0.13.0-beta.5" } }, "sha512-Crm2ndv8yN8QJoepwQnwbi39wxt5yTqlf3MdFbAgBmF0p8LpyqAwdtVgxI2+PFApnIhs5Z1nEX7+txp+5u7Ndw=="],
+    "@openkey/sdk": ["@openkey/sdk@0.13.0-beta.12", "", { "dependencies": { "@openkey/core": "^0.13.0-beta.12" } }, "sha512-OO3d0s2j4GLSIuOVQ50hHXBtCYtzNMt2QXoyo6fDuPWZnTTTQw4ORnqpzhLsONq+gOeiFsB3AjzikRXwLhUptQ=="],
 
     "@openkey/sdk-capacitor": ["@openkey/sdk-capacitor@0.2.0-beta.2", "", { "peerDependencies": { "@capacitor/core": "^8.0.0", "@tinycloud/web-sdk": "^2.11.0 || ^3.1.0" } }, "sha512-heccr2flAVH2AJKUV7mHkvS5NNPpQMayDVm55zBS0K/zsRZsIQoqgvpmrC8u5Gz5rS0vqNAfavxZO6oQa0fLew=="],
 
@@ -2527,6 +2527,8 @@
     "@ionic/utils-fs/fs-extra": ["fs-extra@9.1.0", "", { "dependencies": { "at-least-node": "^1.0.0", "graceful-fs": "^4.2.0", "jsonfile": "^6.0.1", "universalify": "^2.0.0" } }, "sha512-hcg3ZmepS30/7BSFqRvoo3DOMQu7IjqxO5nCDt+zM9XWjb33Wg7ziNT+Qvqbuc3+gWpzO02JubVyk2G4Zvo1OQ=="],
 
     "@multiformats/multiaddr/multiformats": ["multiformats@14.0.0", "", {}, "sha512-iWK1RrAS58p2NDfeZFuSUSv3ZPewTIhsGbh/5NgeGGJwJmRljLxGtjRR3nkn+loG3zl+IrfR/W1590QnrSK+Gg=="],
+
+    "@openkey/core/@tinycloud/share-envelope": ["@tinycloud/share-envelope@1.8.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "multiformats": "^13.3.6", "zod": "^3.25.67" } }, "sha512-zQsnXNqirMq8rJIq2GJLChQUS3+ZwJWXwuLTXquBlzHtjw3ELtQ64Wo870ZmlItUK3cXpMTj07fkwoAagstCtQ=="],
 
     "@radix-ui/react-accordion/@radix-ui/react-context": ["@radix-ui/react-context@1.1.2", "", { "peerDependencies": { "@types/react": "*", "react": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc" }, "optionalPeers": ["@types/react"] }, "sha512-jCi/QKUM2r1Ju5a3J64TH2A5SpKAgh0LpknyqdQ4m6DCV0xJ2HG1xARRwNGPQfi1SLdLWZ1OJz6F4OMBBNiGJA=="],
 

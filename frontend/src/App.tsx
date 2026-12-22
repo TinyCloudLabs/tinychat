@@ -59,7 +59,6 @@ import {
   webSignOutPendingAddress,
   webSignOutPendingKeepsUnsentWork,
 } from "./lib/sessionSignOutFence";
-import { openkeyPasskeysSupported } from "./lib/openkeyPasskeys";
 import { useVisualViewportFit } from "./lib/useVisualViewport";
 import { voiceprintNamingEnabled } from "./lib/speakerNaming/voiceprintFeature";
 import type { VoiceprintMatcher } from "./lib/speakerNaming/voiceprintCascade";
@@ -189,7 +188,8 @@ import {
 import { NativeRenewal, guardNativeTinyCloudCalls, NATIVE_SESSION_ENDED_MESSAGE, NATIVE_STORAGE_MESSAGE } from "./lib/openkeyNativeRenewal";
 import { isAuthSettledSignedOut } from "./lib/authRouting";
 import { clearSendIntentsForOwner } from "./chat/notetakerSendIntents";
-import { browserIsOffline, restorePersistedSession } from "./lib/sessionRestore";
+import { DeadlineExceededError, withDeadline } from "./lib/abortTimeout";
+import { browserIsOffline, RESTORE_SESSION_DEADLINE_MS, restorePersistedSession, restoreUnavailableMessage } from "./lib/sessionRestore";
 import { useSessionEndedNotice } from "./lib/useSessionEndedNotice";
 import { applyManifestRevisionGate, browserRevisionStore, createResignPromptGuard, MANIFEST_RESIGN_NOTICE, recordManifestRevisionIfSigned } from "./lib/manifestRevision";
 import { clearTranscriptDelegationSchedule, ensureTranscriptWriterDelegation } from "./lib/transcriptDelegation";
@@ -342,7 +342,7 @@ export function App() {
     const signedOut = () => signOutInFlightRef.current || sessionEpochRef.current !== epoch;
     const { webSignInRenewal } = await import("./lib/renewalReceipt");
     const result = await reauthorizeHome({
-      connect: () => connectWallet({ appName: APP_NAME, host: OPENKEY_HOST, passkeysSupported: openkeyPasskeysSupported() }),
+      connect: () => connectWallet({ appName: APP_NAME, host: OPENKEY_HOST }),
       prefetch: createWebSignInPrefetch(BACKEND_URL, { requestNonce }),
       createTcw: createTinyCloudWeb,
       renewalSignIn: webSignInRenewal,
@@ -434,23 +434,25 @@ export function App() {
         ]);
       };
       // The shell paints before the engine install finishes (CaptureEngineGate): read the engine once it has.
-      await captureEngineSettled();
+      await withCaptureDeadline(captureEngineSettled());
       if (!captureEngineAvailable()) {
         if (signingOutDid) {
-          const { openWebStore, memoryLocks } = await import("./lib/voiceNotes/web/webStore");
-          const local = await openWebStore({ locks: memoryLocks(), decodeCheck: null });
-          try {
-            const defaults = await local.getCaptureDefaults();
-            if (defaults.accountDid?.toLowerCase() === signingOutDid.toLowerCase()) {
-              await local.setAccountState({ status: "signed_out", accountDid: null,
-                transitionGen: nextTransitionGen(defaults.transitionGen), ...(revoked ? { revoked: true } : {}) });
-            } else {
-              if (revoked) await local.markAccountRevoked(signingOutDid);
-              await local.sweepTombstones();
-            }
-          } finally { local.close(); }
+          await withCaptureDeadline((async () => {
+            const { openWebStore, memoryLocks } = await import("./lib/voiceNotes/web/webStore");
+            const local = await openWebStore({ locks: memoryLocks(), decodeCheck: null });
+            try {
+              const defaults = await local.getCaptureDefaults();
+              if (defaults.accountDid?.toLowerCase() === signingOutDid.toLowerCase()) {
+                await local.setAccountState({ status: "signed_out", accountDid: null,
+                  transitionGen: nextTransitionGen(defaults.transitionGen), ...(revoked ? { revoked: true } : {}) });
+              } else {
+                if (revoked) await local.markAccountRevoked(signingOutDid);
+                await local.sweepTombstones();
+              }
+            } finally { local.close(); }
+          })());
         }
-        await clearLocalResults();
+        await withCaptureDeadline(clearLocalResults());
         return true;
       }
       const native = await withCaptureDeadline(VoiceNotes.getCaptureDefaults());
@@ -462,7 +464,7 @@ export function App() {
           ...(revoked ? { revoked: true } : {}),
         }));
         if (voiceNotePipeline?.isAccepting()) { advanceAccountGeneration(); voiceNotePipeline.cancelAll(); }
-        await clearLocalResults();
+        await withCaptureDeadline(clearLocalResults());
         return true;
       }
       const accountDid = did ?? native.accountDid ?? (native.status === "transitioning" && storedAddress
@@ -474,7 +476,7 @@ export function App() {
           transitionGen: nextTransitionGen(native.transitionGen),
           ...(revoked ? { revoked: true } : {}),
         }));
-        await clearLocalResults();
+        await withCaptureDeadline(clearLocalResults());
         return true;
       }
       const result = await handoffBeforeCredentialClear(accountDid, voiceNotePipeline, undefined, { revoked });
@@ -491,7 +493,7 @@ export function App() {
         }
         return false;
       }
-      await clearLocalResults();
+      await withCaptureDeadline(clearLocalResults());
       setCaptureFailClosed(false);
       return true;
     } catch {
@@ -920,7 +922,10 @@ export function App() {
       const bearerAddress = sessionStoreRef.current.getAddress();
       const renewalRestore = !LOCAL_VALIDATION && (platform === "web" || platform === "tauri")
         && (bearerAddress === null || loadRenewalReceipt(bearerAddress) !== null)
-        ? await import("./lib/renewalReceipt").then((m) => m.renewalRestoreFor(bearerAddress))
+        ? await withDeadline(
+            RESTORE_SESSION_DEADLINE_MS,
+            () => import("./lib/renewalReceipt").then((m) => m.renewalRestoreFor(bearerAddress)),
+          )
         : null;
       if (!mayCommitRestore()) return;
       // Stale sessions need explicit consent for this client's grants. Complete
@@ -955,6 +960,7 @@ export function App() {
         },
         isOffline: browserIsOffline,
         loadManifest: async () => WEB_APP_MANIFEST,
+        cleanupLateRestore: (client) => client.cleanup(),
         restore: async (storedAddress, manifest) =>
           restoreTinyCloudWebSession(storedAddress, {
             autoCreateSpace: false,
@@ -1048,6 +1054,12 @@ export function App() {
       }
     } catch (caught) {
       if (!mayCommitRestore()) return;
+      if (caught instanceof DeadlineExceededError) {
+        setError(restoreUnavailableMessage(browserIsOffline()));
+        setState("offline");
+        logSession("restore", "unavailable");
+        return;
+      }
       logSession("restore", "failed", caught);
       setError(describeAuthFailure(caught));
       setState("recoverableError");
@@ -1401,7 +1413,6 @@ export function App() {
       const { address: connectedAddress, openkey, web3Provider } = await connectWallet({
         appName: APP_NAME,
         host: OPENKEY_HOST,
-        passkeysSupported: openkeyPasskeysSupported(),
       });
       openkeyRef.current = openkey;
       setAddress(connectedAddress);
@@ -1659,7 +1670,6 @@ export function App() {
         void signOutOpenKeySession(openKeyClient, () => new OpenKey({
           appName: APP_NAME,
           host: OPENKEY_HOST,
-          passkeysSupported: openkeyPasskeysSupported(),
         })).then((outcome) => {
           if (sessionEpochRef.current !== epoch || sessionStoreRef.current.hasSession()) return;
           if (outcome.status === "cancelled" || outcome.status === "unverified" || outcome.status === "remote-unavailable") {

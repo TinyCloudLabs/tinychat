@@ -1,10 +1,21 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { APP_NAME } from "@/lib/homeSite";
+import { PlatformContext } from "@/lib/platform";
 import { useSignedIn } from "@/lib/signedIn";
 import { applyUpdate, getPwaState, promptInstall, subscribePwa } from "@/lib/pwa";
+import {
+  getDesktopUpdateState,
+  installDesktopUpdate,
+  subscribeDesktopUpdate,
+  type DesktopUpdateState,
+} from "@/lib/desktopUpdate";
+
+const IDLE_DESKTOP_UPDATE: DesktopUpdateState = { phase: "idle" };
+const noopSubscribe = () => () => {};
+const getIdleDesktopUpdateState = () => IDLE_DESKTOP_UPDATE;
 
 const INSTALL_DISMISSED_KEY = "xyz.tinycloud.tinychat:pwa-install-dismissed";
 /** "Not now" hides the install offer for this long. */
@@ -25,12 +36,21 @@ export function installOffered(input: { canInstall: boolean; installDismissed: b
 }
 
 /**
- * The PWA's two prompts, one at a time: "New version available — Reload"
- * (always wins) and, on Chromium only, "Install Exo". Renders nothing in the
- * native shells, on iOS and once installed: there the store never flips.
+ * The app's update and install prompts, one at a time: the desktop app's "Restart to update" (lib/desktopUpdate.ts,
+ * offered only while no recording is in progress), the PWA's "New version available — Reload", and, on Chromium only,
+ * "Install TinyCloud One". The PWA store never flips in the native shells, on iOS or once installed; the desktop offer
+ * exists only in the desktop app.
  */
 export function PwaPrompts() {
   const { updateReady, canInstall } = useSyncExternalStore(subscribePwa, getPwaState, getPwaState);
+  const platform = useContext(PlatformContext);
+  const isDesktop = platform === "tauri" || (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window);
+  const desktopState = useSyncExternalStore(
+    isDesktop ? subscribeDesktopUpdate : noopSubscribe,
+    isDesktop ? getDesktopUpdateState : getIdleDesktopUpdateState,
+    getIdleDesktopUpdateState,
+  );
+  const [desktopUpdateDismissed, setDesktopUpdateDismissed] = useState<string | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [installDismissed, setInstallDismissed] = useState(installSnoozed);
   const signedIn = useSignedIn();
@@ -38,6 +58,26 @@ export function PwaPrompts() {
   useEffect(() => {
     if (!updateReady) setUpdateDismissed(false);
   }, [updateReady]);
+
+  // "Later" hides this version's offer for this session; a newer download offers again.
+  const desktopReady =
+    desktopState.phase === "ready" && !desktopState.recordingBlocked
+      ? desktopState.version
+      : null;
+  if (desktopReady && desktopReady !== desktopUpdateDismissed) {
+    return (
+      <PwaToast>
+        <span className="min-w-0 flex-1">
+          {APP_NAME} {desktopReady} is ready.
+        </span>
+        <Button size="sm" onClick={() => void installDesktopUpdate()}>
+          <RefreshCwIcon />
+          Restart to update
+        </Button>
+        <DismissButton label="Later" onClick={() => setDesktopUpdateDismissed(desktopReady)} />
+      </PwaToast>
+    );
+  }
 
   if (updateReady && !updateDismissed) {
     return (

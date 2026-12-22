@@ -1,7 +1,12 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+import {
+  __resetDesktopUpdateForTests,
+  __setDesktopUpdateForTests,
+  type DesktopUpdateInstallResult,
+} from "@/lib/desktopUpdate";
 import { __setUpdateCheckForTests, type UpdateCheckOutcome } from "@/lib/updateCheck";
 import { installDom } from "@/test/dom";
 import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
@@ -39,10 +44,15 @@ let restoreDom: (() => void) | undefined;
 let clock: FakeClock | undefined;
 let root: Root | undefined;
 
+beforeEach(() => {
+  __resetDesktopUpdateForTests();
+});
+
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = undefined;
   __setUpdateCheckForTests(null);
+  __resetDesktopUpdateForTests();
   clock?.restore();
   clock = undefined;
   restoreDom?.();
@@ -343,5 +353,91 @@ describe("DesktopUpdateDialog", () => {
     checks[1]!.resolve({ status: "up-to-date", currentVersion: "0.29.0" });
     await settle();
     expect(dialogs()).toHaveLength(0);
+  });
+
+  test("verified download reopens from the menu after Later, even offline, and respects recording guard", async () => {
+    const installs: number[] = [];
+    __setDesktopUpdateForTests(
+      { phase: "ready", version: "0.32.0", recordingBlocked: false },
+      {
+        install: async () => {
+          installs.push(1);
+          return "restarting";
+        },
+      },
+    );
+    const { checks, opens } = fakeUpdates();
+    const { closes, render } = await mount();
+    expect(title()).toBe("Ready to update");
+    expect(dialogText()).toContain("v0.32.0");
+    await click("Later");
+    expect(closes).toEqual([false]);
+    expect(installs).toHaveLength(0);
+
+    await render({ open: true, checkSeq: 2 });
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: true });
+    });
+    expect(title()).toBe("Update ready");
+    expect(buttonLabels()).toEqual(["OK"]);
+
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: false });
+    });
+    await click("Restart to update");
+    expect(installs).toHaveLength(1);
+    expect(checks).toHaveLength(0);
+    expect(opens).toHaveLength(0);
+  });
+
+  test("auto-updateable available release shows Update now, streams progress, and offers fallback on error", async () => {
+    let answerInstall!: (result: DesktopUpdateInstallResult) => void;
+    __setDesktopUpdateForTests(
+      { phase: "idle" },
+      {
+        install: () =>
+          new Promise<DesktopUpdateInstallResult>((resolve) => {
+            answerInstall = resolve;
+          }),
+      },
+    );
+    const { checks, opens } = fakeUpdates();
+    await mount();
+    checks[0]!.resolve({
+      status: "available",
+      source: "desktop",
+      version: "0.32.0",
+      tag: "exo-desktop@0.32.0",
+      currentVersion: "0.31.1",
+      canAutoUpdate: true,
+    });
+    await settle();
+    expect(title()).toBe("Update available");
+    expect(buttonLabels()).toEqual(["Not Now", "Update now"]);
+
+    await click("Update now");
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "downloading", version: "0.32.0", downloadedBytes: 25, totalBytes: 100 });
+    });
+    expect(title()).toBe("Downloading update…");
+    expect(dialogText()).toContain("25%");
+
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "installing", version: "0.32.0" });
+    });
+    expect(title()).toBe("Installing update…");
+    expect(dialogText()).toContain("Installing TinyCloud One v0.32.0 and restarting…");
+    expect(dialogText()).not.toContain("$");
+
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "idle" });
+      answerInstall("error");
+      await Promise.resolve();
+    });
+    await settle();
+    expect(title()).toBe("Couldn't install update");
+    expect(buttonLabels()).toEqual(["Close", "Open download page", "Try Again"]);
+    await click("Open download page");
+    expect(opens.map((open) => open.tag)).toEqual(["exo-desktop@0.32.0"]);
   });
 });

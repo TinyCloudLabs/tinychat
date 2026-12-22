@@ -20,10 +20,11 @@
 // A pending wipe (REPLICATION_WIPE_PENDING_KEY: set by the wipe button and by any failed purge) is
 // retried at the next load even when replication is ON for that user, so a failed removal is never
 // forgotten. The same purge backs "turn OFF" and "wipe" at click time (replicationSwitch.ts).
+import { DeadlineExceededError, withDeadline } from "../abortTimeout";
 import { isReplicationEnabled } from "./replicationFlag";
 import { defaultReplicationLoader, type ReplicationPluginLoader } from "./replicationClient";
 import {
-  browserMarkerStore, deleteReplicaDatabase, REPLICATION_COPY_KEY, REPLICATION_WIPE_PENDING_KEY, SDK_LOGOUT_MARKER_KEY,
+  browserMarkerStore, deleteReplicaDatabase, REPLICA_DELETE_TIMEOUT_MS, REPLICATION_COPY_KEY, REPLICATION_WIPE_PENDING_KEY, SDK_LOGOUT_MARKER_KEY,
   type MarkerStore, type ReplicaDeleteResult,
 } from "./replicationLocalStore";
 import { trackStartupPurge } from "./replicationStartupPurge";
@@ -45,9 +46,12 @@ export interface ReplicationOffPurgeDeps {
   principal?: string | undefined;
   isEnabled?: () => boolean;
   deleteDatabase?: () => Promise<ReplicaDeleteResult>;
+  /** Override the deny/storage/delete deadline (ms). */
+  timeoutMs?: number;
 }
 
 function codeOf(caught: unknown): string {
+  if (caught instanceof DeadlineExceededError) return "DENY_TIMEOUT";
   if (caught && typeof caught === "object" && "code" in caught && typeof caught.code === "string") return caught.code;
   return "OFF_PURGE_ERROR";
 }
@@ -100,11 +104,14 @@ async function removeCopy(
 
   // 1. Deny the recorded principal (shred its keys). Skipped when no principal is known: the SDK is
   //    then not loaded at all.
+  const timeoutMs = deps.timeoutMs ?? REPLICA_DELETE_TIMEOUT_MS;
   if (hint?.startsWith("did:pkh:")) {
     try {
-      const lifecycle = (await (deps.loader ?? defaultReplicationLoader).createStorage())?.lifecycle;
-      if (lifecycle?.kind !== "indexeddb") return failAndRetry("gate_unavailable");
-      const denied = await lifecycle.deny({ reason: "sign_out", principal: hint });
+      const denied = await withDeadline(timeoutMs, async () => {
+        const lifecycle = (await (deps.loader ?? defaultReplicationLoader).createStorage())?.lifecycle;
+        if (lifecycle?.kind !== "indexeddb") return { status: "unguarded" as const, code: "gate_unavailable" };
+        return lifecycle.deny({ reason: "sign_out", principal: hint });
+      });
       if (denied.status === "unguarded") return failAndRetry(denied.code ?? "unguarded");
     } catch (caught) {
       return failAndRetry(codeOf(caught));
@@ -112,7 +119,7 @@ async function removeCopy(
   }
 
   // 2. Origin-wide erase.
-  const deleted = await (deps.deleteDatabase ?? deleteReplicaDatabase)();
+  const deleted = await (deps.deleteDatabase ?? (() => deleteReplicaDatabase(timeoutMs)))();
   if (!deleted.ok) return failAndRetry(deleted.code);
 
   // 3. Success: clear the markers. A failed clear leaves a marker, so the next load deletes again

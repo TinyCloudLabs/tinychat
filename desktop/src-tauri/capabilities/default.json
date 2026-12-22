@@ -36,6 +36,9 @@
     "allow-desktop-menu-take-pending-action",
     "allow-trustbot-local-models-probe",
     "allow-trustbot-provider-probe",
+    "allow-desktop-update-status",
+    "allow-desktop-update-check",
+    "allow-desktop-update-install",
     "core:image:deny-from-path",
     "core:event:deny-emit",
     "core:event:deny-emit-to"

@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { BuildInfoLine } from "./BuildInfoLine";
 import { __setInjectedBuildInfoForTests } from "@/lib/buildInfo";
+import { __resetDesktopUpdateForTests, __setDesktopUpdateForTests } from "@/lib/desktopUpdate";
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
 import { __setUpdateCheckForTests, type UpdateCheckOutcome } from "@/lib/updateCheck";
 import { installDom } from "@/test/dom";
@@ -13,6 +14,10 @@ let restoreDom: (() => void) | undefined;
 let clock: FakeClock | undefined;
 const roots = new Set<Root>();
 
+beforeEach(() => {
+  __resetDesktopUpdateForTests();
+});
+
 afterEach(async () => {
   for (const root of roots) {
     await act(async () => root.unmount());
@@ -20,6 +25,7 @@ afterEach(async () => {
   roots.clear();
   __setInjectedBuildInfoForTests(null);
   __setUpdateCheckForTests(null);
+  __resetDesktopUpdateForTests();
   clock?.restore();
   clock = undefined;
   restoreDom?.();
@@ -247,5 +253,95 @@ describe("BuildInfoLine update check and copy interactions", () => {
     expect(button.textContent).toBe("TinyCloud One 0.30.0 (27) · web · 89936d5");
     expect(button.textContent).not.toContain("beta");
     expect(button.textContent).not.toContain("stable");
+  });
+
+  test("desktop auto-update renders clickable Update button and handles install errors with View release fallback", async () => {
+    let installs = 0;
+    const opened: string[] = [];
+    __setDesktopUpdateForTests(
+      { phase: "idle" },
+      {
+        install: async () => {
+          installs += 1;
+          return "error";
+        },
+      },
+    );
+    __setUpdateCheckForTests({
+      check: async () => ({
+        status: "available",
+        source: "desktop",
+        version: "0.32.0",
+        tag: "exo-desktop@0.32.0",
+        canAutoUpdate: true,
+        readyToInstall: false,
+      }),
+      openRelease: async (tag) => {
+        opened.push(tag);
+      },
+    });
+    const { host } = await mountBuildInfo("tauri");
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="build-info"]')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+      await Promise.resolve();
+    });
+
+    const container = host.querySelector<HTMLElement>('[data-testid="build-info"]')!;
+    expect(container.textContent).toContain("Update available (v0.32.0)");
+    const updateBtn = [...container.querySelectorAll("button")].find((node) => node.textContent === "Update")!;
+    expect(updateBtn).toBeDefined();
+
+    await act(async () => {
+      updateBtn.click();
+      await Promise.resolve();
+    });
+    expect(installs).toBe(1);
+    expect(container.textContent).toContain("Couldn't install update");
+    const viewRelease = [...container.querySelectorAll("button")].find((node) => node.textContent === "View release")!;
+    expect(viewRelease).toBeDefined();
+    await act(async () => {
+      viewRelease.click();
+      await Promise.resolve();
+    });
+    expect(opened).toEqual(["exo-desktop@0.32.0"]);
+  });
+
+  test("desktop passive updater states show download progress, installing, ready restart button, and recording guard", async () => {
+    let installs = 0;
+    __setDesktopUpdateForTests(
+      { phase: "downloading", version: "0.32.0", downloadedBytes: 50, totalBytes: 100 },
+      {
+        install: async () => {
+          installs += 1;
+          return "restarting";
+        },
+      },
+    );
+    const { host } = await mountBuildInfo("tauri");
+    expect(host.textContent).toContain("Downloading v0.32.0 (50%)…");
+
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: true });
+    });
+    expect(host.textContent).toContain("Update available (v0.32.0) · Finish recording to update");
+    expect(host.querySelector("button")).toBeNull();
+
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "ready", version: "0.32.0", recordingBlocked: false });
+    });
+    expect(host.textContent).toContain("Update available (v0.32.0)");
+    const restartBtn = [...host.querySelectorAll("button")].find((node) => node.textContent === "Restart to update")!;
+    expect(restartBtn).toBeDefined();
+    await act(async () => {
+      restartBtn.click();
+      await Promise.resolve();
+    });
+    expect(installs).toBe(1);
+
+    await act(async () => {
+      __setDesktopUpdateForTests({ phase: "installing", version: "0.32.0" });
+    });
+    expect(host.textContent).toContain("Installing v0.32.0…");
   });
 });
