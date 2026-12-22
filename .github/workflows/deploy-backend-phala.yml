@@ -62,7 +62,8 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Includes up to 10 minutes of extra API start-up wait after the Phala ready wait (API_READY_EXTRA_WAIT_SECONDS).
+    timeout-minutes: 35
     environment:
       name: production-api
       url: ${{ vars.TINYCHAT_BACKEND_URL || 'https://api.tinycloud.chat' }}
@@ -104,6 +105,7 @@ jobs:
             /.github/scripts/test-phala-os-guard.sh
             /.github/scripts/phala-prelaunch.sh
             /.github/scripts/phala-os-image-move.mjs
+            /.github/scripts/phala-api-ready-wait.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -660,6 +662,9 @@ jobs:
           BETTERSTACK_SOURCE_TOKEN: ${{ secrets.BETTERSTACK_SOURCE_TOKEN }}
           # TC-2537: key for the account_hash in shipped request records. Unset = records omit account_hash.
           REQUEST_LOG_HMAC_KEY: ${{ secrets.REQUEST_LOG_HMAC_KEY }}
+          # Extra API start-up wait after the Phala ready wait (see the end of this step); within the job timeout.
+          API_READY_EXTRA_WAIT_SECONDS: "600"
+          API_READY_POLL_SECONDS: "10"
         run: |
           ENV_FILE="$RUNNER_TEMP/phala-prod.env"
           # These values are written one per line into the env file, so a line break in any of them would add settings.
@@ -794,6 +799,8 @@ jobs:
           echo "::endgroup::"
 
           echo "Submitting Phala deploy for CVM ${PHALA_CVM_ID}..."
+          DEPLOY_LOG="$RUNNER_TEMP/phala-deploy.log"
+          set +e
           phala deploy \
             --cvm-id "$PHALA_CVM_ID" \
             -c docker-compose.phala.yml \
@@ -803,7 +810,25 @@ jobs:
             --no-public-logs \
             --no-public-sysinfo \
             --no-dev-os \
-            --image "$PHALA_OS_IMAGE"
+            --image "$PHALA_OS_IMAGE" 2>&1 | tee "$DEPLOY_LOG"
+          deploy_rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$deploy_rc" -eq 0 ]; then
+            exit 0
+          fi
+          # `phala deploy --wait` stops waiting after 300 s, after the update was accepted. Only that ready wait gets
+          # more time: poll the API's own server-info for the deployed build (.github/scripts/phala-api-ready-wait.mjs,
+          # API_READY_EXTRA_WAIT_SECONDS, default 600). Any other failure, or a build that is not live by then, fails.
+          if ! grep -q 'Timeout waiting for CVM to be ready' "$DEPLOY_LOG"; then
+            echo "::error title=Phala deploy failed::phala deploy exited with status $deploy_rc"
+            exit "$deploy_rc"
+          fi
+          echo "::notice title=Slow API start-up::The Phala ready wait ended before the CVM reported ready; waiting for the API to serve the deployed build."
+          node .os-guard/.github/scripts/phala-api-ready-wait.mjs \
+            --url "${PRODUCTION_API_URL%/}/api/server-info" \
+            --revision "$DEPLOY_SHA" \
+            --version "$(jq -r .version backend/package.json)"
+          echo "- Phala ready wait: ended before the CVM reported ready; the API then served the deployed build" >> "$GITHUB_STEP_SUMMARY"
 
       # `phala deploy` updates the encrypted env but NOT the CVM's registered
       # allowed_envs whitelist (frozen at CVM creation), so env vars added after
