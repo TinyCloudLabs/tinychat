@@ -16,6 +16,18 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.34.0
+
+### Minor Changes
+
+- 547c7ce: The Mac app now updates itself in-app (TC-4275): it checks for signed stable releases at launch and every 4 hours, downloads updates in the background, and lets you click **Update** or **Restart to update** directly from the `Update available` footer line, Check for Updates dialog, Settings, or toast with live download progress. It never restarts on its own and waits until any recording finishes before restarting. Existing installs need one manual update to this release; after that, signed stable updates install in-app.
+
+### Patch Changes
+
+- cb6a4c8: Add boot deadlines around web session restore, local-copy Web Lock cleanup, replica startup, and capture handoff so a stalled lock, chunk, or IndexedDB read no longer leaves TinyCloud One stuck on "Restoring your session…".
+- f761b22: Bump the pinned OpenKey SDK dependency:
+  - `@openkey/sdk`: 0.13.0-beta.10 -> 0.13.0-beta.12
+
 ## 0.34.0-beta.2
 
 ### Patch Changes
