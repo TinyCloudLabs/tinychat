@@ -12,6 +12,7 @@ import {
   type FeedRatingVote,
 } from "./cardRating";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
+import { withDeadline } from "@/lib/abortTimeout";
 
 type TrayComponent = typeof import("./CardRatingTray").CardRatingTray;
 let cachedTray: TrayComponent | undefined;
@@ -19,7 +20,7 @@ let trayLoad: Promise<TrayComponent> | undefined;
 
 function loadCardRatingTray(): Promise<TrayComponent> {
   if (cachedTray) return Promise.resolve(cachedTray);
-  trayLoad ??= import("./CardRatingTray").then(
+  trayLoad ??= withDeadline(15000, () => import("./CardRatingTray")).then(
     (module) => (cachedTray = module.CardRatingTray),
     (error) => {
       trayLoad = undefined;
@@ -84,6 +85,8 @@ export function useCardRatingSlots({
 
   const [optimistic, setOptimistic] = useState<OptimisticRating | null>(null);
   const [trayOpen, setTrayOpen] = useState(false);
+  const [trayFailed, setTrayFailed] = useState(false);
+  const [trayAttempt, setTrayAttempt] = useState(0);
   const [upPromptVisible, setUpPromptVisible] = useState(false);
   const [status, setStatus] = useState<"idle" | "saving" | "held" | "error">("idle");
   const [failedRetry, setFailedRetry] = useState<FailedRetry | null>(null);
@@ -147,15 +150,16 @@ export function useCardRatingSlots({
   useEffect(() => {
     if (!trayOpen || Tray) return;
     let alive = true;
+    setTrayFailed(false);
     void loadCardRatingTray()
       .then((Loaded) => {
         if (alive) setTray(() => Loaded);
       })
-      .catch(() => {});
+      .catch(() => { if (alive) setTrayFailed(true); });
     return () => {
       alive = false;
     };
-  }, [trayOpen, Tray]);
+  }, [trayOpen, Tray, trayAttempt]);
 
   if (!enabled) return {};
 
@@ -391,7 +395,10 @@ export function useCardRatingSlots({
               onClose={() => setTrayOpen(false)}
             />
           ) : (
-            <p className="mt-2 text-xs text-muted-foreground">Loading…</p>
+            trayFailed ? <p role="alert" className="mt-2 text-xs">Couldn’t load rating details. Check your connection. If this keeps happening, reopen the app.{" "}
+              <button type="button" className="underline" onClick={() => setTrayAttempt((n) => n + 1)}>Try again</button>{" "}
+              <button type="button" className="underline" onClick={() => setTrayOpen(false)}>Close</button>
+            </p> : <p role="status" className="mt-2 text-xs text-muted-foreground">Loading…</p>
           ))}
 
         {showDownSummary && (

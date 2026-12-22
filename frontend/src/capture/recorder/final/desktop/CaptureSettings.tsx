@@ -58,7 +58,10 @@ import {
   type Downloads,
   type FocusTarget,
 } from "./captureSettingsModel";
-import { onOpenCaptureSettings } from "./openCaptureSettings";
+import type { SettingsTarget } from "./openCaptureSettings";
+import { trapTab } from "../focusTrap";
+import { getDesktopWhisperQueue, whisperJobNeedsModel } from "@/lib/voiceNotes/desktop/desktopWhisper";
+import { withDeadline } from "@/lib/abortTimeout";
 import { AudioCacheSettings } from "@/capture/AudioCacheSettings";
 import "../soft.css";
 import "./captureSettings.css";
@@ -133,6 +136,8 @@ export interface CallPromptRow {
 }
 
 export interface SettingsPanelProps {
+  modelsOnly?: boolean;
+  selecting?: boolean;
   variant: CaptureSettingsVariant;
   /** Null: nothing registered a DesktopCaptureExtras, so the app variant has nothing to show. */
   extrasAvailable: boolean;
@@ -217,22 +222,49 @@ function modelSubtitle(id: string): string | null {
 
 function ModelSection({
   data,
+  selecting,
   downloads,
   modelError,
   onSelectModel,
   onGetModel,
 }: {
   data: Loaded;
+  selecting?: boolean;
   downloads: Downloads;
   modelError: string | null;
   onSelectModel: (id: WhisperModelId) => void;
   onGetModel: (id: WhisperModelId) => void;
 }) {
   const radiosRef = useRef(new Map<WhisperModelId, HTMLElement>());
+  const queue = getDesktopWhisperQueue();
+  const waiting = useSyncExternalStore(
+    (listener) => queue?.subscribe(listener) ?? (() => {}),
+    () => {
+      if (queue) for (const job of queue.snapshot().values()) if (whisperJobNeedsModel(job)) return true;
+      return false;
+    },
+    () => false,
+  );
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState(false);
   const { radios, available, tabStop } = partitionModels(
     data.models,
     data.selected,
   );
+
+  const selected = radios.find((model) => model.id === data.selected);
+  const resume = async () => {
+    if (!queue || resuming) return;
+    setResuming(true);
+    setResumeError(false);
+    try {
+      await withDeadline(15000, () => queue.modelAvailable());
+    } catch {
+      setResumeError(true);
+    } finally {
+      setResuming(false);
+    }
+  };
 
   // WAI-ARIA radio group over the models on disk: arrows move focus and select, wrapping.
   const key = (event: KeyboardEvent) => {
@@ -243,6 +275,7 @@ function ModelSection({
           ? -1
           : 0;
     if (direction === 0) return;
+    if (selecting) { event.preventDefault(); return; }
     const next = adjacentRadio(
       radios,
       (event.target as HTMLElement)
@@ -262,6 +295,17 @@ function ModelSection({
       <h3 id="cs-model-h" className="cs-h">
         Local model on this computer
       </h3>
+      {selected ? (
+        <p className="cs-note" role="status">{selected.label} is ready for local transcription.</p>
+      ) : radios.length > 0 ? (
+        <p className="cs-note" role="status">Select a downloaded model to transcribe waiting recordings on this computer.</p>
+      ) : null}
+      {waiting && selected && <>
+        <button type="button" className="cs-link" disabled={resuming || selecting} onClick={() => void resume()}>
+          {resuming ? "Resuming…" : "Resume local transcription"}
+        </button>
+        {resumeError && <p role="alert" className="cs-error">Couldn’t resume. Check the selected model and try again.</p>}
+      </>}
       {radios.length > 0 ? (
         <div role="radiogroup" aria-labelledby="cs-model-h" onKeyDown={key}>
           {radios.map((model) => {
@@ -282,6 +326,7 @@ function ModelSection({
                   type="button"
                   role="radio"
                   aria-checked={checked}
+                  aria-disabled={selecting || undefined}
                   tabIndex={model.id === tabStop ? 0 : -1}
                   className="cs-radio"
                   onClick={() => {
@@ -301,7 +346,7 @@ function ModelSection({
         </div>
       ) : (
         <p className="cs-note" data-testid="no-model">
-          No model on this computer yet. Get one below.
+          {available.length ? "No model on this computer yet. Get one below." : "No local models available. Restart TinyCloud One and check again."}
         </p>
       )}
       {available.length > 0 && (
@@ -321,7 +366,6 @@ function ModelSection({
                 data-on="false"
               >
                 <div className="cs-radio cs-plain">
-                  <span className="cs-rb" aria-hidden="true" />
                   <span className="cs-model-text">
                     <span className="cs-name">{model.label}</span>
                     {subtitle && <span className="cs-sub">{subtitle}</span>}
@@ -479,6 +523,8 @@ function StopSection() {
 }
 
 export function SettingsPanel({
+  modelsOnly,
+  selecting,
   variant,
   extrasAvailable,
   load,
@@ -508,15 +554,17 @@ export function SettingsPanel({
   if (!extrasAvailable)
     return (
       <p className="cs-error" role="alert" data-testid="settings-unavailable">
-        Capture settings aren’t available in this build.
+        Capture settings aren’t available in this build. Open the desktop app with local transcription enabled.
       </p>
     );
-  return (
+  const modelPanel = (
     <>
       <p className="cs-lede">
-        Desktop only. The scale picks where each recording is transcribed;
-        these are the details behind it.
+        {modelsOnly
+          ? "Choose a model to transcribe waiting recordings on this Mac. Downloads continue if you close this window."
+          : "Desktop only. The scale picks where each recording is transcribed; these are the details behind it."}
       </p>
+      {selecting && <p className="cs-note" role="status">Selecting model…</p>}
       {load.status === "loading" && (
         <p className="cs-note" role="status">
           Loading…
@@ -533,12 +581,19 @@ export function SettingsPanel({
       {load.status === "ready" && (
         <ModelSection
           data={load.data}
+          selecting={selecting}
           downloads={downloads}
           modelError={modelError}
           onSelectModel={onSelectModel}
           onGetModel={onGetModel}
         />
       )}
+    </>
+  );
+  if (modelsOnly) return modelPanel;
+  return (
+    <>
+      {modelPanel}
       <MicrophoneSection microphone={microphone} />
       <StopSection />
       <AudioCacheSettings showHeading />
@@ -601,6 +656,7 @@ export function SettingsPanel({
 }
 
 export interface CaptureSettingsProps {
+  dialog?: SettingsTarget;
   variant: CaptureSettingsVariant;
   /** Where the microphones come from; null when the shell has none to list. */
   inputs: AudioInputsSource | null;
@@ -614,6 +670,7 @@ export interface CaptureSettingsProps {
 const NO_SWITCH = { pending: false, error: null };
 
 export function CaptureSettings({
+  dialog,
   variant,
   inputs,
   extras: extrasProp,
@@ -626,7 +683,10 @@ export function CaptureSettings({
         ? getDesktopCaptureExtras()
         : extrasProp
       : null;
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen || !!dialog);
+  const modelsOnly = dialog === "models";
+  const [selecting, setSelecting] = useState(false);
+  const inFlight = useRef(new Map<WhisperModelId, symbol>());
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [downloads, dispatch] = useReducer(downloadsReducer, initialDownloads);
   const [modelError, setModelError] = useState<string | null>(null);
@@ -680,7 +740,7 @@ export function CaptureSettings({
   // its answer is not the agreed one. While it is on and macOS has not allowed it yet, checked every second.
   // The names are read only while this Mac's audio is recorded too (only then is there a Them to name), so the
   // two settings move together: names on turns the Mac's audio on first, and the Mac's audio off turns names off.
-  const callNamesApi = extras?.callNames ?? null;
+  const callNamesApi = modelsOnly ? null : extras?.callNames ?? null;
   const [callNames, setCallNames] = useState<CallNamesState | null>(null);
   const [callNamesSwitch, setCallNamesSwitch] = useState<{ pending: boolean; error: string | null }>(NO_SWITCH);
   // Every read and every change takes the next turn, and an answer counts only while its turn is the latest: one
@@ -755,7 +815,7 @@ export function CaptureSettings({
   // `{ enabled, supported: true }`. `supported: false`, or a build without the command, hides it until the app
   // restarts; any other answer or failure hides it for this opening only, and the next opening asks again.
   // Independent of the other switches.
-  const callPromptApi = extras?.callPrompt ?? null;
+  const callPromptApi = modelsOnly ? null : extras?.callPrompt ?? null;
   const [callPromptOn, setCallPromptOn] = useState<boolean | null>(null);
   const [callPromptSwitch, setCallPromptSwitch] = useState<{ pending: boolean; error: string | null }>(NO_SWITCH);
   const callPromptGone = useRef(false);
@@ -825,11 +885,11 @@ export function CaptureSettings({
       const mine = ++request.current;
       if (showLoading) setLoad({ status: "loading" });
       try {
-        const [catalog, selected, systemAudio] = await Promise.all([
+        const [catalog, selected, systemAudio] = await withDeadline(15000, () => Promise.all([
           extras.models.list(),
           extras.models.get(),
-          extras.systemAudio.get(),
-        ]);
+          modelsOnly ? false : extras.systemAudio.get(),
+        ]));
         const models = pickerModels(catalog, selected);
         if (mine === request.current) {
           focusTarget.current =
@@ -840,6 +900,9 @@ export function CaptureSettings({
               downloadedAnnouncement(finished.map((m) => m.label)),
             );
           loadedModels.current = models;
+          for (const model of models) {
+            if (!model.downloading) inFlight.current.delete(model.id);
+          }
           dispatch({ type: "sync", models });
           setLoad({
             status: "ready",
@@ -855,11 +918,8 @@ export function CaptureSettings({
           });
       }
     },
-    [extras, focusedProgress],
+    [extras, focusedProgress, modelsOnly],
   );
-
-  // The recorder's "Get Whisper for this Mac" opens this panel.
-  useEffect(() => onOpenCaptureSettings(() => setOpen(true)), []);
 
   useEffect(() => {
     if (!open || !extras) return;
@@ -875,7 +935,7 @@ export function CaptureSettings({
   // Every model's events count, including downloads this popover did not start. A terminal event re-reads
   // list(): that, not the event, says whether the model is on disk and so selectable.
   useEffect(() => {
-    if (!extras) return;
+    if (!extras || !open) return;
     return extras.models.onProgress(({ id, fraction, status, error }) => {
       if (status === "error") {
         fail(id, error ?? "The download did not finish.");
@@ -885,7 +945,15 @@ export function CaptureSettings({
         if (status === "done") void reload(false);
       }
     });
-  }, [extras, reload, fail]);
+  }, [extras, open, reload, fail]);
+
+  // A reopened window can miss a terminal event. Reconcile with disk after a quiet interval,
+  // not a fixed download deadline: a large model can legitimately take many minutes.
+  useEffect(() => {
+    if (!open || load.status !== "ready" || !Object.values(downloads).some((row) => row?.status === "downloading")) return;
+    const timer = setTimeout(() => void reload(false), 15000);
+    return () => clearTimeout(timer);
+  }, [open, downloads, load.status, reload]);
 
   // Escape closes with focus returned to ⚙︎ at once. A click outside goes the same way, after the click has
   // finished moving focus: if it landed on another control, that control keeps it; if it landed nowhere,
@@ -902,7 +970,7 @@ export function CaptureSettings({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || dialog) return;
     (
       panel.current?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]') ??
       panel.current
@@ -912,14 +980,14 @@ export function CaptureSettings({
     };
     document.addEventListener("pointerdown", outside, true);
     return () => document.removeEventListener("pointerdown", outside, true);
-  }, [open, close]);
+  }, [open, close, dialog]);
 
   const radioReady = load.status === "ready";
   useEffect(() => {
-    if (open && radioReady)
-      panel.current
-        ?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')
-        ?.focus();
+    if (open && radioReady) {
+      const radio = panel.current?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]');
+      (radio ?? panel.current?.querySelector<HTMLElement>(".cs-get"))?.focus();
+    }
   }, [open, radioReady]);
 
   // Runs after every commit: a target set alongside the state change that moves focus lands on the element
@@ -947,47 +1015,39 @@ export function CaptureSettings({
       close("key");
       return;
     }
-    if (event.key !== "Tab" || !panel.current) return;
-    const stops = [
-      ...panel.current.querySelectorAll<HTMLElement>(
-        'button:not(:disabled):not([tabindex="-1"]), [role="progressbar"][tabindex="0"]',
-      ),
-    ];
-    const first = stops[0];
-    const last = stops[stops.length - 1];
-    if (!first || !last) {
-      event.preventDefault();
-      return;
-    }
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
+    if (panel.current) trapTab(event, panel.current);
   };
 
-  const onSelectModel = (id: WhisperModelId) => {
-    if (!extras) return;
+  const onSelectModel = async (id: WhisperModelId) => {
+    if (!extras || selecting) return;
+    setSelecting(true);
     setModelError(null);
-    extras.models.select(id).then(
-      () => reload(false),
-      (caught: unknown) => {
-        console.error("[CaptureSettings] Could not select the model", caught);
-        setModelError(`Could not select the model: ${messageOf(caught)}`);
-      },
-    );
+    try {
+      await withDeadline(15000, () => extras.models.select(id));
+      await reload(false);
+    } catch (caught) {
+      setModelError(`Could not select the model: ${messageOf(caught)}. Try again.`);
+    } finally {
+      setSelecting(false);
+    }
   };
 
   const onGetModel = (id: WhisperModelId) => {
-    if (!extras) return;
+    if (!extras || inFlight.current.has(id)) return;
+    const attempt = Symbol();
+    inFlight.current.set(id, attempt);
+    request.current++;
     focusTarget.current = focusAfterGet(id);
     dispatch({ type: "start", id });
-    extras.models.download(id).then(
-      () => void reload(false),
+    void extras.models.download(id).then(
+      () => {
+        if (inFlight.current.get(id) !== attempt) return;
+        inFlight.current.delete(id);
+        void reload(false);
+      },
       (caught: unknown) => {
-        console.error("[CaptureSettings] Could not download the model", caught);
+        if (inFlight.current.get(id) !== attempt) return;
+        inFlight.current.delete(id);
         fail(id, messageOf(caught));
       },
     );
@@ -1010,37 +1070,11 @@ export function CaptureSettings({
     void setSystemAudio(on);
   };
 
-  return (
-    <div ref={root} className="cs" onKeyDown={key}>
-      <button
-        ref={button}
-        type="button"
-        className="cs-btn"
-        aria-label="Capture settings"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? panelId : undefined}
-        data-testid="capture-settings-button"
-        onClick={() => setOpen((o) => !o)}
-      >
-        <GearIcon />
-      </button>
-      {storageFull && <span role="img" aria-label="Storage full" className="absolute right-0 top-0 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
-      {open && (
-        <div
-          ref={panel}
-          id={panelId}
-          className="cs-pop"
-          role="dialog"
-          aria-labelledby={titleId}
-          tabIndex={-1}
-          data-variant={variant}
-          data-testid="capture-settings"
-        >
-          <h2 id={titleId} className="cs-title">
-            Capture settings
-          </h2>
+  const content = open && (
+    <>
           <SettingsPanel
+            modelsOnly={modelsOnly}
+            selecting={selecting}
             variant={variant}
             extrasAvailable={extras !== null}
             load={load}
@@ -1072,6 +1106,22 @@ export function CaptureSettings({
           <div className="cs-sr" role="status" aria-live="polite">
             {announcement}
           </div>
+    </>
+  );
+  if (dialog) return <div ref={panel} className="cs cs-dialog" data-testid="capture-settings">{content}</div>;
+  return (
+    <div ref={root} className="cs" onKeyDown={key}>
+      <button ref={button} type="button" className="cs-btn" aria-label="Capture settings"
+        aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}
+        data-testid="capture-settings-button" onClick={() => setOpen((o) => !o)}>
+        <GearIcon />
+      </button>
+      {storageFull && <span role="img" aria-label="Storage full" className="absolute right-0 top-0 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
+      {open && (
+        <div ref={panel} id={panelId} className="cs-pop" role="dialog" aria-labelledby={titleId}
+          tabIndex={-1} data-variant={variant} data-testid="capture-settings">
+          <h2 id={titleId} className="cs-title">Capture settings</h2>
+          {content}
         </div>
       )}
     </div>

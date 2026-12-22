@@ -97,10 +97,6 @@ function connectionOf(read: ConnectionRead | undefined): ConnectorConnection | n
   return read?.status === "ready" ? read.connection : null;
 }
 
-function copyToClipboard(value: string): void {
-  void navigator.clipboard?.writeText(value).catch(() => {});
-}
-
 function rowButton(id: ConnectorId, selector: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-source="${id}"] ${selector}`);
 }
@@ -585,7 +581,6 @@ function FirefliesManagePanel({
           setRotateOpen(true);
         }}
         onDismissReveal={() => emit(dismissReveal)}
-        onCopy={copyToClipboard}
         onSync={() => void sync.runSync()}
         onRetry={sync.retry}
         onDisconnect={onDisconnect}

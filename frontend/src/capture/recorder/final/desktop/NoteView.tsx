@@ -124,12 +124,7 @@ export function NoteView({
   };
 
   const handleOpenSettings = () => {
-    if (openCaptureSettings()) {
-      setSettingsNotice(null);
-      onMinimise();
-      return;
-    }
-    setSettingsNotice(GET_WHISPER_NO_SETTINGS);
+    setSettingsNotice(openCaptureSettings("all") ? null : GET_WHISPER_NO_SETTINGS);
   };
 
   const liveStatusText =

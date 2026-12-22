@@ -598,7 +598,9 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
         </div>
       ) : voiceNote && transcribeJob && !(transcribeJob.state === "needs-attention" && metadata?.status === "ok" && metadata.metadata.transcription_recovery_state === "needs_attention") ? (
         <div className="flex flex-col gap-2">
-          <TranscriptionStatus job={transcribeJob} durationSecs={item.durationSecs} />
+          <fieldset disabled={props.activityView?.actionPending} className="min-w-0">
+            <TranscriptionStatus job={transcribeJob} durationSecs={item.durationSecs} />
+          </fieldset>
           <PendingTranscriberSwitcher
             noteId={item.sourceId}
             current={pendingTranscriberId(
@@ -761,6 +763,8 @@ function NoteDetailViewContent(props: NoteDetailViewProps) {
         <NoteHeaderTitle item={item} title={title} pushed={props.pushed} meta={props.shared ? <><RowBadge>Shared</RowBadge> {noteMeta(item)}</> : noteMeta(item)} />
         <CalendarLinkChip calendarLink={props.calendarLink} />
         {activityStatus && <div className="flex flex-wrap items-center gap-3" data-testid="note-detail-status"><p className={activityStatus.startsWith("Needs attention") ? "text-callout text-amber-700 dark:text-amber-300" : "text-callout text-muted-foreground"}>{activityStatus}</p>{statusJobs.flatMap((job) => job.action ? [job.action] : []).map((action, index) => <button key={`${action.label}:${index}`} type="button" className="min-h-11 text-callout text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={action.run}>{action.label}</button>)}{!statusJobs.some((job) => job.action) && activityRetry && <button type="button" className="min-h-11 text-callout text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={activityRetry}>Try again</button>}</div>}
+        {props.activityView?.actionPending && <p role="status">Working…</p>}
+        {props.activityView?.actionError && <p role="alert" className="text-callout text-destructive">{props.activityView.actionError}</p>}
         <CombineActions combine={props.combine} />
         {item.source === "granola" && props.onDeleteGranola && <div className="pt-2"><Button type="button" variant="outline" className="text-destructive" onClick={props.onDeleteGranola} data-testid="granola-delete"><Trash2Icon aria-hidden /> Delete meeting</Button></div>}
         {(item.source === "fireflies" || item.source === "google-meet") && props.onDeleteSource && <div className="pt-2"><Button type="button" variant="outline" className="text-destructive" onClick={props.onDeleteSource} data-testid="source-delete"><Trash2Icon aria-hidden /> Delete meeting</Button></div>}

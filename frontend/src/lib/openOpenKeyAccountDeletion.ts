@@ -1,5 +1,7 @@
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
+import { requestBrowserOpen } from "./browserOpen";
+import { openExternalInTauri } from "@/feed/inAppLink";
 
 /**
  * OpenKey's account deletion page (App Store guideline 5.1.1(v)). The account,
@@ -17,8 +19,13 @@ export function openKeyAccountDeletionUrl(host: string = import.meta.env.VITE_OP
  */
 export async function openOpenKeyAccountDeletion(): Promise<void> {
   const url = openKeyAccountDeletionUrl();
+  const desktop = openExternalInTauri(url);
+  if (desktop) {
+    await desktop;
+    return;
+  }
   if (Capacitor.isNativePlatform()) {
-    await Browser.open({ url });
+    await requestBrowserOpen(url, () => Browser.open({ url }));
     return;
   }
   window.open(url, "_blank", "noopener,noreferrer");

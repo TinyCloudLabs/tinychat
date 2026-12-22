@@ -66,7 +66,6 @@ function render(state: BackgroundSyncState): string {
       onSync={noop}
       onRetry={noop}
       onDismissReveal={noop}
-      onCopy={noop}
     />,
   );
 }
@@ -136,7 +135,6 @@ function renderCohort(
       onSync={noop}
       onRetry={noop}
       onDismissReveal={noop}
-      onCopy={noop}
     />,
   );
 }

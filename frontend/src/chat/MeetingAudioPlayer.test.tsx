@@ -397,19 +397,18 @@ describe("the player in a DOM", () => {
     expect(player.time()).toBe("0:29 / 0:42");
   });
 
-  test("a seek the media cannot take is not shown as if it had happened", async () => {
-    const warned = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const player = await mount({ url: "blob:note", durationSecs: 42 });
-      await act(async () => player.q("[data-testid=note-audio-play]").click());
-      await player.metadata(Infinity, [[0, 10]]);
-      await player.scrub(30);
-      expect(player.fake.setTimes).toEqual([]);
-      expect(player.time()).toBe("0:00 / 0:42");
-      expect(warned).toHaveBeenCalled();
-    } finally {
-      warned.mockRestore();
-    }
+  test("an unavailable seek explains what happened and clears the notice after a successful retry", async () => {
+    const player = await mount({ url: "blob:note", durationSecs: 42 });
+    await act(async () => player.q("[data-testid=note-audio-play]").click());
+    await player.metadata(Infinity, [[0, 10]]);
+    await player.scrub(30);
+    expect(player.fake.setTimes).toEqual([]);
+    expect(player.time()).toBe("0:00 / 0:42");
+    expect(player.host.textContent).toContain("Can’t jump");
+    player.fake.seekable = [[0, 42]];
+    await player.scrub(30);
+    expect(player.fake.setTimes).toEqual([30]);
+    expect(player.host.textContent).not.toContain("Can’t jump");
   });
 
   test("a seek queued to the saved end lands on the media's end when the file is shorter", async () => {
@@ -426,17 +425,13 @@ describe("the player in a DOM", () => {
   });
 
   test("a queued seek the media cannot take once it answers is dropped", async () => {
-    const warned = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const player = await mount({ url: "blob:note", durationSecs: 42 });
-      await act(async () => player.q("[data-testid=note-audio-play]").click());
-      await player.scrub(30);
-      await player.metadata(NaN, []);
-      expect(player.fake.setTimes).toEqual([]);
-      expect(player.time()).toBe("0:00 / 0:42");
-    } finally {
-      warned.mockRestore();
-    }
+    const player = await mount({ url: "blob:note", durationSecs: 42 });
+    await act(async () => player.q("[data-testid=note-audio-play]").click());
+    await player.scrub(30);
+    await player.metadata(NaN, []);
+    expect(player.fake.setTimes).toEqual([]);
+    expect(player.time()).toBe("0:00 / 0:42");
+    expect(player.host.textContent).toContain("Can’t jump");
   });
 
   test("the scrubber announces clock time to assistive technology", async () => {

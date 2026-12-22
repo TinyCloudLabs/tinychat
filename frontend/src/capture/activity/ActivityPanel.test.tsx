@@ -25,6 +25,24 @@ function view(percent: number): NotePipelineView {
   return { input, pipeline: notePipeline(input), provider: "local", onAction: () => {}, actionError: null };
 }
 
+test("an unchanged job shows pending work and a failed action instead of silently ignoring retry", async () => {
+  const jobs = activityForNote(view(10), "tauri");
+  const calls: string[] = [];
+  jobs[0]!.action = { label: "Retry", run: () => { calls.push("retry"); } };
+  const render = (actionPending: boolean, actionError: string | null) => act(async () => root!.render(
+    <ActivityNoteSection item={items[0]!} jobs={jobs} onOpenNote={openNote} onClose={close}
+      actionPending={actionPending} actionError={actionError} />,
+  ));
+  await render(true, null);
+  const retry = () => container!.querySelector<HTMLButtonElement>('[data-testid="transcription-status-action"]')!;
+  expect(retry().closest("fieldset")?.disabled).toBe(true);
+  expect(container!.textContent).toContain("Working");
+  await render(false, "Couldn’t start transcription");
+  expect(container!.textContent).toContain("Couldn’t start transcription");
+  await act(async () => retry().click());
+  expect(calls).toEqual(["retry"]);
+});
+
 test("one progress tick renders only its note row", async () => {
   const seen: { id: string; duration: number }[] = [];
   const rendered: string[] = [];

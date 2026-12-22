@@ -19,7 +19,6 @@ function props(state: BackgroundSyncState, patch: Partial<FirefliesManageProps> 
     onCancelEnable: noop,
     onRotate: noop,
     onDismissReveal: noop,
-    onCopy: noop,
     onSync: noop,
     onRetry: noop,
     onDisconnect: noop,

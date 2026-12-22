@@ -85,6 +85,7 @@ export function MeetingAudioPlayer({ load, url, resolveUrl, durationSecs, channe
   const [state, setState] = useState<PlayerState>({ phase: "idle" });
   const [media, setMedia] = useState<PlayerMedia>(NO_MEDIA);
   const [pendingSeek, setPendingSeek] = useState<number | null>(null);
+  const [seekFailed, setSeekFailed] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
   const urlRef = useRef<string | null>(null);
   const onPlayingChangeRef = useRef(onPlayingChange);
@@ -155,6 +156,7 @@ export function MeetingAudioPlayer({ load, url, resolveUrl, durationSecs, channe
   };
 
   const seekTo = (audio: HTMLAudioElement, requested: number) => {
+    setSeekFailed(false);
     if (audio.readyState < 1) {
       queuedSeek.current = requested;
       setPendingSeek(requested);
@@ -163,7 +165,7 @@ export function MeetingAudioPlayer({ load, url, resolveUrl, durationSecs, channe
     // The saved length can be longer than the file; a seek past its real end lands on the end.
     const seconds = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.min(requested, audio.duration) : requested;
     if (!isSeekable(audio.seekable, seconds)) {
-      console.warn("[Audio] The audio cannot seek to", seconds);
+      setSeekFailed(true);
       setPendingSeek(null);
       return;
     }
@@ -297,6 +299,7 @@ export function MeetingAudioPlayer({ load, url, resolveUrl, durationSecs, channe
         onEnded={() => setPlaying(false)}
         onError={() => fail()}
       />
+      {seekFailed && <p role="status" className="text-callout">Can’t jump to that point yet. Let the audio load, then try again.</p>}
       <MeetingAudioPlayerView
         state={state}
         onPlay={begin}

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { CourierPeers } from "@/bots/courier/CourierPeers";
 import { courierPeersApi, type CourierPeer, type CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import { courierThreadsApi, type CourierThreadSummary, type CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
@@ -59,7 +60,7 @@ export function CuratorAssignmentCard({
   const [showOnboardOverride, setShowOnboardOverride] = useState<boolean | null>(null);
   const [showPromptText, setShowPromptText] = useState(false);
   const [onboardTarget, setOnboardTarget] = useState<"primary" | "companion">("primary");
-  const [copiedBrief, setCopiedBrief] = useState(false);
+  const briefCopy = useCopyFeedback(binding.mode);
   const [onboardCopyState, setOnboardCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
   useEffect(() => {
@@ -164,7 +165,6 @@ export function CuratorAssignmentCard({
   ]);
 
   const setMode = (mode: CuratorMode) => {
-    setCopiedBrief(false);
     setOnboardCopyState("idle");
     if (mode === "private_agent") {
       onChange({
@@ -241,16 +241,6 @@ export function CuratorAssignmentCard({
     });
   };
 
-  const handleCopyBrief = async () => {
-    const brief = buildCourierCuratorPrompt(binding, policy, promptText);
-    try {
-      await navigator.clipboard?.writeText(brief);
-      setCopiedBrief(true);
-      window.setTimeout(() => setCopiedBrief(false), 2000);
-    } catch {
-      setCopiedBrief(false);
-    }
-  };
 
   const handleCopyOnboarding = async () => {
     try {
@@ -734,11 +724,13 @@ export function CuratorAssignmentCard({
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <button
               type="button"
-              onClick={() => void handleCopyBrief()}
+              disabled={briefCopy.pending}
+              onClick={() => void briefCopy.copy(buildCourierCuratorPrompt(binding, policy, promptText))}
               className={`af-pill-btn af-pill-btn--tune h-9 px-3.5 text-[13px] ${focusRing}`}
             >
-              {copiedBrief ? "Copied Courier brief" : "Copy Courier curator brief"}
+              {briefCopy.label ? `${briefCopy.label} Courier brief` : "Copy Courier curator brief"}
             </button>
+            {briefCopy.failed && <p role="alert">Couldn’t copy the brief. Allow clipboard access and try again.</p>}
 
             <div className="flex flex-wrap items-center gap-3">
               {!showOnboarding && (

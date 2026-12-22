@@ -10,6 +10,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { Button } from "@/components/ui/button";
 import { nativeBrowser, openExternalInTauri } from "@/feed/inAppLink";
+import { requestBrowserOpen } from "@/lib/browserOpen";
 import { openKeyFailureOf } from "@/lib/authErrors";
 import { isOwnerDecline } from "@/lib/openKeySigner";
 import { isNativeOpenKeySession } from "@/lib/openkeyNative";
@@ -83,7 +84,7 @@ type Mine =
 
 /** Where the site opens. `go` is false when the browser refused the tab. */
 interface Opener {
-  go(url: string): boolean;
+  go(url: string): boolean | Promise<boolean>;
   close(): void;
 }
 
@@ -102,9 +103,9 @@ function openTab(): Opener {
 }
 
 function openerFor(platform: string): Opener {
-  if (platform === "tauri") return { go: openExternalInTauri, close: () => {} };
+  if (platform === "tauri") return { go: (url) => openExternalInTauri(url) ?? false, close: () => {} };
   if (platform === "web") return openTab();
-  return { go: (url) => { nativeBrowser.open(url).catch(() => {}); return true; }, close: () => {} };
+  return { go: (url) => requestBrowserOpen(url, () => nativeBrowser.open(url)), close: () => {} };
 }
 
 function failureLine(error: unknown): string {
@@ -181,9 +182,11 @@ function OpenSite({ tcw, owner, deps: overrides }: { tcw: TinyCloudWeb; owner: {
   }, []);
 
   /** Puts `url` in front of the person: opened, or a link when the browser refused the tab. */
-  const show = useCallback((url: string, host: string, opener: Opener) => {
-    setView(opener.go(url) ? { kind: "idle" } : { kind: "link", host, url, note: OPEN_SITE_READY });
-  }, []);
+  const show = useCallback(async (url: string, host: string, opener: Opener) => {
+    const current = start(OPEN_SITE_OPENING);
+    const opened = await opener.go(url);
+    if (current()) setView(opened ? { kind: "idle" } : { kind: "link", host, url, note: OPEN_SITE_READY });
+  }, [start]);
 
   const finish = useCallback(async (launch: PreparedLaunch, current: () => boolean, opener?: Opener) => {
     try {

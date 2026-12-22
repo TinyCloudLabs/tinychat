@@ -11,10 +11,13 @@ import { TranscriptionStatus } from "../TranscriptionStatus";
 import { activityForFileUpload, activityForNote, type ActivityJob, type ActivityState } from "./activitySelector";
 import { useUserTitle } from "../library/rename/RecordingRename";
 
-export interface ActivityNote { item: LibraryItem; jobs: ActivityJob[]; openLabel?: string }
+export interface ActivityNote { item: LibraryItem; jobs: ActivityJob[]; openLabel?: string; actionPending?: boolean; actionError?: string | null }
 
 export function activityNotes(items: readonly LibraryItem[], views: ReadonlyMap<string, NotePipelineView>, platform: AppPlatform): ActivityNote[] {
-  return items.map((item) => ({ item, jobs: activityForNote(views.get(item.sourceId), platform) })).filter((note) => note.jobs.length > 0);
+  return items.map((item) => {
+    const view = views.get(item.sourceId);
+    return { item, jobs: activityForNote(view, platform), actionPending: view?.actionPending, actionError: view?.actionError };
+  }).filter((note) => note.jobs.length > 0);
 }
 
 function sameJobs(a: readonly ActivityJob[], b: readonly ActivityJob[]): boolean {
@@ -33,6 +36,7 @@ export const ActivityNoteSection = memo(function ActivityNoteSection(props: Acti
   useEffect(() => { props.onRendered?.(item.sourceId); }, [props.onRendered, item.sourceId, jobs]);
   return <section className="border-b border-border py-4 first:pt-1" aria-label={heading} data-activity-note={item.sourceId}>
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium">{heading}</h3><button type="button" className="min-h-11 text-callout text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { props.onClose(); props.onOpenNote(item.id); }}>{props.openLabel ?? "Open note"}</button></div>
+    <fieldset disabled={props.actionPending} className="min-w-0">
     <ul className="space-y-3">{jobs.map((job) => job.kind === "transcribe" ? <li key={job.kind} className="text-callout" data-state={job.state} data-track={job.kind}>
       <TranscriptionStatus job={job} durationSecs={item.durationSecs} testId="activity-transcription-status" />
       {job.diagnostics && <button type="button" className="mt-1 min-h-11 min-w-11 text-callout text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { if (!navigator.clipboard) { setCopyResult("failed"); return; } void navigator.clipboard.writeText(`${item.sourceId} · ${job.kind} · ${job.diagnostics}`).then(() => setCopyResult("copied"), () => setCopyResult("failed")); }}>Copy details</button>}
@@ -42,9 +46,13 @@ export const ActivityNoteSection = memo(function ActivityNoteSection(props: Acti
       {job.progress !== undefined && <progress className="mt-2 h-1 w-full accent-primary" max={1} value={job.progress} aria-label={`${job.label} progress`} />}
       {(job.action || job.retry || job.diagnostics) && <div className="mt-1 flex flex-wrap gap-3">{job.action ? <button type="button" className="min-h-11 min-w-11 text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={job.action.run}>{job.action.label}</button> : job.retry && <button type="button" className="min-h-11 min-w-11 text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={job.retry}>Try again</button>}{job.diagnostics && <button type="button" className="min-h-11 min-w-11 text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { if (!navigator.clipboard) { setCopyResult("failed"); return; } void navigator.clipboard.writeText(`${item.sourceId} · ${job.kind} · ${job.diagnostics}`).then(() => setCopyResult("copied"), () => setCopyResult("failed")); }}>Copy details</button>}</div>}
     </li>)}</ul>
+    </fieldset>
+    {props.actionPending && <p role="status">Working…</p>}
+    {props.actionError && <p role="alert" className="text-callout text-destructive">{props.actionError}</p>}
     {copyResult && <p role={copyResult === "failed" ? "alert" : "status"} className="text-callout text-muted-foreground">{copyResult === "copied" ? "Details copied." : "Couldn't copy details. Try again."}</p>}
   </section>;
-}, (before, after) => before.item === after.item && before.onOpenNote === after.onOpenNote && before.onClose === after.onClose && sameJobs(before.jobs, after.jobs));
+}, (before, after) => before.item === after.item && before.onOpenNote === after.onOpenNote && before.onClose === after.onClose
+  && before.actionPending === after.actionPending && before.actionError === after.actionError && sameJobs(before.jobs, after.jobs));
 
 export function ActivityPanel(props: { items: readonly LibraryItem[]; views: ReadonlyMap<string, NotePipelineView>; platform: AppPlatform; onOpenNote: (id: string) => void; upload?: UploadState | null; paused?: PausedUpload | null; onOpenUpload?: () => void; onContinueUpload?: () => void; onRetryUpload?: () => void; active?: boolean; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(props.defaultOpen ?? false);
@@ -89,7 +97,7 @@ export function ActivityPanel(props: { items: readonly LibraryItem[]; views: Rea
             <Dialog.Close className="flex size-11 min-w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Close Activity"><XIcon aria-hidden="true" className="size-5" /></Dialog.Close>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            {notes.length === 0 ? <p className="py-8 text-callout text-muted-foreground">Nothing in progress. Everything is saved.</p> : grouped.map((group: { state: ActivityState; notes: ActivityNote[] }) => <section key={group.state} aria-label={group.state === "needs-attention" ? "Needs attention" : group.state === "running" ? "In progress" : group.state === "retrying" ? "Retrying" : "Waiting"}><h2 className="text-callout font-semibold text-muted-foreground">{group.state === "needs-attention" ? "Needs attention" : group.state === "running" ? "In progress" : group.state === "retrying" ? "Retrying" : "Waiting"} · {group.notes.reduce((sum, note) => sum + note.jobs.length, 0)}</h2>{group.notes.map(({ item, jobs, openLabel }) => <ActivityNoteSection key={`${group.state}:${item.sourceId}`} item={item} jobs={jobs} openLabel={openLabel} onOpenNote={openNote} onClose={close} />)}</section>)}
+            {notes.length === 0 ? <p className="py-8 text-callout text-muted-foreground">Nothing in progress. Everything is saved.</p> : grouped.map((group: { state: ActivityState; notes: ActivityNote[] }) => <section key={group.state} aria-label={group.state === "needs-attention" ? "Needs attention" : group.state === "running" ? "In progress" : group.state === "retrying" ? "Retrying" : "Waiting"}><h2 className="text-callout font-semibold text-muted-foreground">{group.state === "needs-attention" ? "Needs attention" : group.state === "running" ? "In progress" : group.state === "retrying" ? "Retrying" : "Waiting"} · {group.notes.reduce((sum, note) => sum + note.jobs.length, 0)}</h2>{group.notes.map((note) => <ActivityNoteSection key={`${group.state}:${note.item.sourceId}`} {...note} onOpenNote={openNote} onClose={close} />)}</section>)}
           </div>
           {(props.platform === "ios" || props.platform === "android") && <p className="border-t border-border px-4 py-3 text-callout text-muted-foreground">Uploads continue while TinyCloud One is open.</p>}
         </Dialog.Content>

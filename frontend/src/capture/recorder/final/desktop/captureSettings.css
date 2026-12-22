@@ -2,6 +2,9 @@
   position: relative;
   display: inline-flex;
 }
+.cs.cs-dialog {
+  display: block;
+}
 .cs *,
 .cs *::before,
 .cs *::after {
@@ -196,6 +199,14 @@
   font-weight: 700;
   opacity: 0.8;
 }
+.cs-model .cs-get {
+  min-height: 32px;
+  min-width: 52px;
+  text-align: center;
+  box-shadow: inset 0 0 0 1px var(--gedge);
+  background: var(--disc);
+  opacity: 1;
+}
 .cs-get:hover {
   opacity: 1;
   background: var(--glass);
@@ -306,9 +317,8 @@
   .cs-get {
     min-height: 44px;
   }
-  .cs-get {
-    min-width: 44px;
-    text-align: center;
+  .cs-model .cs-get {
+    min-height: 44px;
   }
   .cs .cs-switch {
     padding: 12px 5px;

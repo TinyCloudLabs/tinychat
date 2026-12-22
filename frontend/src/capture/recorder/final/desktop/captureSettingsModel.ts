@@ -62,6 +62,8 @@ export function downloadsReducer(
                 (before?.status === "downloading" ? before.fraction : 0),
             ),
           };
+        } else if (state[model.id]?.status === "downloading") {
+          next[model.id] = { status: "error", message: "Download stopped before the model was ready. Check your connection and retry." };
         }
       }
       return next;

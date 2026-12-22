@@ -32,7 +32,11 @@ export function TranscriptionStatus(props: { job: ActivityJob; durationSecs?: nu
             : status.state === "running" ? <Loader2Icon className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden /> : null}
           <span className="min-w-0 [overflow-wrap:anywhere]">{status.sentence}</span>
         </p>
-        {status.action && <Button type="button" variant={attention ? "default" : "outline"} onClick={status.action.run}
+        {status.action && <Button type="button" variant={attention ? "default" : "outline"} onClick={(event) => {
+          // WebKit doesn't focus a button on pointer click. Give the settings dialog a return target.
+          event.currentTarget.focus({ preventScroll: true });
+          status.action?.run();
+        }}
           data-testid={props.actionTestId ?? "transcription-status-action"}>{status.action.label}</Button>}
       </div>
       {status.progress !== null && status.state === "running" && (

@@ -261,21 +261,20 @@ const CAPTURE_ISSUE: Record<HomeIssue["kind"], PipelineCaptureIssue> = {
   partial_audio: "partial_audio",
 };
 
+export function desktopOnDeviceInput(job: DesktopWhisperJob | null | undefined, sync: PipelineOnDevice["sync"]): PipelineOnDevice | null {
+  if (!job) return null;
+  if (whisperJobNeedsModel(job)) return { stt: { state: "waiting_for_model", error: job.error }, queue: null,
+    model: { state: "absent", bytes: 0, totalBytes: 0, error: null }, download: "idle", sync };
+  return {
+    stt: { state: job.state === "transcribing" ? "running" : job.state, error: job.error },
+    queue: { position: job.audio === "preparing" ? null : job.position ?? (job.state === "queued" ? 1 : null), inLine: job.inLine ?? 1, percent: job.progress },
+    model: null, download: "idle", sync,
+  };
+}
+
 function onDeviceInput(facts: NotePipelineFacts): PipelineOnDevice | null {
   const status = facts.onDeviceStatus;
-  const job = facts.desktopJob;
-  if (status === null) {
-    if (!job) return null;
-    // A Mac job stopped for want of a Whisper model waits for one: the model step and its Get model, never "couldn't transcribe".
-    if (whisperJobNeedsModel(job)) return { stt: { state: "waiting_for_model", error: job.error }, queue: null,
-      model: { state: "absent", bytes: 0, totalBytes: 0, error: null }, download: "idle", sync: facts.transcriptSync };
-    return {
-      stt: { state: job.state === "transcribing" ? "running" : job.state, error: job.error },
-      // While its audio is still being finished the job has no place in line yet.
-      queue: { position: job.audio === "preparing" ? null : job.position ?? (job.state === "queued" ? 1 : null), inLine: job.inLine ?? 1, percent: job.progress },
-      model: null, download: "idle", sync: facts.transcriptSync,
-    };
-  }
+  if (status === null) return desktopOnDeviceInput(facts.desktopJob, facts.transcriptSync);
   const place = onDeviceQueuePlace(status, facts.id);
   // The live queue entry is the newest word on the job; the ledger read is what is left after a restart.
   const stt = place !== null ? { state: place.entry.state, error: place.entry.error } : facts.native?.stt != null ? { state: facts.native.stt.state, error: facts.native.stt.error } : null;
@@ -821,6 +820,7 @@ export interface NotePipelineView {
   /** Runs the blocker's action; its failure shows as `actionError`. */
   onAction: (kind: PipelineActionKind) => void;
   onRetryStep?: (key: StepKey) => void;
+  actionPending?: boolean;
   actionError: string | null;
 }
 
@@ -1047,7 +1047,8 @@ function useNotePipelinesWithLedger(entries: readonly { id: string; source: Note
 } {
   const recorder = useRecorder();
   const { states, natives, nativeReady, reread } = usePipelineStates(entries);
-  const [failures, setFailures] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const running = useRef(new Set<string>());
+  const [actions, setActions] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -1059,8 +1060,9 @@ function useNotePipelinesWithLedger(entries: readonly { id: string; source: Note
     const { entries: current, recorder: rec, states: currentStates } = latest.current;
     state = currentStates.get(id) ?? state;
     const source = current.find((entry) => entry.id === id)?.source;
-    if (source === undefined) return;
-    setFailures((before) => { const next = new Map(before); next.delete(id); return next; });
+    if (source === undefined || running.current.has(id)) return;
+    running.current.add(id);
+    setActions((before) => new Map(before).set(id, null));
     const rowMetadata = source.metadata ?? state.rowMetadata;
     const capture = rowMetadata?.capture;
     const captureDurationMs = capture !== null && typeof capture === "object" && !Array.isArray(capture)
@@ -1091,12 +1093,13 @@ function useNotePipelinesWithLedger(entries: readonly { id: string; source: Note
       reviewConsent: rec.reviewPrivateConsent,
       reread: () => latest.current.reread(),
     }).then((reason) => {
+      running.current.delete(id);
       if (!live.current) return;
       if (reason !== null) console.error("[notePipeline] Action failed", { id, kind, reason });
-      setFailures((before) => {
+      setActions((before) => {
         const next = new Map(before);
         if (reason === null) next.delete(id);
-        else next.set(id, reason === "Sign in to sync this note."
+        else next.set(id, reason === GET_WHISPER_NO_SETTINGS || reason === "Sign in to sync this note."
           || reason === privateRefusalCopy({ kind: "browser-wav-too-large" })
           ? reason : "Couldn't complete that action. Try again.");
         return next;
@@ -1110,7 +1113,8 @@ function useNotePipelinesWithLedger(entries: readonly { id: string; source: Note
     route: state.input.route,
     onAction: (kind) => run(id, state, kind),
     onRetryStep: (key) => run(id, state, "retry", key),
-    actionError: state.pipeline.blocker === undefined ? null : failures.get(id) ?? null,
-  }])), [states, failures, run]);
+    actionPending: actions.get(id) === null,
+    actionError: state.pipeline.blocker === undefined ? null : actions.get(id) ?? null,
+  }])), [states, actions, run]);
   return { views, natives, nativeReady };
 }

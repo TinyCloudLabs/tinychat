@@ -1,3 +1,5 @@
+import { DeadlineExceededError, withDeadline } from "./abortTimeout";
+
 /**
  * Copy `text` to the clipboard, returning whether it landed.
  *
@@ -9,23 +11,33 @@
 export async function copyText(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
+      const request = navigator.clipboard.writeText(text);
+      await withDeadline(15000, () => request);
       return true;
     }
-  } catch {
+  } catch (cause) {
+    if (cause instanceof DeadlineExceededError) return false;
     // Fall back to the textarea path below. Browser clipboard writes can fail
     // when the document is not focused.
   }
 
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  const previous = document.activeElement;
   const textarea = document.createElement("textarea");
-  textarea.value = text;
   textarea.style.position = "fixed";
   textarea.style.opacity = "0";
   textarea.setAttribute("readonly", "");
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  return copied;
+  try {
+    // Stay inside the current focus trap. Never leave a secret behind if copy throws.
+    (previous?.closest('[role="dialog"]') ?? document.body).appendChild(textarea);
+    textarea.value = text;
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+  }
 }

@@ -347,7 +347,12 @@ workflow builds + pushes the backend and ingress images to GHCR, verifies DNS,
 deploys to the CVM, syncs the CVM's `allowed_envs` (frozen at CVM creation),
 waits for `running`, probes `/health` + `/api/server-info`, and then requires
 `/api/server-info` to report `backendRevision` = the deployed commit and
-`backendVersion` = `backend/package.json`. Its summary states the production
+`backendVersion` = `backend/package.json`. `phala deploy --wait` waits 300 s for
+the CVM to report ready; when that wait ends first, the deploy step polls
+`/api/server-info` every 10 s for up to 10 more minutes
+(`API_READY_EXTRA_WAIT_SECONDS`, `.github/scripts/phala-api-ready-wait.mjs`) and
+continues only once it reports that same revision and version. If it does not
+by then, or `phala deploy` fails in any other way, the deploy fails. Its summary states the production
 backend afterwards: `unchanged` (failed before `phala deploy`),
 `changed-verified`, or `changed-unverified` (the CVM may run the new image but a
 later check failed; web is not deployed).

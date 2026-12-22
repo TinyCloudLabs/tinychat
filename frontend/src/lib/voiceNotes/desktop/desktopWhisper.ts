@@ -210,6 +210,8 @@ export function createDesktopWhisperQueue(args: {
   };
   let active: string | null = null;
   let activeRun: Promise<void> | null = null;
+  let modelGeneration = 0;
+  let waking: Promise<void> | null = null;
   let transcribing = false;
   /** Engine for each active note (`parakeet`, `apple-speech`, or `cohere`). */
   const jobEngines = new Map<string, NoteSttState["engine"]>();
@@ -256,6 +258,7 @@ export function createDesktopWhisperQueue(args: {
     let stagedId: string | null = null;
     let yieldedForCapture = false;
     let engineName = "Local transcription";
+    const generation = modelGeneration;
     try {
       const existing = (await store.getTranscript({ id })).transcript;
       if (!rerun && existing?.noteId === id && (existing.outcome === "no_speech" || existing.segments.some((segment) => segment.text.trim()))) {
@@ -352,6 +355,8 @@ export function createDesktopWhisperQueue(args: {
       } else if (!rerun && modelMissing(message)) {
         // No local model yet (a first-run Mac): the note waits for one, Local, and is never sent to the cloud.
         await mark(id, "waiting_for_model", message);
+        // A selection may have arrived after the probe but before the waiting state was durable.
+        if (generation !== modelGeneration) await mark(id, "queued");
       } else {
         if (rerun) failedReruns.set(id, rerun);
         await mark(id, "failed", message);
@@ -546,11 +551,17 @@ export function createDesktopWhisperQueue(args: {
       }
       // Neither model loading nor a late native terminal event may block Record.
     },
-    async modelAvailable() {
-      const notes = (await store.listPending()).recordings;
-      // Every Local note waiting for a model goes back in line, so it transcribes on this Mac now.
-      for (const note of notes) if (waitsForModel(note)) await mark(note.id, "queued");
-      await drain();
+    modelAvailable() {
+      modelGeneration++;
+      // The native selection event and an explicit Resume can arrive together.
+      waking ??= store.listPending().then(async ({ recordings }) => {
+        for (const note of recordings) {
+          if (disposed) return;
+          if (waitsForModel(note)) await mark(note.id, "queued");
+        }
+        await drain();
+      }).finally(() => { waking = null; });
+      return waking;
     },
     captureEnded() {
       stopping = false;

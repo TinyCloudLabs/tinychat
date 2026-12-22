@@ -63,3 +63,6 @@ jobs:
 
       - name: Desktop launch check tests
         run: node --test scripts/__tests__/desktop-launch-check.test.mjs scripts/__tests__/desktop-launch-bash32.test.mjs
+
+      - name: Backend deploy API start-up wait tests
+        run: node --test .github/scripts/test-phala-api-ready-wait.mjs
