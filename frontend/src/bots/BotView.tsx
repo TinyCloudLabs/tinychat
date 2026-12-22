@@ -8,6 +8,7 @@ import { ChevronLeftIcon, ListEndIcon, PanelRightIcon, PlusIcon, XIcon } from "l
 
 import { Button } from "@/components/ui/button";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
+import { SyncingConversationsIndicator } from "@/components/SyncingConversationsIndicator";
 import { cn } from "@/lib/utils";
 import { useSizeClass } from "@/lib/sizeClass";
 import { BriefMarkdown } from "@/feed/BriefMarkdown";
@@ -532,7 +533,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
               {unlocking ? (
                 <div role="status" className="mx-auto max-w-md py-6 text-center">
                   <p className="text-body font-medium">Set up private chat</p>
-                  <p className="mt-1 text-callout text-muted-foreground">You’re signed in. Confirm in OpenKey to unlock saved conversations on this device for up to 7 days.</p>
+                  <p className="mt-1 text-callout text-muted-foreground">You’re signed in. Confirm in OpenKey to unlock saved conversations for your current sign-in.</p>
                 </div>
               ) : waking ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
@@ -614,6 +615,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
               ) : null}
               {main?.active && main.asks ? <AskCards asks={main.asks} outcomes /> : null}
               {main?.active && main.asks ? <SecretCards asks={main.asks} chat onMessage={() => composerInput.current?.focus()} /> : null}
+              {history === "loading" && !waking && !unlocking ? <SyncingConversationsIndicator className="pt-1" /> : null}
               <div data-bots-chat-end="" />
             </div>
           </div>

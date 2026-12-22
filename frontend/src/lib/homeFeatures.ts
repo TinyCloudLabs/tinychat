@@ -1,5 +1,6 @@
 import { APP_ID, type RequiredManifestEntry } from "@tinyboilerplate/core";
 import { composeManifestRequest, type Manifest, type PermissionEntry, type TinyCloudWeb } from "@tinycloud/web-sdk";
+import { botHistoryOwnerPermissions } from "../bots/historyAuthorization";
 import { connectorNetworkSetupPermission } from "./connectors/encryptionGrant";
 import { CANVAS_PERMISSIONS, CANVAS_SQL_DB_NAME } from "./conversationCanvasStore";
 
@@ -78,12 +79,10 @@ function manifestCoversCanvas(permissions: readonly PermissionEntry[]): boolean 
 
 /**
  * TinyCloud One's single sign-in manifest for web and desktop: manifest.json's storage (including Conversation Canvas
- * SQL) and `network.create` on the default encryption network, so new accounts can initialize encryption without a
- * second prompt (it decrypts nothing). TC-4601 split-secrets policy: nothing on the secrets space and no
- * `tinycloud.encryption` decrypt outside `default/share/`, so OpenKey offers its standing renewal by default (Renewal ON)
- * for the full WEB_SIGN_IN_WINDOW_MS. Connector keys (connectors/connectorSecrets.ts), the Bot History key
- * (bots/historyAuthorization.ts) and Calendar linking's key (calendarLinkStepUp.ts) are each asked for on demand.
- * Telegram read consent stays separate as explicit opt-in.
+ * SQL), `network.create` on the default encryption network, and the exact Bot History key so TrustBot opens without a
+ * second prompt (nothing on the secrets space and no whole-network decrypt, so OpenKey offers its standing renewal by
+ * default for the full WEB_SIGN_IN_WINDOW_MS). Connector keys (connectors/connectorSecrets.ts) and Calendar linking's
+ * key (calendarLinkStepUp.ts) are each asked for on demand. Telegram read consent stays separate as explicit opt-in.
  */
 export function baseSignInManifest(base: Manifest, address: string, chainId = 1): Manifest {
   // A manifest served by an older backend may still carry a secrets block: never sign it in.
@@ -91,6 +90,7 @@ export function baseSignInManifest(base: Manifest, address: string, chainId = 1)
   const existing = (withoutSecrets.permissions ?? []) as PermissionEntry[];
   const extras: PermissionEntry[] = [
     connectorNetworkSetupPermission(address, chainId),
+    ...botHistoryOwnerPermissions(address, chainId),
     ...(manifestCoversCanvas(existing) ? [] : CANVAS_PERMISSIONS),
   ].filter((grant) => !existing.some((entry) =>
     entry.service === grant.service

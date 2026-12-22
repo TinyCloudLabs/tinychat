@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import type { ClientSession, TinyCloudWeb, PermissionEntry } from "@tinycloud/web-sdk";
 import { connectWallet } from "@tinyboilerplate/client";
-import { SECRET_STEP_UP_DEFAULT_MS } from "@tinyboilerplate/core";
 import { APP_NAME } from "../lib/homeSite";
 import { bindRuntimeSigner, requestPermissionsDeclared } from "../lib/openKeySigner";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
@@ -9,6 +8,7 @@ import {
   BOT_HISTORY_KEY_MAX_MS,
   BOT_HISTORY_KEY_PATH,
   botHistoryKeyUrn,
+  hasRecentBotHistoryKeyPublished,
   isCurrentHistorySession,
   publishBotHistoryKeyDescriptor,
   readBackendSession,
@@ -17,12 +17,11 @@ import {
 import { sessionAuthorityEnd } from "./botGrantLifetime";
 import { botsApi } from "./botsApi";
 
-export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Unlock saved private chats for this session (up to 7 days).";
+export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Read and save your private TrustBot chat history for the length of your sign-in.";
 
 /**
- * TC-4601 split-secrets policy: the Bot History key's decrypt is never part of a sign-in. It is asked for on use, by
- * {@link authorizeBotHistory}, for SECRET_STEP_UP_DEFAULT_MS (one hour) unless the caller asks for longer, subject to
- * the SDK's seven-day secret-key cap and the session end. The SDK's runtime step-up carries no renewal lease, so it is not renewed.
+ * The Bot History key's exact path is included in sign-in for web and desktop sessions; when an older session lacks it,
+ * {@link authorizeBotHistory} asks for up to BOT_HISTORY_KEY_MAX_MS (90 days), bounded by the session's authority end.
  */
 
 export function botHistoryOwnerPermissions(address: string, chainId = 1): PermissionEntry[] {
@@ -49,8 +48,16 @@ export interface AuthorizeBotHistoryOptions {
   onApproval?: (waiting: boolean) => void;
   /** Override descriptor POST in tests. */
   postDescriptor?: (envelope: SignedBotHistoryKeyEnvelope) => Promise<void>;
-  /** How long the key's grant lasts; one hour when not given, never past BOT_HISTORY_KEY_MAX_MS or the session. */
+  /** How long the key's grant lasts; BOT_HISTORY_KEY_MAX_MS (90 days) when not given, never past the session end. */
   expiryMs?: number;
+}
+
+function isMissingEncryptionNetworkError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === "NETWORK_NOT_FOUND" || code === "ENCRYPTION_NETWORK_NOT_FOUND") return true;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && /network_not_found|network not found/i.test(message);
 }
 
 /**
@@ -58,7 +65,7 @@ export interface AuthorizeBotHistoryOptions {
  * request of the returned function. Resolves with whether the owner approved; a session that changed while the owner
  * decided, or an owner who is not the signed-in one, throws.
  */
-export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSession, connect = connectWallet, expiryMs = SECRET_STEP_UP_DEFAULT_MS) {
+export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSession, connect = connectWallet, expiryMs = BOT_HISTORY_KEY_MAX_MS) {
   const owner = session.address.toLowerCase();
   let declared: boolean | undefined;
   const assertSession = () => {
@@ -118,33 +125,51 @@ export async function authorizeBotHistory(
     if (!missing.every((entry) => tcw.hasPermissions([entry]))) throw new Error("history_authority_missing");
   };
 
-  // The chat needs the one key and the network that holds it, nothing wider. Earlier (v1) history is read only after
-  // the owner asks for it separately (earlierHistory.ts), so a decline there never reaches this.
-  // Check whether the encryption network exists before prompting so new accounts approve both in one OpenKey request.
-  if (!tcw.hasPermissions(exact) && declined === `${owner}:${session.sessionKey}`) {
-    throw new Error(HISTORY_DECLINED);
-  }
-  const existingNetwork = await tcw.getEncryptionNetwork(networkId);
-  assertSession();
-  // A restored SDK session can be ready before its signed key grants. The
-  // wallet connection below would otherwise open before the SDK gets a
-  // chance to reuse an existing approval. Warm chats skip this wait.
+  const networkCreatePermission: PermissionEntry = {
+    service: "tinycloud.encryption",
+    path: networkId,
+    skipPrefix: true,
+    actions: ["network.create"],
+    description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
+  };
+
+  // Check exact key authority first so restored sessions skip redundant network lookups.
   if (!tcw.hasPermissions(exact)) {
+    if (declined === `${owner}:${session.sessionKey}`) {
+      throw new Error(HISTORY_DECLINED);
+    }
     await tcw.permissionsReady();
     assertSession();
   }
-  const required: PermissionEntry[] = existingNetwork
-    ? exact
-    : [
-        ...exact,
-        {
-          service: "tinycloud.encryption",
-          path: networkId,
-          skipPrefix: true,
-          actions: ["network.create"],
-          description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
-        },
-      ];
+
+  if (tcw.hasPermissions(exact)) {
+    if (!options.postDescriptor && session.siwe && await hasRecentBotHistoryKeyPublished(owner, session.siwe)) {
+      return;
+    }
+    assertSession();
+    let descriptor;
+    try {
+      descriptor = await tcw.keys.ensureKey(BOT_HISTORY_KEY_PATH, { networkId });
+    } catch (error) {
+      if (!isMissingEncryptionNetworkError(error)) throw error;
+      assertSession();
+      await requirePermissions([networkCreatePermission]);
+      assertSession();
+      await tcw.ensureEncryptionNetwork();
+      assertSession();
+      descriptor = await tcw.keys.ensureKey(BOT_HISTORY_KEY_PATH, { networkId });
+    }
+    assertSession();
+    await publishBotHistoryKeyDescriptor(tcw, descriptor, { post: options.postDescriptor });
+    return;
+  }
+
+  // The chat needs the one key and the network that holds it, nothing wider. Earlier (v1) history is read only after
+  // the owner asks for it separately (earlierHistory.ts), so a decline there never reaches this.
+  // Check whether the encryption network exists before prompting so new accounts approve both in one OpenKey request.
+  const existingNetwork = await tcw.getEncryptionNetwork(networkId);
+  assertSession();
+  const required: PermissionEntry[] = existingNetwork ? exact : [...exact, networkCreatePermission];
   await requirePermissions(required);
   assertSession();
   // The lookup above already established whether this session's default network exists.

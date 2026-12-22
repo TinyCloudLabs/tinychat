@@ -28,7 +28,7 @@ import { hideSdkPurchaseLinks } from "./lib/sdkPanelPurchaseLinks";
 import { hydrateDurableKeys } from "./lib/durableKeys";
 import { startAndroidSessionHydration } from "./lib/androidSessionStore";
 import { APP_LOCK_PREFS_KEY } from "./lib/appLock";
-import { NATIVE_SESSION_KIND_KEY, NATIVE_SIGN_OUT_PENDING_KEY } from "./lib/openkeyNative";
+import { isNativeOpenKeySignIn, NATIVE_SESSION_KIND_KEY, NATIVE_SIGN_OUT_PENDING_KEY, preloadNativeOpenKeyDeps } from "./lib/openkeyNative";
 import { ShareAppUrlListener } from "./capture/share/ShareAppUrlListener";
 import { installStatusTapScroll } from "./lib/statusTapScroll";
 import { subscribeToForeground } from "./lib/foreground";
@@ -45,9 +45,6 @@ const nativeShell = Capacitor.isNativePlatform();
 // <html data-platform> for platform-specific CSS; the size class and the theme
 // stay current from here on (index.html's inline script set both before paint).
 const platform = appPlatform();
-const desktopReady = platform === "tauri"
-  ? import("./lib/voiceNotes/desktop/desktopVoiceNotes").then(({ registerDesktopVoiceNotes }) => registerDesktopVoiceNotes())
-  : undefined;
 const root = document.documentElement;
 root.dataset.platform = platform;
 if (platform === "ios") {
@@ -106,9 +103,10 @@ if (REPORT_BUG_ENABLED) installErrorCapture(window);
 void installDebugLog().catch((error: unknown) => console.error("[DebugLog] Could not install logging", error));
 void hydrateDurableKeys([APP_LOCK_PREFS_KEY, NATIVE_SESSION_KIND_KEY, NATIVE_SIGN_OUT_PENDING_KEY]);
 startAndroidSessionHydration();
+if (isNativeOpenKeySignIn()) void preloadNativeOpenKeyDeps();
 
 export async function loadRoutes() {
-  const [move] = await Promise.all([originMove, desktopReady]);
+  const move = await originMove;
   if (move.kind === "move") {
     clearMovedAnswers();
     window.location.replace(move.url);

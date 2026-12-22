@@ -14,6 +14,7 @@ import {
 import { PencilIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
 
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import { SyncingConversationsIndicator } from "@/components/SyncingConversationsIndicator";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   AlertDialog,
@@ -226,9 +227,12 @@ const ThreadListContents: FC = () => {
           in flight) — show the loading state HERE, on the list that is
           actually loading, rather than over the chat pane. */}
       {(isLoading || syncing) && (
-        <div className="flex flex-col gap-1 pt-1" aria-hidden>
-          <div className="h-9 animate-pulse rounded-lg bg-muted/70" />
-          <div className="h-9 animate-pulse rounded-lg bg-muted/70" />
+        <div className="flex flex-col gap-1 pt-1">
+          <div className="flex flex-col gap-1" aria-hidden>
+            <div className="h-9 animate-pulse rounded-lg bg-muted/70" />
+            <div className="h-9 animate-pulse rounded-lg bg-muted/70" />
+          </div>
+          <SyncingConversationsIndicator variant="caption" />
         </div>
       )}
     </>

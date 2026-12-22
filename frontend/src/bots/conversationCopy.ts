@@ -1,6 +1,6 @@
 // A bot's conversation, kept sealed on this device (lib/localFirst/localCache.ts) so opening the bot shows it at once
 // while the service's own copy loads. The service's copy always replaces it. Signing out destroys it.
-import { accountCacheKey, deleteLocal, readLocal, writeLocal } from "@/lib/localFirst/localCache";
+import { accountCacheKey, deleteLocal, forgetProjection, readLocalPrefetched, rememberProjection, writeLocal } from "@/lib/localFirst/localCache";
 import type { BotConversation } from "./botChatApi";
 import type { BotMessage } from "./botsApi";
 
@@ -21,12 +21,17 @@ export function conversationCopy(account: string, bot: string): ConversationCopy
   const key = accountCacheKey(account, KIND, bot);
   return {
     async read() {
-      const value = (await readLocal<BotConversation>(key))?.value;
+      const value = (await readLocalPrefetched<BotConversation>(key))?.value;
       return value && Array.isArray(value.messages) && Array.isArray(value.activity) ? value : null;
     },
     write({ messages, activity }) {
       const kept = messages.filter((message) => !message.unreadableHistory).slice(-MAX_MESSAGES);
-      if (!kept.length) { void deleteLocal(key); return; }
+      if (!kept.length) {
+        if (bot === "main") forgetProjection("bot-chat");
+        void deleteLocal(key);
+        return;
+      }
+      if (bot === "main") rememberProjection("bot-chat", key);
       const from = Date.parse(kept[0]!.at);
       void writeLocal<BotConversation>(key, {
         messages: kept,

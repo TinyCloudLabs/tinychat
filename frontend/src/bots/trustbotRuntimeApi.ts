@@ -23,7 +23,7 @@ import {
 
 import { encryptionNetworkId } from "@/lib/connectors/encryptionGrant";
 import { appPlatform } from "@/lib/platform";
-import { BOT_HISTORY_KEY_PATH, isCurrentHistorySession } from "./botHistoryKey";
+import { BOT_HISTORY_KEY_MAX_MS, BOT_HISTORY_KEY_PATH, isCurrentHistorySession } from "./botHistoryKey";
 import { providerName } from "./botRuntime";
 import { MODEL_RUNTIME_STRINGS as COPY } from "./botsStrings";
 import { authorizeBotHistory, botHistoryOwnerPermissions, clearHistoryDecline } from "./historyAuthorization";
@@ -50,7 +50,7 @@ const desktopInvoke: Invoke = async (command, args) => (await import("@tauri-app
 /** An owner's tap on Save: a decline of an earlier request does not answer this one. */
 async function authorizeSave(tcw: TinyCloudWeb): Promise<void> {
   clearHistoryDecline();
-  await authorizeBotHistory(tcw);
+  await authorizeBotHistory(tcw, undefined, undefined, { expiryMs: BOT_HISTORY_KEY_MAX_MS });
 }
 
 const deviceKey = (address: string) => `${TRUSTBOT_CONFIG_DEVICE_PREFIX}${address.toLowerCase()}`;

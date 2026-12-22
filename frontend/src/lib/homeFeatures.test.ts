@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { composeManifestRequest, resolveManifest, validateManifest, type Manifest } from "@tinycloud/sdk-core";
 import { NodeUserAuthorization } from "@tinycloud/node-sdk";
+import { botHistoryOwnerPermissions } from "../bots/historyAuthorization";
 import { connectorNetworkSetupPermission, encryptionDecryptGrant } from "./connectors/encryptionGrant";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 import {
@@ -37,17 +38,20 @@ const signInRawAbilities = (manifest: Manifest) => {
 };
 
 describe("webSignInManifest", () => {
-  // TC-4601: the only encryption entry is network.create on the bare network; no key, no decrypt.
+  const botHistory = botHistoryOwnerPermissions(ADDRESS)[0]!;
+  // Base sign-in carries network.create plus the exact Bot History key (no secrets space, no whole-network decrypt).
   const expectedRawAbilities = {
     [decrypt.path]: ["tinycloud.encryption/network.create"],
+    [botHistory.path]: ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"],
   };
 
-  test("a fresh sign-in is the storage, network.create and Canvas SQL: no secret, no key, no decrypt (TC-4601)", () => {
+  test("a fresh sign-in is the storage, network.create, exact Bot History key, and Canvas SQL: no secrets space, no whole-network decrypt", () => {
     const manifest = webSignInManifest(base, [], ADDRESS);
     expect(manifest).toEqual(baseSignInManifest(base, ADDRESS));
     expect(manifest.permissions).toEqual([
       ...base.permissions!,
       connectorNetworkSetupPermission(ADDRESS),
+      botHistory,
     ]);
     const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
     expect(resources.filter((entry) => entry.space === "secrets")).toEqual([]);

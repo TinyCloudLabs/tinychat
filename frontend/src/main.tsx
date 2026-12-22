@@ -30,12 +30,53 @@ async function ensureEd25519(): Promise<void> {
   }
 }
 
+function hasPersistedSessionHint(): boolean {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return false;
+    if (storage.getItem("tinychat_session")) return true;
+    if (storage.getItem("xyz.tinycloud.tinychat:auth-kind") === "native") return true;
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key?.startsWith("tinycloud:session:") && storage.getItem(key)) return true;
+    }
+  } catch {
+    // Storage unavailable; skip prewarm.
+  }
+  return false;
+}
+
+function hasAdmittedBotsHint(): boolean {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return false;
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key?.startsWith("tinychat:bots-admitted:v1:") && storage.getItem(key) === "1") return true;
+    }
+  } catch {
+    // Storage unavailable; skip preload.
+  }
+  return false;
+}
+
 async function start(paintFrame: Promise<void>) {
   markBoot("tc:boot");
-  // Start downloading AppRoot, probing Ed25519, and prefetching the last account's local feed copy
-  // immediately in parallel with the boot frame instead of waiting for requestAnimationFrame first.
+  // Start downloading AppRoot, probing Ed25519, prefetching the last account's local copies,
+  // and prewarming WASM (when a persisted session exists) in parallel with the boot frame.
   const cryptoReady = ensureEd25519();
-  void import("./lib/localFirst/localCache").then(({ prefetchLocalProjections }) => prefetchLocalProjections()).catch(() => {});
+  void import("./lib/localFirst/localCache")
+    .then(({ prefetchLocalProjections }) => prefetchLocalProjections(["home-feed", "thread-index", "memory", "bot-chat"]))
+    .catch(() => {});
+  if (hasPersistedSessionHint()) {
+    void import("@tinycloud/web-sdk")
+      .then(({ BrowserWasmBindings }) => new BrowserWasmBindings().ensureInitialized())
+      .catch(() => {});
+  }
+  if (window.location.pathname.startsWith("/chat") && hasAdmittedBotsHint()) {
+    void import("./bots/BotsSurface").catch(() => {});
+    void import("./bots/lazyBotNav").then(({ preloadBotNav }) => preloadBotNav()).catch(() => {});
+  }
   const appRootPromise = import("./AppRoot");
   try {
     const [{ loadRoutes }] = await Promise.all([appRootPromise, cryptoReady]);
@@ -58,10 +99,10 @@ const paintFrame = new Promise<void>((resolve) => {
   const fallback = window.setTimeout(() => {
     cancelAnimationFrame(frame);
     resolve();
-  }, 100);
+  }, 32);
   const frame = requestAnimationFrame(() => {
     window.clearTimeout(fallback);
-    window.setTimeout(resolve, 0);
+    resolve();
   });
 });
 void start(paintFrame);

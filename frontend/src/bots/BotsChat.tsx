@@ -68,6 +68,8 @@ export interface BotHistoryAccess {
   granted?(key: string, bot?: ControllerBot): Promise<boolean>;
   /** Whether this bot's history is saved at all; omitted means every bot's is. A bot that saves none is never authorised, granted, read or asked for a notice. */
   saves?(key: string, bot?: ControllerBot): boolean;
+  /** False when this session cannot decrypt encrypted history (e.g. native mobile OpenKey sessions). */
+  canDecrypt?(key: string, bot?: ControllerBot): boolean;
   read(key: string, signal?: AbortSignal, onListed?: () => void, bot?: ControllerBot): Promise<BotMessage[]>;
   /** Asks the owner for the network-wide decrypt that opens earlier (v1) history; true when approved. Only the "Move earlier history" action calls it. Omitted: earlier history cannot be moved from here. */
   requestEarlierHistory?(): Promise<boolean>;
@@ -187,7 +189,7 @@ export function BotsChat<Bot extends ControllerBot>({
       }
       await history.authorize((waiting) => setUnlocking(waiting ? key : null));
       await history.grant(key, bot);
-      return true;
+      return history.canDecrypt ? history.canDecrypt(key, bot) : true;
     };
     const listRecent = (signal?: AbortSignal) => chatApi.listConversation
       ? chatApi.listConversation(key, signal)
@@ -202,7 +204,7 @@ export function BotsChat<Bot extends ControllerBot>({
       const canReadArchive = prepared ?? await authorize();
       signal?.throwIfAborted();
       const local = await (early?.catch(() => listRecent(signal)) ?? listRecent(signal));
-      if (!canReadArchive) return local;
+      if (!canReadArchive || (history!.canDecrypt && !history!.canDecrypt(key, bot))) return local;
       const archived = await history!.read(key, signal, () => onSnapshot?.(local), bot);
       return { ...local, messages: [...new Map([...archived, ...local.messages].map((message) => [message.id, message])).values()] };
     };

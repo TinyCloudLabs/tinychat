@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { ArrowLeftIcon, SlidersHorizontalIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { SyncingConversationsIndicator } from "@/components/SyncingConversationsIndicator";
 import { cn } from "@/lib/utils";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import { MAX_MESSAGE_LENGTH, SendButton, sendOnEnter, useDraft } from "./AskBox";
@@ -290,7 +291,7 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
             {history === "declined" ? <p>Older messages stay hidden until you approve access.</p> : null}
             <Button type="button" variant="outline" size="sm" onClick={handleShowHistory}>Show older messages</Button>
           </div> : null}
-          {history === "loading" ? <p role="status" className="text-callout text-muted-foreground">{BOTS_STRINGS.historyLoading}</p> : null}
+          {history === "loading" && lines.length === 0 ? <p role="status" className="text-callout text-muted-foreground">{BOTS_STRINGS.historyLoading}</p> : null}
           {history === "signed_out" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historySignedOut} signedOut onReconnect={onReconnect} /> : null}
           {history === "failed" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historyFailed} onRetry={onShowHistory ? handleShowHistory : onRetryHistory} /> : null}
           {history === "declined" && !onShowHistory && !working ? <Failure text={botsErrorText("history_declined", MAIN_BOT.name)} onRetry={onRetryHistory} declined /> : null}
@@ -346,6 +347,7 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
           ) : null}
           {open && asks ? <AskCards asks={asks} outcomes /> : null}
           {open && asks ? <SecretCards asks={asks} chat onMessage={() => composerInput.current?.focus()} /> : null}
+          {history === "loading" && lines.length > 0 ? <SyncingConversationsIndicator className="pt-1" /> : null}
           <div ref={end} data-bots-chat-end="" />
         </div>
       </ResponsiveSheetBody>

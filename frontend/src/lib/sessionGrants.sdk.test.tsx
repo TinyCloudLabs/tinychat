@@ -14,7 +14,7 @@ import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 import { readOnlyAccountProvider } from "./replication/readOnlyAccountProvider";
 import { MCP_CONSENT_MANIFEST, actionsFromAuthJwt, ephemeralAgentSdkConfig, mintMcpSessionDelegation } from "./agentDelegation";
 import production from "./__fixtures__/session-grants.tc4244.json";
-// The single sign-in flow (TC-4601): network.create and Canvas SQL; no secret key, no Bot History key.
+// The single sign-in flow: network.create, Canvas SQL, and exact Bot History key; no secrets space or connector keys.
 import oneSignIn from "./__fixtures__/session-grants.one-signin.json";
 
 // Anvil's second default key: a well-known test key, never a real account. The fixture was captured with it.
@@ -99,7 +99,7 @@ test("legacy pre-rollout web session restores cleanly against the minimal restor
   expect(recaps((await restore()).session()!.siwe)).toEqual(production.restoreBase.recaps);
 });
 
-test("fresh web sign-in and restore: one approval covers network.create and Canvas SQL, and no secret or decrypt", async () => {
+test("fresh web sign-in and restore: one approval covers network.create, exact Bot History key, and Canvas SQL, with no secrets space", async () => {
   const session = await createTinyCloudWeb(wallet, { ...config, manifest: webSignInManifest(base, [], ADDRESS) }).signIn();
   expect(signed.map(consent)).toEqual([oneSignIn.signInOne.consent]);
   expect(recaps(session.siwe)).toEqual(oneSignIn.signInOne.recaps);

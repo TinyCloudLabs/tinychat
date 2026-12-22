@@ -17,19 +17,22 @@ const ADDRESS = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
 beforeEach(() => { buildEnv[BUILD_FLAG] = "true"; });
 afterEach(() => { if (realFlag === undefined) delete buildEnv[BUILD_FLAG]; else buildEnv[BUILD_FLAG] = realFlag; });
 
-test("web sign-in asks network.create alone on the encryption network, and nothing on the secrets space", () => {
+test("web sign-in asks network.create and exact Bot History key on the encryption network, and nothing on the secrets space", () => {
   for (const flags of [[], ["connectors"]] as const) {
     const manifest = webSignInManifest(WEB_APP_MANIFEST, flags, ADDRESS);
     const network = encryptionDecryptGrant(ADDRESS).path;
+    const botHistoryPath = botHistoryOwnerPermissions(ADDRESS)[0]!.path;
     const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
-    expect(resources.filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path)).toEqual([network]);
+    expect(resources.filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path)).toEqual([network, botHistoryPath]);
     expect(resources.filter((entry) => entry.space === "secrets")).toEqual([]);
-    expect(resources.some((entry) => entry.path === botHistoryOwnerPermissions(ADDRESS)[0]!.path)).toBe(false);
     const authorization = new NodeUserAuthorization({
       manifest, includeAccountRegistryPermissions: false, domain: "tinycloud.chat", sessionManager: {}, wasmBindings: {},
     } as unknown as ConstructorParameters<typeof NodeUserAuthorization>[0]);
     const capabilities = (authorization as unknown as { resolveSignInCapabilities(address: string, chainId: number): { rawAbilities?: Record<string, string[]> } })
       .resolveSignInCapabilities(ADDRESS, 1);
-    expect(capabilities.rawAbilities).toEqual({ [network]: ["tinycloud.encryption/network.create"] });
+    expect(capabilities.rawAbilities).toEqual({
+      [network]: ["tinycloud.encryption/network.create"],
+      [botHistoryPath]: ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"],
+    });
   }
 });
