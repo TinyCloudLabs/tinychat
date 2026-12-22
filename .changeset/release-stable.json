@@ -1,0 +1,11 @@
+{
+  "versions": {
+    "exo-desktop": "0.34.0",
+    "@tinychat/frontend": "0.34.0"
+  },
+  "changesets": [
+    ".changeset/pre/desktop-auto-update.md",
+    ".changeset/pre/fix-boot-restore-deadlines.md",
+    ".changeset/pre/sdk-bump-train.md"
+  ]
+}
