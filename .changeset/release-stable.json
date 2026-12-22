@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "exo-desktop": "0.35.0",
+    "@tinychat/frontend": "0.35.0"
+  },
+  "changesets": [
+    ".changeset/pre/mac-local-speaker-attribution.md",
+    ".changeset/pre/one-native-sites-dashboard.md"
+  ]
+}
