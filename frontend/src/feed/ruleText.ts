@@ -48,31 +48,48 @@ const JOINED_MAX = 20;
 /** More text than any card shows; past it, the owner reads it. */
 const TEXT_MAX = 200_000;
 const DEPTH_MAX = 12;
+/** The most words read in one card, over all its texts and spellings, and the most different words and joined words checked. */
+const READ_MAX = 40_000;
+const CHECKS_MAX = 12_000;
 
 export const RULE_TEXT_ACTS = "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting";
 export const RULE_TEXT_UNREADABLE = "its text can't be checked";
 
 /** Characters standing in for letters ("d3ploy", "d 3 p l 0 y"). `1`, `!` and `|` are tried as both l and i. */
 const STANDS_FOR: Record<string, string> = { "0": "o", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "@": "a", "+": "t", "∂": "d", "©": "c", "®": "r" };
-const asLetters = (text: string, one: string) => text.replace(/\b[a-z0-9](?:\s+[a-z0-9])+\b|[a-z0-9@+!|∂©®]+/g, (word) =>
+/** Read twice: every piece by itself, and single letters and digits with spaces between them as one. */
+const PIECES = [/[a-z0-9@+!|∂©®]+/g, /\b[a-z0-9](?:\s+[a-z0-9])+\b|[a-z0-9@+!|∂©®]+/g];
+const asLetters = (text: string, one: string, pieces: RegExp) => text.replace(pieces, (word) =>
   /[a-z]/.test(word) ? word.replace(/[^a-z\s]/g, (sign) => "1!|".includes(sign) ? one : STANDS_FOR[sign] ?? " ") : word);
+/** Every way a text is read, starting with how it is written. */
+const READINGS = [(plain: string) => plain, ...PIECES.flatMap((pieces) => ["l", "i"].map((one) => (plain: string) => asLetters(plain, one, pieces)))];
 
-function wordsMatch(text: string): boolean {
+/** What was read of one card so far: words and joined words that were fine are not checked again. */
+interface Seen { words: Set<string>; joined: Set<string>; read: number }
+const nothingSeen = (): Seen => ({ words: new Set(), joined: new Set(), read: 0 });
+
+function spellingRefusal(text: string, seen: Seen): string | undefined {
   const words = text.match(/[a-z]+/g) ?? [];
-  return words.some((word, from) => {
+  seen.read += words.length;
+  if (seen.read > READ_MAX) return RULE_TEXT_UNREADABLE;
+  for (const [from, word] of words.entries()) {
     // Longer than any word a card needs: the owner reads it.
-    if (word.length > 24 || IN_WORD.test(word)) return true;
+    if (word.length > 24 || (!seen.words.has(word) && IN_WORD.test(word))) return RULE_TEXT_ACTS;
+    seen.words.add(word);
     let joined = word;
     for (let to = from + 1; to < words.length && joined.length + words[to]!.length <= JOINED_MAX; to++) {
       joined += words[to];
-      if (JOINED.test(joined)) return true;
+      if (seen.joined.has(joined)) continue;
+      if (JOINED.test(joined)) return RULE_TEXT_ACTS;
+      seen.joined.add(joined);
     }
-    return false;
-  });
+    if (seen.words.size + seen.joined.size > CHECKS_MAX) return RULE_TEXT_UNREADABLE;
+  }
+  return undefined;
 }
 
 /** Why this one text keeps a card with the owner, or undefined. */
-export function ruleWordsRefusal(raw: string): string | undefined {
+export function ruleWordsRefusal(raw: string, seen = nothingSeen()): string | undefined {
   // Text direction signs, and escaped characters a page would show as something else.
   if (/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw) || /&(?:#|(?!(?:amp|lt|gt|quot|apos|nbsp);)[a-z][a-z0-9]*;)/i.test(raw)) return RULE_TEXT_UNREADABLE;
   // One plain spelling: escaped marks as the page shows them, wide, styled and accented letters as a to z, and nothing
@@ -83,8 +100,15 @@ export function ruleWordsRefusal(raw: string): string | undefined {
   if (/(?![A-Za-z])\p{L}|(?![0-9])\p{N}|[\p{Cn}\p{Co}\p{Cs}\u{1f150}-\u{1f189}\u{1f1e6}-\u{1f1ff}]|[A-Za-z](?![∂©®])[^\p{ASCII}\s\p{P}][A-Za-z]/u.test(text)) return RULE_TEXT_UNREADABLE;
   // Capitals can start a word ("mergeNow", "APIKey") or stand anywhere in it ("DEPloy"): read it split and whole.
   const split = text.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ");
-  const spellings = [split, text].map((written) => written.toLowerCase()).flatMap((plain) => [plain, asLetters(plain, "l"), asLetters(plain, "i")]);
-  return [...new Set(spellings)].some(wordsMatch) ? RULE_TEXT_ACTS : undefined;
+  const done = new Set<string>();
+  for (const written of [split.toLowerCase(), text.toLowerCase()]) for (const reading of READINGS) {
+    const spelling = reading(written);
+    if (done.has(spelling)) continue;
+    done.add(spelling);
+    const refusal = spellingRefusal(spelling, seen);
+    if (refusal) return refusal;
+  }
+  return undefined;
 }
 
 /** Fields of a card that name it or are fixed words, never text the owner reads. */
@@ -102,11 +126,12 @@ export function ruleTextRefusal(card: object): string | undefined {
   if (!isText(title) || !isText(body) || !(details.summary === undefined || isText(details.summary)) || !Array.isArray(choices)
     || !choices.every((choice: Record<string, unknown> | null) => choice && isText(choice.id) && isText(choice.label))) return RULE_TEXT_UNREADABLE;
   let total = 0;
+  const seen = nothingSeen();
   const read = (value: unknown, depth: number): string | undefined => {
     if (typeof value === "string") {
       if (IMAGE.test(value)) return undefined;
       total += value.length;
-      return total > TEXT_MAX ? RULE_TEXT_UNREADABLE : ruleWordsRefusal(value);
+      return total > TEXT_MAX ? RULE_TEXT_UNREADABLE : ruleWordsRefusal(value, seen);
     }
     if (!value || typeof value !== "object") return undefined;
     if (depth > DEPTH_MAX) return RULE_TEXT_UNREADABLE;

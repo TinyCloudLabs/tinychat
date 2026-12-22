@@ -777,7 +777,11 @@
       "d 3 l 3 t 3",
       "m 3 r g 3",
       "p 4 y",
-      "D 3 L 3 T 3"
+      "D 3 L 3 T 3",
+      "d e! ete",
+      "d e| ete",
+      "s h 5 ip",
+      "5 h!p"
     ],
     "its text can't be checked": [
       "m\u0435rge",
