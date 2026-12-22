@@ -160,11 +160,11 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
           openkeyApiUrl: apiOrigin,
           openkeyWebUrl: openkeyHost,
           requesterName: "TinyCloud One",
-          recipientHint: name.trim() || undefined,
+          recipientName: name,
         });
         return {
           shareUrl: created.shareUrl,
-          message: formatVoiceprintShareMessage(created.shareUrl, name),
+          message: formatVoiceprintShareMessage(created.shareUrl, created.recipientHint),
         };
       },
     };

@@ -53,7 +53,7 @@ function consentSpace() {
     openkeyApiUrl: "https://api.openkey.so/",
     openkeyWebUrl: "https://openkey.so/",
     requesterName: "Roman",
-    recipientHint: "Sam",
+    recipientName: "Sam",
   };
   return { options, values, requests, replies, kv };
 }
@@ -91,6 +91,7 @@ describe("OpenKey peer consent", () => {
       schema: "tinycloud.biometrics.consent-link/request/v1",
       requesterDid: options.tcw.did,
       requesterName: "Roman",
+      recipientName: "Sam",
       requesterLegalEntity: "TinyCloud Labs Inc.",
       purpose: "voiceprint_peer_match",
       processingSurface: "attested_tee",
@@ -148,7 +149,7 @@ describe("OpenKey peer consent", () => {
     expect(requests.map(({ init }) => init.method)).toEqual(["POST", "GET", "GET", "GET"]);
     kv.put = put;
     expect(await pollPendingVoiceprintInvites(options)).toEqual({ pending: 0, claimed: 1, cleared: 0 });
-    expect(JSON.parse(values.get(grantKey)!).displayName).toBe(options.recipientHint);
+    expect(JSON.parse(values.get(grantKey)!).displayName).toBe(options.recipientName);
   });
 
   test("projects legacy records onto metadata when reading and writing, filtering expired peers", async () => {

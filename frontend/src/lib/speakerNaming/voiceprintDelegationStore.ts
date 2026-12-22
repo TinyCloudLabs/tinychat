@@ -2,7 +2,7 @@
 // Family grants are discovered independently with the current OAuth token.
 import { CONNECTORS_KV_PREFIX } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { cleanSpeakerName } from "@/capture/library/speakerNames";
+import { cleanSpeakerName, MAX_SPEAKER_NAME_LENGTH } from "@/capture/library/speakerNames";
 import { isPersonName } from "../meetingTitle";
 import { scheduledSpace } from "../spaceQueue";
 import { voiceprintClient, voiceprintFamilyEnabled } from "./voiceprintFeature";
@@ -358,18 +358,6 @@ function ownerKey(did: string): string {
   return ACCOUNT_DID.test(did) ? did.toLowerCase() : did;
 }
 
-/** A requester nickname belongs to this approval, not to an arbitrary next
- * invitation. It can label only a CID OpenKey independently returned. */
-export async function saveFamilyVoiceprintLabel(tcw: TinyCloudWeb, delegateId: string, value: string): Promise<string> {
-  const displayName = cleanSpeakerName(value);
-  if (!isPersonName(displayName)) throw new Error("Enter a name for this peer.");
-  if (!voiceprintFamilyEnabled() || !DELEGATE_ID_RE.test(delegateId) ||
-      !(await scheduledSpace(tcw).kv.put(`${FAMILY_ROOT}/labels/peer-${delegateId}`, displayName)).ok) {
-    throw new Error("Could not save this peer’s name.");
-  }
-  return displayName;
-}
-
 function familyCandidates(rows: unknown[], nowMs: number): VoiceprintDelegationCandidate[] {
   const owners = new Map<string, VoiceprintDelegationCandidate>();
   const ids = new Map<string, string>();
@@ -439,9 +427,9 @@ export async function discoverVoiceprintPeers(
     // Best effort: discovery is repeatable and never consumes a grant.
   }
 
+  // Only pre-naming approvals may need a previously saved label for this exact grant.
   for (const peer of family) {
     if (isPersonName(peer.displayName)) continue;
-    peer.editableLabel = true;
     peer.displayName = "";
     const saved = await kv.get(`${FAMILY_ROOT}/labels/peer-${peer.delegateId}`).catch(() => null);
     if (saved?.ok && typeof saved.data?.data === "string") {
@@ -452,9 +440,7 @@ export async function discoverVoiceprintPeers(
   const byOwner = new Map(family.map((peer) => [ownerKey(peer.ownerDid), peer]));
   for (const peer of await legacy()) {
     const key = ownerKey(peer.ownerDid);
-    const preferred = byOwner.get(key);
-    if (!preferred) byOwner.set(key, peer);
-    else if (!preferred.displayName && peer.displayName !== "Enrolled Speaker") preferred.displayName = peer.displayName;
+    if (!byOwner.has(key)) byOwner.set(key, peer);
   }
   return { peers: [...byOwner.values()], canInvite: data.canInvite };
 }
@@ -464,7 +450,7 @@ export interface CreatePeerInviteOptions extends ConsentRequestOptions {
   openkeyWebUrl: string;
   requesterName: string;
   requesterLegalEntity?: string;
-  recipientHint?: string;
+  recipientName: string;
   scopePreset?: "this_meeting" | "recurring_calls" | "annual_max";
   meetingId?: string;
 }
@@ -473,6 +459,11 @@ export interface CreatePeerInviteOptions extends ConsentRequestOptions {
  * would otherwise import a family /result as a client-only grant and prune
  * independent permissions. Family links are for immediate sharing only. */
 export async function createPeerVoiceprintInvite(options: CreatePeerInviteOptions): Promise<VoiceprintInvite> {
+  const recipientName = options.recipientName?.trim().replace(/\s+/g, " ");
+  if (!recipientName || recipientName.length > MAX_SPEAKER_NAME_LENGTH || !isPersonName(recipientName) ||
+      !/\p{L}/u.test(recipientName) || /^(enrolled speaker|unnamed peer)$/i.test(recipientName) || /[\u0000-\u001f\u007f]/.test(recipientName)) {
+    throw new Error("Enter your colleague’s name, not a speaker label or contact details.");
+  }
   const fetcher = consentFetcher(options);
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const webOrigin = options.openkeyWebUrl.trim().replace(/\/+$/, "");
@@ -494,6 +485,7 @@ export async function createPeerVoiceprintInvite(options: CreatePeerInviteOption
       requesterDid,
       familyScope: options.familyScope,
       requesterName: options.requesterName.trim() || "TinyCloud One",
+      recipientName,
       requesterLegalEntity: options.requesterLegalEntity?.trim() || "TinyCloud Labs Inc.",
       purpose: "voiceprint_peer_match",
       processingSurface: "attested_tee",
@@ -517,7 +509,7 @@ export async function createPeerVoiceprintInvite(options: CreatePeerInviteOption
   const invite: VoiceprintInviteDetails = {
     linkId: created.linkId,
     shareUrl: `${webOrigin}/a/${created.linkId}`,
-    ...(options.recipientHint?.trim() ? { recipientHint: options.recipientHint.trim() } : {}),
+    recipientHint: recipientName,
     createdAt: new Date().toISOString(),
     expiresAt: created.expiresAt,
   };
