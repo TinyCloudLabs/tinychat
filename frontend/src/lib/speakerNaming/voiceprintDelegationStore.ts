@@ -461,7 +461,7 @@ export interface CreatePeerInviteOptions extends ConsentRequestOptions {
 export async function createPeerVoiceprintInvite(options: CreatePeerInviteOptions): Promise<VoiceprintInvite> {
   const recipientName = options.recipientName?.trim().replace(/\s+/g, " ");
   if (!recipientName || recipientName.length > MAX_SPEAKER_NAME_LENGTH || !isPersonName(recipientName) ||
-      !/\p{L}/u.test(recipientName) || /^(enrolled speaker|unnamed peer)$/i.test(recipientName) || /[\u0000-\u001f\u007f]/.test(recipientName)) {
+      !/\p{L}/u.test(recipientName) || /^(enrolled speaker|unnamed peer)$/i.test(recipientName) || /\p{Cc}/u.test(recipientName)) {
     throw new Error("Enter your colleague’s name, not a speaker label or contact details.");
   }
   const fetcher = consentFetcher(options);

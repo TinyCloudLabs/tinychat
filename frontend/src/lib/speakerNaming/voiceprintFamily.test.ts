@@ -133,7 +133,7 @@ describe("family voiceprint invitations and discovery", () => {
 
   test("neither scope can invite without a usable transcript name", async () => {
     const { options, requests, values } = device();
-    for (const recipientName of ["", "  ", "Speaker 2", "Unknown", "Enrolled Speaker", "a@b.test", "123", "a".repeat(81)]) {
+    for (const recipientName of ["", "  ", "Speaker 2", "Unknown", "Enrolled Speaker", "a@b.test", "123", "Sam\u0000", "a".repeat(81)]) {
       for (const scope of [undefined, familyScope] as const) {
         await expect(createPeerVoiceprintInvite({ ...options, recipientName, familyScope: scope })).rejects.toThrow("colleague");
       }
