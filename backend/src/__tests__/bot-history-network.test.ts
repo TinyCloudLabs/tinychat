@@ -40,13 +40,14 @@ test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt 
   const root = mkdtempSync(join(tmpdir(), "history-network-"));
   try {
     await owner.signIn(); await owner.hostOwnedSpace("applications");
-    // TC-4601 split-secrets: initial web sign-in asks only for network.create on the default network (never decrypt or bot-history key).
+    // Fresh web sign-in requests network.create on the default network and the exact non-secret Bot History key (never whole-network decrypt).
     const assertBaseEncryptionCaps = (client: TinyCloudNode) => {
       const enc = client.getVerifiedSessionCapabilities().filter(entry => entry.service === "tinycloud.encryption");
-      const networkActions = enc.filter(entry => entry.path === network).flatMap(entry => entry.actions);
+      const networkActions = enc.filter(entry => entry.path === network).flatMap(entry => entry.actions).sort();
+      const keyActions = enc.filter(entry => entry.path === keyUrn).flatMap(entry => entry.actions).sort();
       expect(networkActions).toEqual(["tinycloud.encryption/network.create"]);
-      expect(enc.filter(entry => entry.path === keyUrn)).toEqual([]);
-      expect(enc.every(entry => entry.path === network)).toBe(true);
+      expect(keyActions).toEqual(["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"]);
+      expect(enc.every(entry => entry.path === network || entry.path === keyUrn)).toBe(true);
     };
     assertBaseEncryptionCaps(owner);
     const approve = async (client: TinyCloudNode) => {
@@ -63,9 +64,10 @@ test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt 
       const payload: BotHistoryKeyDescriptorPayload = {
         v: 1, type: "tinychat.bot-history.key-descriptor/v1", owner: `did:pkh:eip155:1:${address}`, networkId: network,
         keyPath: BOT_HISTORY_KEY_PATH, alg: desc.alg, keyVersion: desc.keyVersion, publicEncryptionKey: desc.publicEncryptionKey,
+        publicKemKey: desc.publicKemKey!, publicKemKeyHash: desc.publicKemKeyHash!, keyAttestation: desc.keyAttestation!,
         kind: "deletable", state: "active", iat: nowSec, exp: Math.floor(Math.min(siweExpMs, Date.now() + BOT_HISTORY_KEY_MAX_MS) / 1000),
       };
-      const sig = Buffer.from(await client.signSessionBytes(Buffer.from(canonicalizeEncryptionJson({ ...payload }), "utf8"))).toString("base64");
+      const sig = Buffer.from(await client.signSessionBytes(Buffer.from(canonicalizeEncryptionJson(JSON.parse(JSON.stringify(payload))), "utf8"))).toString("base64");
       return { descriptor: payload, descriptorSignature: sig, signerDid: client.session!.verificationMethod.split("#")[0]!, siwe: client.session!.siwe, signature: client.session!.signature };
     };
     await backend.signIn(); await backend.hostOwnedSpace("bot-history-network-test");

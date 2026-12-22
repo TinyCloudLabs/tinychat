@@ -2,9 +2,9 @@
 // descriptor, its grant to the backend and its approval by the renewed end that the backend bound into this session's
 // bearer at verify-renewal, for this session key only. Without one, the signed end holds.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import type { ClientSession, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { SessionStore, type connectWallet } from "@tinyboilerplate/client";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import { installDom } from "@/test/dom";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import { signBotHistoryKeyDescriptor } from "./botHistoryKey";
@@ -19,10 +19,7 @@ const session = (now: number): ClientSession => ({
   address, walletAddress: address, chainId: 1, sessionKey: "renewed", signature: "fixture",
   siwe: `URI: ${sessionDid}#z6MkRenewedSessionKey\nExpiration Time: ${new Date(now - HOUR).toISOString()}`,
 });
-const descriptor = {
-  networkId: encryptionNetworkId(address), keyPath: BOT_HISTORY_KEY_PATH, alg: "x25519-aes256gcm/v1", keyVersion: 1,
-  publicEncryptionKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=", kind: "deletable", state: "active",
-} as const;
+const descriptor = makeTestBotHistoryKeyDescriptor(encryptionNetworkId(address));
 
 /** A bearer as /api/auth/verify-renewal issues it; One reads its claims, the backend checks its signature. */
 function bearer(renewal?: { sessionDid: string; end: number }): string {

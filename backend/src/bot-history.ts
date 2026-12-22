@@ -1,6 +1,7 @@
 // TC-2808: owner-scoped encrypted bot history. No storage operation accepts an owner from a bot payload.
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
-import type { TinyCloudNode } from "@tinycloud/node-sdk";
+import { TinyCloudNode } from "@tinycloud/node-sdk";
+import { NODE_IDENTITY_CACHE_TTL_MS } from "@tinycloud/sdk-services";
 import { privateKeyToAccount } from "viem/accounts";
 import { assertKvResult, isKvMissingKeyResult, withSessionRefresh, type SessionRenewal } from "@tinyboilerplate/server";
 import { projectBotHistoryGrant, type HistoryGrant } from "./bot-history-grant.js";
@@ -119,9 +120,44 @@ function checkedArchiveResult<T extends { ok: true } | { ok: false; error: { met
 export class BotHistory {
   readonly #key: Buffer;
   readonly #account;
-  constructor(readonly node: TinyCloudNode, privateKey: `0x${string}`, readonly host: string) {
+  readonly #trustedNodeIdsOverride?: () => Promise<readonly string[]>;
+  #cachedHostNodeId?: { nodeId: string; expiresAt: number };
+  constructor(
+    readonly node: TinyCloudNode,
+    privateKey: `0x${string}`,
+    readonly host: string,
+    options?: { trustedNodeIds?: () => Promise<readonly string[]> },
+  ) {
     this.#key = Buffer.from(hkdfSync("sha256", Buffer.from(privateKey.slice(2), "hex"), Buffer.alloc(0), "tinychat.bot-history.grants/v1", 32));
     this.#account = privateKeyToAccount(privateKey);
+    this.#trustedNodeIdsOverride = options?.trustedNodeIds;
+  }
+  async #trustedNodeIds(): Promise<readonly string[] | undefined> {
+    if (this.#trustedNodeIdsOverride) return await this.#trustedNodeIdsOverride();
+    if (!(this.node instanceof TinyCloudNode)) return undefined;
+    const now = Date.now();
+    if (this.#cachedHostNodeId && now < this.#cachedHostNodeId.expiresAt) {
+      return [this.#cachedHostNodeId.nodeId];
+    }
+    const base = this.host.replace(/\/+$/, "");
+    let info: unknown;
+    let keys: unknown;
+    try {
+      const signal = AbortSignal.timeout(5_000);
+      const responses = await Promise.all([
+        fetch(`${base}/info`, { signal, redirect: "error" }),
+        fetch(`${base}/.well-known/tinycloud/node-keys`, { signal, redirect: "error" }),
+      ]);
+      if (responses.some((response) => !response.ok)) throw new Error("history_storage_unavailable");
+      [info, keys] = await Promise.all(responses.map((response) => response.json()));
+    } catch {
+      throw new Error("history_storage_unavailable");
+    }
+    const infoDid = isObject(info) && typeof info.nodeId === "string" && info.nodeId.startsWith("did:key:") ? info.nodeId : undefined;
+    const keysDid = isObject(keys) && typeof keys.nodeDid === "string" && keys.nodeDid.startsWith("did:key:") ? keys.nodeDid : undefined;
+    if (!infoDid || infoDid !== keysDid) throw new Error("history_storage_unavailable");
+    this.#cachedHostNodeId = { nodeId: infoDid, expiresAt: now + NODE_IDENTITY_CACHE_TTL_MS };
+    return [infoDid];
   }
   /** Main's grant is stored under the address alone, as it always was, and never under `<address>/main`. */
   #keyFor(address: string, key?: string) {
@@ -295,7 +331,8 @@ export class BotHistory {
    * `renewal` is the request's verify-renewal bearer's; it is stored with the descriptor for later checks.
    */
   async acceptKeyDescriptor(address: string, envelope: SignedBotHistoryKeyEnvelope, renewal?: SessionRenewal): Promise<number> {
-    const verified = await verifyBotHistoryKeyDescriptor(address, envelope, undefined, renewal);
+    const trustedNodeIds = await this.#trustedNodeIds();
+    const verified = await verifyBotHistoryKeyDescriptor(address, envelope, undefined, renewal, trustedNodeIds);
     const key = this.#descriptorKeyFor(address);
     await withSessionRefresh(this.node, async () => {
       const stored = await this.node.kv.get<string>(key);
@@ -328,7 +365,11 @@ export class BotHistory {
     });
     if (isKvMissingKeyResult(stored, key)) throw new Error("history_recipient_unavailable");
     const envelope = this.#open(resultData(stored).data, key) as SignedBotHistoryKeyEnvelope & { renewal?: SessionRenewal };
-    return verifyBotHistoryKeyDescriptor(address, envelope, undefined, envelope.renewal);
+    if (!isObject(envelope.descriptor) || !isObject(envelope.descriptor.keyAttestation)) {
+      throw new Error("history_recipient_unavailable");
+    }
+    const trustedNodeIds = await this.#trustedNodeIds();
+    return verifyBotHistoryKeyDescriptor(address, envelope, undefined, envelope.renewal, trustedNodeIds);
   }
   /** Saves one batch under the bot's own grant. A batch that names a different bot than the one asked for is refused. */
   async archive(address: string, input: unknown, stage: (staged: StagedHistory) => Promise<void>, botKey?: string) {
@@ -374,11 +415,13 @@ export class BotHistory {
         throw new Error("history_recipient_mismatch");
       }
       if (!named(saved) || saved.keyVersion < descriptor.keyVersion) {
+        const trustedNodeIds = await this.#trustedNodeIds();
         envelope = await sealBotHistoryBatch(this.node, {
           networkId: network,
           plaintext,
           aad,
           descriptor,
+          trustedNodeIds,
         });
         // Persist the randomized ciphertext before its first KV write so a crash
         // leaves the same envelope available for retry.

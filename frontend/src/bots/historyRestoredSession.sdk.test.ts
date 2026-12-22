@@ -6,6 +6,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { BrowserSessionStorage, type TinyCloudWeb } from "@tinycloud/web-sdk";
 import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import { atOrigin } from "@/test/productOrigin";
 import { webRestoreManifest, webSignInManifest } from "@/lib/homeFeatures";
 import { readOnlyAccountProvider } from "@/lib/replication/readOnlyAccountProvider";
@@ -136,10 +137,11 @@ test("an exact chat grant survives two reloads without prompting or authorizing 
     // Stub key-service I/O only. The SDK performs all grant validation and installation.
     Object.assign(client, { getEncryptionNetwork: async () => ({}) });
     Object.defineProperty(client, "keys", { value: {
-      ensureKey: async (keyPath: string, { networkId }: { networkId: string }) => ({
-        networkId, keyPath, alg: "x25519-aes256gcm/v1", keyVersion: 1,
-        publicEncryptionKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", kind: "deletable", state: "active",
-      }),
+      ensureKey: async (keyPath: string, { networkId }: { networkId: string }) =>
+        makeTestBotHistoryKeyDescriptor(networkId, {
+          keyPath,
+          publicEncryptionKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        }),
     } });
     await authorizeBotHistory(
       client,

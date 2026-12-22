@@ -2,6 +2,7 @@
 // Keeps every call into the TC-3823 js-sdk surface (`BOT_HISTORY_KEY_PATH` and
 // `NamedKeyClient.encrypt(..., { descriptor })`) behind one boundary.
 import { canonicalizeEncryptionJson, type ClientSession, type TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { NetworkKeyAttestation } from "@tinycloud/sdk-services/encryption";
 import type { KeyDescriptor } from "@tinycloud/sdk-services/encryption/named-keys";
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
 import { getAppSessionStore } from "../lib/androidSessionStore";
@@ -23,6 +24,9 @@ export interface BotHistoryKeyDescriptorPayload {
   alg: string;
   keyVersion: number;
   publicEncryptionKey: string;
+  publicKemKey: string;
+  publicKemKeyHash: string;
+  keyAttestation: NetworkKeyAttestation;
   kind: "deletable";
   state: "active";
   iat: number;
@@ -68,6 +72,9 @@ export async function signBotHistoryKeyDescriptor(
   if (descriptor.state !== "active" || descriptor.kind !== "deletable") {
     throw new Error("history_key_descriptor_invalid");
   }
+  if (!descriptor.publicKemKey || !descriptor.publicKemKeyHash || !descriptor.keyAttestation) {
+    throw new Error("history_key_descriptor_invalid");
+  }
   const checksum = getAddress(session.address);
   const owner = `did:pkh:eip155:${session.chainId ?? 1}:${checksum}`;
   const networkId = encryptionNetworkId(session.address, session.chainId ?? 1);
@@ -86,12 +93,15 @@ export async function signBotHistoryKeyDescriptor(
     alg: descriptor.alg,
     keyVersion: descriptor.keyVersion,
     publicEncryptionKey: descriptor.publicEncryptionKey,
+    publicKemKey: descriptor.publicKemKey,
+    publicKemKeyHash: descriptor.publicKemKeyHash,
+    keyAttestation: descriptor.keyAttestation,
     kind: "deletable",
     state: "active",
     iat,
     exp,
   };
-  const canonical = canonicalizeEncryptionJson({ ...payload });
+  const canonical = canonicalizeEncryptionJson(JSON.parse(JSON.stringify(payload)));
   const signerDid = /^URI:\s*(did:key:[^\s#]+)/im.exec(session.siwe)?.[1];
   if (!signerDid) throw new Error("history_session_key_missing");
   const sigBytes = await tcw.signSessionBytes(new TextEncoder().encode(canonical));
@@ -141,10 +151,11 @@ interface PublishedRecord {
   siwe: string;
   keyVersion: number;
   publicEncryptionKey: string;
+  publicKemKeyHash: string;
   renewAfterMs: number;
 }
 
-const PUBLISHED_KEY_MARKER = "tinychat:bot-history-key-published:v1";
+const PUBLISHED_KEY_MARKER = "tinychat:bot-history-key-published:v2";
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
 const publishedSessionHash = (owner: string, siwe: string) =>
   crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${owner.toLowerCase()}\u0000${siwe}`)).then(hex);
@@ -218,11 +229,12 @@ export async function publishBotHistoryKeyDescriptor(
     lastPublished.siwe === siwe &&
     lastPublished.keyVersion === descriptor.keyVersion &&
     lastPublished.publicEncryptionKey === descriptor.publicEncryptionKey &&
+    lastPublished.publicKemKeyHash === descriptor.publicKemKeyHash &&
     nowMs < lastPublished.renewAfterMs;
   if (same) return null;
 
   const post = options?.post ?? postBotHistoryKeyDescriptor;
-  const key = JSON.stringify([owner, siwe, descriptor.keyVersion, descriptor.publicEncryptionKey]);
+  const key = JSON.stringify([owner, siwe, descriptor.keyVersion, descriptor.publicEncryptionKey, descriptor.publicKemKeyHash ?? ""]);
   const pending = options?.post ? undefined : publishing.get(key);
   if (pending) return pending;
   const publish = async () => {
@@ -236,6 +248,7 @@ export async function publishBotHistoryKeyDescriptor(
       siwe,
       keyVersion: descriptor.keyVersion,
       publicEncryptionKey: descriptor.publicEncryptionKey,
+      publicKemKeyHash: envelope.descriptor.publicKemKeyHash,
       renewAfterMs,
     };
     if (!options?.post) await savePublishedMarker(owner, siwe, renewAfterMs);

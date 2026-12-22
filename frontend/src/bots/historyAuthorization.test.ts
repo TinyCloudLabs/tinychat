@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { authorizeBotHistory, BOT_HISTORY_KEY_APPROVAL_DESCRIPTION, botHistoryOwnerPermissions, clearHistoryDecline } from "./historyAuthorization";
-import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 
 const options = { postDescriptor: async () => {} };
 import type { connectWallet } from "@tinyboilerplate/client";
@@ -23,15 +23,9 @@ function fixture(opts: {
   let currentNetwork = network;
   const requests: { permissions: PermissionEntry[]; options: { expiryMs: number } }[] = [];
   const session = { address, siwe: `URI: did:key:fixture\nExpiration Time: ${new Date(Date.now() + 3_600_000).toISOString()}`, signature: "fixture" };
-  const descriptor = {
-    networkId,
-    keyPath: BOT_HISTORY_KEY_PATH,
-    alg: "x25519-aes256gcm/v1",
-    keyVersion: 1,
+  const descriptor = makeTestBotHistoryKeyDescriptor(networkId, {
     publicEncryptionKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-    kind: "deletable",
-    state: "active",
-  };
+  });
   const client = {
     session: () => session,
     permissionsReady: async () => {},

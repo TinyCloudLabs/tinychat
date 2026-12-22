@@ -2,9 +2,14 @@
 // The backend derives owner, networkId and keyPath from the authenticated session, verifies the
 // owner's SIWE -> session did:key Ed25519 signature chain, pins (keyVersion, publicEncryptionKey),
 // and refuses expired, downgraded or mismatched descriptors without ever falling back to network encrypt.
+import { createHash } from "node:crypto";
 import { canonicalizeEncryptionJson, verifyDidKeyEd25519Signature } from "@tinycloud/sdk-core";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
-import { DEFAULT_ENCRYPTION_ALG } from "@tinycloud/sdk-services/encryption";
+import {
+  DEFAULT_ENCRYPTION_ALG,
+  verifyKeyAttestation,
+  type NetworkKeyAttestation,
+} from "@tinycloud/sdk-services/encryption";
 import { verifySiweSession, type SessionRenewal, type VerifiedSiweSession } from "@tinyboilerplate/server";
 import { getAddress } from "viem";
 
@@ -13,6 +18,7 @@ export { BOT_HISTORY_KEY_PATH };
 /** Longest lifetime accepted for a bot-history key descriptor: 90 days. */
 export const BOT_HISTORY_KEY_MAX_MS = 90 * 86_400_000;
 const CLOCK_SKEW_MS = 300_000;
+const ML_KEM_768_PUBLIC_KEY_BYTES = 1184;
 
 export interface BotHistoryKeyDescriptorPayload {
   v: 1;
@@ -23,6 +29,9 @@ export interface BotHistoryKeyDescriptorPayload {
   alg: string;
   keyVersion: number;
   publicEncryptionKey: string;
+  publicKemKey: string;
+  publicKemKeyHash: string;
+  keyAttestation: NetworkKeyAttestation;
   kind: "deletable";
   state: "active";
   iat: number;
@@ -100,12 +109,15 @@ const EXPECTED_FIELDS = [
   "alg",
   "exp",
   "iat",
+  "keyAttestation",
   "keyPath",
   "keyVersion",
   "kind",
   "networkId",
   "owner",
   "publicEncryptionKey",
+  "publicKemKey",
+  "publicKemKeyHash",
   "state",
   "type",
   "v",
@@ -121,6 +133,7 @@ export async function verifyBotHistoryKeyDescriptor(
   input: unknown,
   nowMs = Date.now(),
   renewal?: SessionRenewal,
+  trustedNodeIds?: readonly string[],
 ): Promise<VerifiedBotHistoryKeyDescriptor> {
   const reject = (reason = "history_key_descriptor_rejected"): never => {
     throw new HistoryKeyDescriptorRejected(reason);
@@ -161,6 +174,9 @@ export async function verifyBotHistoryKeyDescriptor(
     !Number.isSafeInteger(descriptor.keyVersion) ||
     descriptor.keyVersion < 1 ||
     typeof descriptor.publicEncryptionKey !== "string" ||
+    typeof descriptor.publicKemKey !== "string" ||
+    typeof descriptor.publicKemKeyHash !== "string" ||
+    !isRecord(descriptor.keyAttestation) ||
     typeof descriptor.iat !== "number" ||
     !Number.isSafeInteger(descriptor.iat) ||
     typeof descriptor.exp !== "number" ||
@@ -170,6 +186,35 @@ export async function verifyBotHistoryKeyDescriptor(
   }
 
   if (decodeCanonicalBase64(descriptor.publicEncryptionKey, 32) === null) return reject();
+  if (decodeCanonicalBase64(descriptor.publicKemKey, ML_KEM_768_PUBLIC_KEY_BYTES) === null) return reject();
+  if (!/^[0-9a-f]{64}$/.test(descriptor.publicKemKeyHash)) return reject();
+
+  const effectiveTrustedNodeIds = trustedNodeIds ?? (
+    typeof descriptor.keyAttestation.nodeId === "string" && descriptor.keyAttestation.nodeId.startsWith("did:key:")
+      ? [descriptor.keyAttestation.nodeId]
+      : []
+  );
+  try {
+    verifyKeyAttestation({
+      crypto: {
+        sha256: (data) => new Uint8Array(createHash("sha256").update(data).digest()),
+        verifyNodeSignature: (nodeId, message, sig) =>
+          verifyDidKeyEd25519Signature(nodeId, Buffer.from(message), Buffer.from(sig)),
+      },
+      key: {
+        publicEncryptionKey: descriptor.publicEncryptionKey,
+        publicKemKey: descriptor.publicKemKey,
+        publicKemKeyHash: descriptor.publicKemKeyHash,
+        keyAttestation: descriptor.keyAttestation,
+      },
+      networkId: expectedNetworkId,
+      keyPath: BOT_HISTORY_KEY_PATH,
+      keyVersion: descriptor.keyVersion,
+      trustedNodeIds: effectiveTrustedNodeIds,
+    });
+  } catch {
+    return reject();
+  }
 
   const iatMs = descriptor.iat * 1000;
   const expMs = descriptor.exp * 1000;
@@ -203,7 +248,7 @@ export async function verifyBotHistoryKeyDescriptor(
   const sigBytes = decodeSignatureBytes(descriptorSignature);
   if (!sigBytes) return reject();
   const payload = descriptor as unknown as BotHistoryKeyDescriptorPayload;
-  const canonical = canonicalizeEncryptionJson({ ...payload });
+  const canonical = canonicalizeEncryptionJson(JSON.parse(JSON.stringify(payload)));
   try {
     if (!verifyDidKeyEd25519Signature(signerDid, Buffer.from(canonical, "utf8"), sigBytes)) return reject();
   } catch {
@@ -217,17 +262,26 @@ export async function verifyBotHistoryKeyDescriptor(
  * Pinning check when an owner posts a newer signed descriptor.
  * - Downgrading `keyVersion` is refused.
  * - Changing `publicEncryptionKey` without incrementing `keyVersion` is refused.
- * - Keeping the same `(keyVersion, publicEncryptionKey)` refreshes expiry.
+ * - Changing `publicKemKeyHash` without incrementing `keyVersion` is refused once pinned.
+ * - Upgrading a pre-v3 stored record lacking `publicKemKeyHash` is allowed for the same `(keyVersion, publicEncryptionKey)`.
+ * - Keeping the same pinned keys refreshes expiry.
  * - Incrementing `keyVersion` updates the pin (key recreation / rotation).
  */
 export function assertDescriptorPinCompatible(
-  existing: Pick<BotHistoryKeyDescriptorPayload, "keyVersion" | "publicEncryptionKey">,
-  next: Pick<BotHistoryKeyDescriptorPayload, "keyVersion" | "publicEncryptionKey">,
+  existing: Pick<BotHistoryKeyDescriptorPayload, "keyVersion" | "publicEncryptionKey"> & { publicKemKeyHash?: string },
+  next: Pick<BotHistoryKeyDescriptorPayload, "keyVersion" | "publicEncryptionKey"> & { publicKemKeyHash?: string },
 ): void {
   if (next.keyVersion < existing.keyVersion) {
     throw new HistoryKeyDescriptorRejected("history_key_version_downgrade");
   }
   if (next.keyVersion === existing.keyVersion && next.publicEncryptionKey !== existing.publicEncryptionKey) {
+    throw new HistoryKeyDescriptorRejected("history_key_mismatch");
+  }
+  if (
+    existing.publicKemKeyHash !== undefined &&
+    next.keyVersion === existing.keyVersion &&
+    next.publicKemKeyHash !== existing.publicKemKeyHash
+  ) {
     throw new HistoryKeyDescriptorRejected("history_key_mismatch");
   }
 }

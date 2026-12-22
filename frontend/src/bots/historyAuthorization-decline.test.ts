@@ -4,7 +4,7 @@ import { beforeEach, expect, test } from "bun:test";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { connectWallet } from "@tinyboilerplate/client";
 import { authorizeBotHistory, clearHistoryDecline, HISTORY_DECLINED, isHistoryDeclined } from "./historyAuthorization";
-import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 
 const options = { includeLegacyNetwork: false, postDescriptor: async () => {} };
 
@@ -13,15 +13,9 @@ const address = "0x" + "77".repeat(20);
 function fixture() {
   let allowed = false, approve = false, requests = 0;
   const session = { address, chainId: 1, sessionKey: "key-1", siwe: `URI: did:key:fixture\nExpiration Time: ${new Date(Date.now() + 3_600_000).toISOString()}` , signature: "fixture" };
-  const descriptor = {
-    networkId: `urn:tinycloud:encryption:did:pkh:eip155:1:${address}:default`,
-    keyPath: BOT_HISTORY_KEY_PATH,
-    alg: "x25519-aes256gcm/v1",
-    keyVersion: 1,
+  const descriptor = makeTestBotHistoryKeyDescriptor(`urn:tinycloud:encryption:did:pkh:eip155:1:${address}:default`, {
     publicEncryptionKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-    kind: "deletable",
-    state: "active",
-  };
+  });
   const client = {
     session: () => ({ ...session }), permissionsReady: async () => {},
     hasPermissions: () => allowed, setRuntimePermissionSigner: () => {},

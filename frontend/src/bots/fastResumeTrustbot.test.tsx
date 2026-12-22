@@ -7,6 +7,7 @@ import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { SessionStore, type connectWallet } from "@tinyboilerplate/client";
 
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import { installDom } from "@/test/dom";
 import { LAST_PROJECTION_PREFIX } from "@/lib/accountSignOutStorage";
 import {
@@ -83,15 +84,7 @@ afterEach(async () => {
   globalThis.indexedDB = prevIdb!;
 });
 
-const descriptor = {
-  networkId: NETWORK,
-  keyPath: BOT_HISTORY_KEY_PATH,
-  alg: "x25519-aes256gcm/v1",
-  keyVersion: 1,
-  publicEncryptionKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
-  kind: "deletable" as const,
-  state: "active" as const,
-};
+const descriptor = makeTestBotHistoryKeyDescriptor(NETWORK);
 
 async function waitUntil(check: () => unknown | Promise<unknown>) {
   for (let i = 0; i < 400; i++) {
@@ -170,8 +163,8 @@ describe("authorizeBotHistory warm fast path", () => {
     expect(ensureKeyCalls).toBe(0);
 
     // Calling publishBotHistoryKeyDescriptor with a real network POST also stores the marker.
-    expect(localStorage.getItem("tinychat:bot-history-key-published:v1")).not.toBeNull();
-    localStorage.removeItem("tinychat:bot-history-key-published:v1");
+    expect(localStorage.getItem("tinychat:bot-history-key-published:v2")).not.toBeNull();
+    localStorage.removeItem("tinychat:bot-history-key-published:v2");
     expect(await hasRecentBotHistoryKeyPublished(ADDRESS, siwe)).toBe(false);
     await publishBotHistoryKeyDescriptor(tcw, descriptor);
     expect(await hasRecentBotHistoryKeyPublished(ADDRESS, siwe)).toBe(true);
