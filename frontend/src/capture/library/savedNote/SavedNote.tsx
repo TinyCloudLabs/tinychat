@@ -100,7 +100,15 @@ function SavedNoteContent({
     channels: (rowMetadata?.capture as { channels?: number } | undefined)?.channels === 2 || audio?.channels === 2 ? 2 : 1,
     title: item.title ?? voiceNoteTitle(Date.parse(item.startedAt ?? "") || Date.now()),
     meta: savedNoteMeta(item, rowMetadata ?? item.metadata ?? null, platform, pipeline?.pipeline.done === true),
-    stepper: status ? <div className="flex flex-wrap items-center gap-3" data-testid="note-detail-status"><p className={status.startsWith("Needs attention") ? "sn-hint text-amber-700 dark:text-amber-300" : "sn-hint"}>{status}</p>{actions.map((action, index) => <button key={`${action.label}:${index}`} type="button" className="min-h-11 text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={action.run}>{action.label}</button>)}{cloudFailedWithoutRetry && <TranscribeAction noteId={item.sourceId} transcription={recorder.transcription} durationSecs={item.durationSecs} privateAudioSource={privateAudioSource} label="Try again" />}{pipeline?.actionError && <p role="alert" className="text-callout text-destructive">{pipeline.actionError}</p>}</div> : null,
+    stepper: status || pipeline?.actionError || pipeline?.actionPending ? (
+      <div className="flex flex-wrap items-center gap-3" data-testid="note-detail-status">
+        {status && <p className={status.startsWith("Needs attention") ? "sn-hint text-amber-700 dark:text-amber-300" : "sn-hint"}>{status}</p>}
+        {actions.map((action, index) => <button key={`${action.label}:${index}`} type="button" disabled={pipeline?.actionPending} className="min-h-11 text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={action.run}>{action.label}</button>)}
+        {cloudFailedWithoutRetry && <TranscribeAction noteId={item.sourceId} transcription={recorder.transcription} durationSecs={item.durationSecs} privateAudioSource={privateAudioSource} label="Try again" />}
+        {pipeline?.actionPending && <p role="status">Working…</p>}
+        {pipeline?.actionError && <p role="alert" className="text-callout text-destructive">{pipeline.actionError}</p>}
+      </div>
+    ) : null,
     audio,
     audioStorage: localOnly ? (hasLocalAudio ? (
       <div className="flex flex-col items-start gap-2 text-sm">

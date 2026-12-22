@@ -1,16 +1,17 @@
 import type { KeyboardEvent } from "react";
 
 const FOCUSABLE =
-  'button:not(:disabled), a[href], textarea:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  'button, a[href], textarea, input, select, [tabindex]';
 
 /** Keeps Tab and Shift+Tab inside `root`. */
 export function trapTab(event: KeyboardEvent, root: HTMLElement): void {
-  if (event.key !== "Tab") return;
+  if (event.key !== "Tab" || event.defaultPrevented) return;
+  // WebKit can skip every button on Tab. Advance explicitly, respecting the radiogroup's one tab stop.
+  event.preventDefault();
   const focusable = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (element) => !element.hidden && !element.closest("[hidden]"),
+    (element) => element.tabIndex >= 0 && !element.matches(":disabled, input[type=hidden]") && !element.closest("[hidden], [inert]"),
   );
   if (!focusable.length) return;
-  event.preventDefault();
   const at = focusable.indexOf(document.activeElement as HTMLElement);
   const step = event.shiftKey ? -1 : 1;
   focusable[

@@ -10,10 +10,12 @@ import { ONE_NAV_ENABLED } from "@/shell/navPins";
 import { PATHS, type Screen } from "@/shell/routes";
 import { useSizeClass } from "@/lib/sizeClass";
 import { PlatformContext, deviceName } from "@/lib/platform";
-import { notePipeline, type NotePipelineInput, type PipelinePending } from "@/lib/voiceNotes/notePipeline";
-import { combinedModel, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
+import { notePipeline, type NotePipelineInput, type PipelineActionKind, type PipelinePending } from "@/lib/voiceNotes/notePipeline";
+import { combinedModel, desktopOnDeviceInput, nativeNoteOf, runPipelineAction, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
+import { getDesktopWhisperQueue } from "@/lib/voiceNotes/desktop/desktopWhisper";
+import { copyText } from "@/lib/copyText";
+import { withDeadline } from "@/lib/abortTimeout";
 import { onDeviceQueuePlace } from "@/lib/voiceNotes/onDeviceQueue";
-import { downloadOnDeviceModel, retryOnDeviceNote } from "@/lib/voiceNotes/onDeviceSttStore";
 import { VoiceNotes, type LocalTranscript } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { isAppleSpeech, isBackgroundPaused, isOnDeviceReady, OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
 import { onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
@@ -52,15 +54,25 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
   onSignIn: () => void; onRetry: () => void; screen: Screen;
 }) {
   const recorder = useRecorder();
+  const latestTranscription = useRef(recorder.transcription);
+  latestTranscription.current = recorder.transcription;
   const compact = useSizeClass().size === "compact";
   const platform = useContext(PlatformContext);
   const navigate = useNavigate();
   const { notes, accountDid, error: notesError, refresh, remove } = useLocalNotes(did, offline || error !== null);
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const status = useSyncExternalStore(onDeviceSttStore.subscribe, onDeviceSttStore.snapshot, onDeviceSttStore.snapshot);
+  const desktop = platform === "tauri" ? getDesktopWhisperQueue() : null;
+  const jobs = useSyncExternalStore(
+    (listener) => desktop?.subscribe(listener) ?? (() => {}),
+    () => desktop?.snapshot(),
+    () => undefined,
+  );
+  const [actions, setActions] = useState(new Map<string, string | null>());
+  const running = useRef(new Set<string>());
   const enqueued = useRef(new Set<string>());
   useEffect(() => {
-    if (!isOnDeviceReady(status)) return;
+    if (platform === "tauri" || !isOnDeviceReady(status)) return;
     const waiting = notes.filter((note) => note.options?.transcriber === "on-device" && note.stt?.state === "waiting_for_model" && !enqueued.current.has(note.id));
     if (waiting.length === 0) return;
     for (const note of waiting) enqueued.current.add(note.id);
@@ -74,11 +86,12 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
     } else {
       for (const note of waiting) void OnDeviceStt.enqueue({ id: note.id }).then(refresh, () => enqueued.current.delete(note.id));
     }
-  }, [notes, status, refresh]);
+  }, [notes, status, refresh, platform]);
   useEffect(() => {
+    if (platform === "tauri") return desktop?.onDone(() => void refresh());
     const handle = OnDeviceStt.addListener("transcribed", () => { void refresh(); });
     return () => { void handle.then((listener) => listener.remove()); };
-  }, [refresh]);
+  }, [refresh, platform, desktop]);
   const currentNotes = useMemo(() => notes.filter((note) => !note.ownerUnknown && !!accountDid && note.owner === accountDid), [notes, accountDid]);
   const unownedNotes = useMemo(() => notes.filter((note) => !note.ownerUnknown && !note.owner), [notes]);
   const earlierNotes = useMemo(() => notes.filter((note) => note.ownerUnknown), [notes]);
@@ -90,21 +103,42 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
     const queue = onDeviceQueuePlace(status, note.id);
     const route = note.options?.transcriber === "on-device" ? "on-device" : note.options?.transcriber === "off" ? "off" : "private-cloud";
     const input: NotePipelineInput = {
-      device: platform === "android" ? "android" : "iphone", route, transcriptProvider: note.options?.transcriber === "assemblyai" ? "powerful" : "private",
+      device: platform === "tauri" ? "mac" : platform === "android" ? "android" : platform === "web" ? "browser" : "iphone",
+      route, transcriptProvider: note.options?.transcriber === "assemblyai" ? "powerful" : "private",
       audioUploadIntent: (note.options as { uploadAudio?: boolean } | undefined)?.uploadAudio ?? true,
       hasNotesOrMoments: false, online: !offline,
       capture: { finalizing: recorder.finalizationPendingId === note.id, issue: null },
       space: { saved: !note.ownerUnknown && note.ledger?.audio?.state === "saved", pending: devicePendingForNote(pending, note.ownerUnknown === true, did, offline, error), lane: { busy: false, depth: 0 } },
       transcript: { inSpace: null, cloud: route === "private-cloud" ? recorder.transcription?.jobs.get(note.id) ?? null : null,
-        onDevice: route === "on-device" ? { stt: queue ? { state: queue.entry.state, error: queue.entry.error } : note.stt ? { state: note.stt.state, error: note.stt.error } : null,
+        onDevice: route === "on-device" ? platform === "tauri" ? desktopOnDeviceInput(jobs?.get(note.id), null)
+          : { stt: queue ? { state: queue.entry.state, error: queue.entry.error } : note.stt ? { state: note.stt.state, error: note.stt.error } : null,
           queue: queue ? { position: queue.position, inLine: queue.inLine, percent: queue.percent } : null, model: combinedModel(status), download: status.download.state, ...(isBackgroundPaused(status, note.id) ? { paused: "background" as const } : {}), sync: null } : null },
       notes: { state: "idle" },
     };
     const pipeline = notePipeline(input);
+    const run = (kind: PipelineActionKind, step = pipeline.current) => {
+      if (running.current.has(note.id)) return;
+      running.current.add(note.id);
+      setActions((before) => new Map(before).set(note.id, null));
+      void runPipelineAction(kind, {
+        id: note.id, input, pipeline: { ...pipeline, current: step }, native: nativeNoteOf(note), tcw: null,
+        transcription: recorder.transcription, latestTranscription: () => latestTranscription.current,
+        signIn: onSignIn, reviewConsent: recorder.reviewPrivateConsent, reread: refresh,
+        saveNow: sessionReadFailed ? onRetry : recorder.retryPending,
+      }).then((reason) => {
+        running.current.delete(note.id);
+        setActions((before) => {
+          const next = new Map(before);
+          if (reason) next.set(note.id, reason);
+          else next.delete(note.id);
+          return next;
+        });
+      });
+    };
     return [note.id, { input, pipeline, route, provider: route === "on-device" ? "local" : route === "off" ? "off" : note.options?.transcriber === "assemblyai" ? "powerful" : "private",
-      onAction: (kind) => { if (kind === "sign-in") onSignIn(); else if (kind === "get-model") void downloadOnDeviceModel(); else if (kind === "retry") { if (pipeline.current === "transcript") void retryOnDeviceNote(note.id); else if (sessionReadFailed) onRetry(); else void recorder.retryPending(); } else if (kind === "check-again") void recorder.transcription?.onRecheck(); else if (kind === "review-consent") recorder.reviewPrivateConsent?.(); },
-      onRetryStep: (key) => { if (key === "transcript") void retryOnDeviceNote(note.id); else if (sessionReadFailed) onRetry(); else void recorder.retryPending(); }, actionError: null }];
-  })), [notes, recorder, status, platform, offline, onSignIn, onRetry, did, error]);
+      onAction: run, onRetryStep: (key) => run("retry", key),
+      actionPending: actions.get(note.id) === null, actionError: actions.get(note.id) ?? null }];
+  })), [notes, recorder, status, platform, offline, onSignIn, onRetry, did, error, jobs, actions, refresh]);
   const selected = notes.find((note) => onPhoneItem(note).id === screen.noteId);
   const noteItem = selected ? onPhoneItem(selected) : null;
   const library = screen.id === "library";
@@ -122,7 +156,7 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
   </div>;
   return <SoftHomeProvider enabled={soft} issues={recorder.captureIssues} onDismissIssue={recorder.dismissCaptureIssue}>
     <div className={`h-full min-h-0 ${soft ? "soft-skin soft-home" : ""}`} data-testid="capture-surface">
-      {detail ? <DeviceNoteDetail id={selected?.id ?? null} item={noteItem} activityView={selected ? activityViews.get(selected.id) : undefined} platform={platform} activity={activity} transcription={did !== null ? recorder.transcription : undefined} onTranscriptionMethodChanged={() => void refresh()} onBack={() => navigate(PATHS.library)} /> : library ?
+      {detail ? <DeviceNoteDetail key={selected?.id} id={selected?.id ?? null} item={noteItem} activityView={selected ? activityViews.get(selected.id) : undefined} platform={platform} activity={activity} transcription={did !== null ? recorder.transcription : undefined} onTranscriptionMethodChanged={() => void refresh()} onBack={() => navigate(PATHS.library)} /> : library ?
         <div className="h-full overflow-y-auto" data-scroll-root>
           <PageHeader title="Library" back={() => navigate(PATHS.capture)} className="mx-auto w-full max-w-2xl px-4" trailing={activity} />
           <div className="mx-auto w-full max-w-2xl space-y-4 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2">
@@ -169,26 +203,37 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
 
 function DeviceNoteDetail({ id, item, onBack, activityView, platform, activity, transcription, onTranscriptionMethodChanged }: { id: string | null; item: ReturnType<typeof onPhoneItem> | null; onBack: () => void; activityView?: NotePipelineView; platform: "ios" | "android" | "tauri" | "web"; activity: React.ReactNode; transcription?: ReturnType<typeof useRecorder>["transcription"]; onTranscriptionMethodChanged?: () => void }) {
   const [transcript, setTranscript] = useState<LocalTranscript | null | undefined>(undefined);
+  const [readFailed, setReadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const done = activityView?.input?.transcript.onDevice?.stt?.state === "done";
   useEffect(() => {
     if (!id) return;
     let live = true;
-    void VoiceNotes.getTranscript({ id }).then((result) => { if (live) setTranscript(result.transcript); }, () => { if (live) setTranscript(null); });
-    const listener = OnDeviceStt.addListener("transcribed", (event) => {
-      if (event.id === id) void VoiceNotes.getTranscript({ id }).then((result) => { if (live) setTranscript(result.transcript); });
-    });
-    return () => { live = false; void listener.then((handle) => handle.remove()); };
-  }, [id]);
+    setReadFailed(false);
+    setTranscript(undefined);
+    void withDeadline(15000, () => VoiceNotes.getTranscript({ id })).then(
+      (result) => { if (live) setTranscript(result.transcript); },
+      () => { if (live) setReadFailed(true); },
+    );
+    return () => { live = false; };
+  }, [id, attempt, done]);
   const applyWordFixes = useWordFixApplier();
   const sentences = transcript?.segments.map((segment, index) => ({
     index, speaker_name: segment.speaker, text: segment.text, start_time: segment.start / 1000, end_time: segment.end / 1000,
   }));
+  const copy = async (timed: boolean) => {
+    if (!sentences) return;
+    const fixed = applyWordFixesToSentences(sentences, applyWordFixes);
+    setCopyState(await copyText(timed ? transcriptWithTimestamps(fixed) : fixed.map((part) => part.text).join("\n")) ? "copied" : "failed");
+  };
+  const retry = () => setAttempt((n) => n + 1);
   return <div className="h-full overflow-y-auto" data-scroll-root>
     <NoteDetailView item={item} listStatus="ready" metadata={{ status: "absent" }}
-      transcript={transcript === undefined ? undefined : sentences ? { status: "ok", sentences } : { status: "absent" }}
+      transcript={readFailed ? { status: "failed" } : transcript === undefined ? undefined : sentences ? { status: "ok", sentences } : { status: "absent" }}
       audio={id ? { localUrl: async () => Capacitor.convertFileSrc((await VoiceNotes.localAudioUrl({ id })).url) } : null}
-      copyState="idle" onCopy={() => { if (sentences) void navigator.clipboard.writeText(applyWordFixesToSentences(sentences, applyWordFixes).map((part) => part.text).join("\n")); }}
-      onCopyWithTimestamps={() => { if (sentences) void navigator.clipboard.writeText(transcriptWithTimestamps(applyWordFixesToSentences(sentences, applyWordFixes))); }}
-      onRetry={() => { if (id) void VoiceNotes.getTranscript({ id }).then((result) => setTranscript(result.transcript)); }}
+      copyState={copyState} onCopy={() => void copy(false)} onCopyWithTimestamps={() => void copy(true)}
+      onRetry={retry}
       activityView={activityView} platform={platform} activityControl={activity}
       transcription={transcription} onTranscriptionMethodChanged={onTranscriptionMethodChanged}
       pushed onBack={onBack} />

@@ -166,7 +166,8 @@ export function OpenKeyApprovalModal({
   const handleOpenExternal = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (isTauriDesktop()) {
       event.preventDefault();
-      openExternalInTauri(url);
+      void openExternalInTauri(url)?.then((opened) => { if (opened) onOpenExternal?.(); });
+      return;
     }
     onOpenExternal?.();
   };

@@ -9,6 +9,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
 import { isPrivateHost } from "./privateHost";
+import { requestBrowserOpen } from "@/lib/browserOpen";
 
 /** The phone app's in-app browser. An object of its own so tests can stand in for it: Capacitor's plugin proxy ignores spies. */
 export const nativeBrowser = { open: (url: string): Promise<void> => Browser.open({ url }) };
@@ -38,11 +39,14 @@ function parseHttpUrl(raw: string): URL | undefined {
  * Opens an external https: address in the system browser when running in the Tauri desktop app.
  * Restricted strictly to https: to match the desktop capability opener scope (`https://*`).
  */
-export function openExternalInTauri(url: string): boolean {
-  if (!isTauriDesktop() || parseHttpUrl(url)?.protocol !== "https:") return false;
-  const invoke = (window as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__?.invoke;
-  if (typeof invoke === "function") Promise.resolve(invoke("plugin:opener|open_url", { url })).catch(() => {});
-  return true;
+export function openExternalInTauri(url: string): Promise<boolean> | null {
+  if (!isTauriDesktop() || parseHttpUrl(url)?.protocol !== "https:") return null;
+  const shell: Window & { __TAURI_INTERNALS__?: TauriInternals } = window;
+  const invoke = shell.__TAURI_INTERNALS__?.invoke;
+  return requestBrowserOpen(url, () => {
+    if (!invoke) throw new Error("Browser opener unavailable");
+    return invoke("plugin:opener|open_url", { url });
+  });
 }
 
 /** The address a link opens inside the app: an absolute http(s) address on another origin, else undefined. */
@@ -173,7 +177,7 @@ export function openLinkInApp(href: string, click: LinkClick, { sheet = true, op
   if (!plainClick(click)) return "browser";
   if (Capacitor.isNativePlatform()) {
     click.preventDefault();
-    nativeBrowser.open(url).catch(() => {});
+    void requestBrowserOpen(url, () => nativeBrowser.open(url));
     return "native";
   }
   if (!sheet || isPasskeyDomain(url) || hosts === 0) return "browser";

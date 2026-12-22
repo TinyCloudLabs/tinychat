@@ -99,6 +99,13 @@ describe("downloadsReducer", () => {
     expect(state[NANO]).toEqual({ status: "downloading", fraction: 0.5 });
   });
 
+  test("a missed cancellation leaves a retryable row, not a permanent progress bar", () => {
+    const running = downloadsReducer(empty, { type: "start", id: NANO });
+    const stopped = downloadsReducer(running, { type: "sync", models: [info(NANO)] });
+    expect(stopped[NANO]?.status).toBe("error");
+    expect(downloadsReducer(stopped, { type: "start", id: NANO })[NANO]?.status).toBe("downloading");
+  });
+
   test("sync leaves a failed row and a model that is neither on disk nor downloading alone", () => {
     const failed = downloadsReducer(empty, {
       type: "fail",

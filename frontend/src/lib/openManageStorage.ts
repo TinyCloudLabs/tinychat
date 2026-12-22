@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { requestBrowserOpen } from "./browserOpen";
 import { appPlatform, type AppPlatform } from "@/lib/platform";
 import { MANAGE_STORAGE_URL } from "@/lib/storageStatus";
 
@@ -19,7 +20,7 @@ export async function openManageStorage(): Promise<void> {
   const platform = appPlatform();
   if (!billingLinksAllowed(platform)) return;
   if (platform === "tauri") {
-    await invoke("open_manage_storage");
+    await requestBrowserOpen(MANAGE_STORAGE_URL, () => invoke("open_manage_storage"));
     return;
   }
   window.open(MANAGE_STORAGE_URL, "_blank", "noopener,noreferrer");

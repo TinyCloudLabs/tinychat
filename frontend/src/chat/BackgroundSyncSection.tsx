@@ -22,6 +22,7 @@
 
 
 import type { FC } from "react";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CopyIcon, Loader2Icon, RadioIcon } from "lucide-react";
 
@@ -108,17 +109,8 @@ export function BackgroundSyncSection(props: BackgroundSyncSectionProps) {
       onSync={() => void sync.runSync()}
       onRetry={sync.retry}
       onDismissReveal={() => emit(dismissReveal)}
-      onCopy={copyToClipboard}
     />
   );
-}
-
-/**
- * The copy controls' only side effect. Nothing is logged on failure — the
- * value being copied is the delivery secret, and an error object can carry it.
- */
-function copyToClipboard(value: string): void {
-  void navigator.clipboard?.writeText(value).catch(() => {});
 }
 
 // ── View ─────────────────────────────────────────────────────────────
@@ -139,7 +131,6 @@ export interface BackgroundSyncViewProps {
   onSync: () => void;
   onRetry: () => void;
   onDismissReveal: () => void;
-  onCopy: (value: string, label: string) => void;
 }
 
 export function BackgroundSyncView({
@@ -153,7 +144,6 @@ export function BackgroundSyncView({
   onSync,
   onRetry,
   onDismissReveal,
-  onCopy,
 }: BackgroundSyncViewProps) {
   // A route-disabled 404 means the feature is not deployed here. Rendering a
   // setup control that cannot work is worse than rendering nothing.
@@ -265,7 +255,6 @@ export function BackgroundSyncView({
       {state.phase === "enabled" && state.reveal && (
         <RevealPanel
           reveal={state.reveal}
-          onCopy={onCopy}
           onDismiss={onDismissReveal}
         />
       )}
@@ -321,9 +310,8 @@ export function BackgroundSyncView({
 
 const RevealPanel: FC<{
   reveal: NonNullable<BackgroundSyncState["reveal"]>;
-  onCopy: (value: string, label: string) => void;
   onDismiss: () => void;
-}> = ({ reveal, onCopy, onDismiss }) => (
+}> = ({ reveal, onDismiss }) => (
   <div className="flex flex-col gap-2 rounded-md border border-border bg-background p-3">
     <p className="text-xs font-medium text-foreground">
       Paste these into Fireflies → Developer Settings → Webhooks V2
@@ -338,13 +326,11 @@ const RevealPanel: FC<{
       label="Delivery URL"
       value={reveal.url}
       copyLabel="Copy delivery URL"
-      onCopy={onCopy}
     />
     <RevealField
       label="Signing secret"
       value={reveal.secret}
       copyLabel="Copy signing secret"
-      onCopy={onCopy}
     />
     <p className="text-xs text-muted-foreground">
       Select the events <span className="font-mono">meeting.transcribed</span> and{" "}
@@ -370,8 +356,9 @@ const RevealField: FC<{
   label: string;
   value: string;
   copyLabel: string;
-  onCopy: (value: string, label: string) => void;
-}> = ({ label, value, copyLabel, onCopy }) => (
+}> = ({ label, value, copyLabel }) => {
+  const clipboard = useCopyFeedback();
+  return (
   <div className="flex flex-col gap-1">
     <span className="text-xs font-medium text-muted-foreground">
       {label}
@@ -385,14 +372,17 @@ const RevealField: FC<{
         size="sm"
         className="shrink-0 gap-1.5"
         aria-label={copyLabel}
-        onClick={() => onCopy(value, label)}
+        disabled={clipboard.pending}
+        onClick={() => void clipboard.copy(value)}
       >
         <CopyIcon className="size-3.5" aria-hidden />
-        <span>{copyLabel}</span>
+        <span role="status">{clipboard.label ?? copyLabel}</span>
       </Button>
     </div>
+    {clipboard.failed && <span role="alert">Couldn’t copy. Select the value and copy it manually.</span>}
   </div>
-);
+  );
+};
 
 const QueueNoticeLine: FC<{
   notice: QueueNotice;

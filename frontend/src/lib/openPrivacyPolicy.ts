@@ -1,6 +1,7 @@
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
 import { invoke } from "@tauri-apps/api/core";
+import { requestBrowserOpen } from "./browserOpen";
 
 /** TinyCloud's privacy policy (App Store 5.1.1(i), Play User Data policy: linked from inside the app). */
 export const PRIVACY_POLICY_URL = "https://tinycloud.xyz/privacy";
@@ -12,11 +13,11 @@ export const PRIVACY_POLICY_URL = "https://tinycloud.xyz/privacy";
  */
 export async function openPrivacyPolicy(): Promise<void> {
   if ("__TAURI_INTERNALS__" in window) {
-    await invoke("open_privacy_policy");
+    await requestBrowserOpen(PRIVACY_POLICY_URL, () => invoke("open_privacy_policy"));
     return;
   }
   if (Capacitor.isNativePlatform()) {
-    await Browser.open({ url: PRIVACY_POLICY_URL });
+    await requestBrowserOpen(PRIVACY_POLICY_URL, () => Browser.open({ url: PRIVACY_POLICY_URL }));
     return;
   }
   window.open(PRIVACY_POLICY_URL, "_blank", "noopener,noreferrer");

@@ -13,7 +13,7 @@ export const WHISPER_JOB_COPY = {
   queued: "Waiting to transcribe on this Mac…",
   transcribing: (progress: number | null) =>
     progress === null ? "Transcribing on this Mac…" : `Transcribing on this Mac · ${Math.round(progress)}%`,
-  failed: "Couldn’t transcribe this note on this Mac. Check Whisper in ⚙︎ Settings, then retry.",
+  failed: "Couldn’t transcribe this note on this Mac. Check the local model in Capture settings, then retry.",
   retryFailed: "Couldn’t start the retry. Try again.",
   checking: "Checking the transcript on this Mac…",
   missing: "Couldn’t read the transcript saved on this Mac.",
@@ -37,6 +37,7 @@ export function whisperJobMeta(job: DesktopWhisperJob): string | null {
 export function DesktopWhisperStatusView(props: {
   job: DesktopWhisperJob;
   retryError: boolean;
+  retrying?: boolean;
   onRetry: () => void;
   localRead: "loading" | "missing" | "timeout" | "failed";
   onReadRetry?: () => void;
@@ -61,6 +62,7 @@ export function DesktopWhisperStatusView(props: {
       action: { label: ACTION_LABEL["get-model"], run: props.onGetModel ?? getWhisperModel } }} />;
   }
   if (job.state === "failed") {
+    if (props.retrying) return <p role="status">Starting local transcription…</p>;
     return <TranscriptionStatus testId="whisper-job-failed" actionTestId="whisper-job-retry" durationSecs={props.durationSecs} job={{
       kind: "transcribe", state: "needs-attention", label: "Transcribe", destination: "this Mac",
       detail: props.retryError ? WHISPER_JOB_COPY.retryFailed : WHISPER_JOB_COPY.failed, action: { label: "Retry", run: retry } }} />;
@@ -87,17 +89,19 @@ export function useLogWhisperFailure(noteId: string, job: DesktopWhisperJob | nu
 }
 
 /** Retries a failed job through the queue; `onError` runs when it could not be started (the cause is logged). */
-export function retryWhisperJob(id: string, onError: () => void): void {
+export async function retryWhisperJob(id: string, onError: () => void): Promise<void> {
   const queue = getDesktopWhisperQueue();
   if (!queue) {
     console.error("[desktopWhisper] Retry without a Whisper queue", id);
     onError();
     return;
   }
-  queue.retry(id).catch((caught: unknown) => {
+  try {
+    await queue.retry(id);
+  } catch (caught) {
     console.error("[desktopWhisper] Retry failed", id, caught);
     onError();
-  });
+  }
 }
 
 /** The after-stop Whisper path exists only in the Tauri shell; elsewhere nothing reads the queue. */
@@ -108,15 +112,17 @@ export function desktopWhisperEnabled(): boolean {
 function DesktopWhisperJobStatus(props: { noteId: string; fallback: ReactNode; localRead: "loading" | "missing" | "timeout" | "failed"; onReadRetry?: () => void; rerunOnly?: boolean; durationSecs?: number | null }) {
   const job = useDesktopWhisperJob(props.noteId);
   const [retryError, setRetryError] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   useLogWhisperFailure(props.noteId, job);
   if (props.rerunOnly && (!job?.explicitRerun || job.state === "done")) return null;
   if (!job) return <>{props.fallback}</>;
   const onRetry = () => {
     setRetryError(false);
-    retryWhisperJob(props.noteId, () => setRetryError(true));
+    setRetrying(true);
+    void retryWhisperJob(props.noteId, () => setRetryError(true)).finally(() => setRetrying(false));
   };
   const onGetModel = () => setRetryError(!getWhisperModel());
-  return <DesktopWhisperStatusView job={job} retryError={retryError} onRetry={onRetry} onGetModel={onGetModel} localRead={props.localRead} onReadRetry={props.onReadRetry} durationSecs={props.durationSecs} />;
+  return <DesktopWhisperStatusView job={job} retrying={retrying} retryError={retryError} onRetry={onRetry} onGetModel={onGetModel} localRead={props.localRead} onReadRetry={props.onReadRetry} durationSecs={props.durationSecs} />;
 }
 
 

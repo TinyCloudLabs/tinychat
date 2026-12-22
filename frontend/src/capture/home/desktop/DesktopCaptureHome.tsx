@@ -317,6 +317,7 @@ function rowLabel(parts: {
 /** Retry for a failed Whisper job, beside its row (Get model for one that waits for a model). A retry that could not start says so beside the row, with generic copy. */
 export function WhisperRetryControl(props: {
   label: string;
+  pending?: boolean;
   error: boolean;
   onRetry: () => void;
   text?: string;
@@ -331,10 +332,14 @@ export function WhisperRetryControl(props: {
         className="dch-dismiss"
         aria-label={props.label}
         aria-describedby={props.error ? errorId : undefined}
-        onClick={props.onRetry}
+        disabled={props.pending}
+        onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          props.onRetry();
+        }}
         data-testid={props.testId ?? "recent-whisper-retry"}
       >
-        {props.text ?? COPY.retry}
+        {props.pending ? "Retrying…" : props.text ?? COPY.retry}
       </button>
       {props.error && (
         <p
@@ -397,6 +402,7 @@ export function RecentRow(props: {
   const place = homePlace(useContext(PlatformContext));
   const [dismissError, setDismissError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const whisperJob = useDesktopWhisperJob(
     entry.type === "item" && libraryKind(entry.item.source) === "note"
       ? entry.item.sourceId
@@ -565,9 +571,11 @@ export function RecentRow(props: {
         <WhisperRetryControl
           label={COPY.retryLabel(title)}
           error={retryError}
+          pending={retrying}
           onRetry={() => {
             setRetryError(false);
-            retryWhisperJob(retryId, () => setRetryError(true));
+            setRetrying(true);
+            void retryWhisperJob(retryId, () => setRetryError(true)).finally(() => setRetrying(false));
           }}
         />
       ))}

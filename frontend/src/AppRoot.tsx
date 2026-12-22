@@ -6,6 +6,7 @@ import { App } from "./App";
 import { CaptureEngineGate } from "./capture/recorder/CaptureEngineGate";
 import { PwaPrompts } from "./components/pwa-prompts";
 import { RootErrorBoundary } from "./shell/RootErrorBoundary";
+import { BrowserOpenHost } from "./shell/BrowserOpenHost";
 import { OriginMoveHold } from "./shell/OriginMoveNotice";
 import { clearMovedAnswers, decideOriginMove, isLegacyOrigin, type OriginMoveDecision } from "./lib/originMove";
 import { AboutRedirect, RootRoute } from "./landing/RootRoute";
@@ -126,6 +127,7 @@ export async function loadRoutes() {
           {move.kind === "hold" && <OriginMoveHold />}
         </BrowserRouter>
         <PwaPrompts />
+        {(nativeShell || platform === "tauri") && <BrowserOpenHost />}
       </RootErrorBoundary>
     </StrictMode>
   );

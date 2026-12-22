@@ -218,7 +218,12 @@ function ReceiptStepper(props: { view: NotePipelineView }) {
   return (
     <div className="flex flex-wrap items-center gap-3 text-callout" data-testid="voice-note-receipt-pipeline">
       {status && <p role="status" className="text-muted-foreground">{status}</p>}
-      {actions.map((action, index) => <button key={`${action.label}:${index}`} type="button" className="min-h-11 text-primary" onClick={action.run}>{action.label}</button>)}
+      {actions.map((action, index) => <button key={`${action.label}:${index}`} type="button" disabled={props.view.actionPending}
+        className="min-h-11 text-primary" onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          action.run();
+        }}>{action.label}</button>)}
+      {props.view.actionPending && <p role="status">Working…</p>}
       {props.view.actionError && <p role="alert" className="text-destructive">{props.view.actionError}</p>}
     </div>
   );

@@ -49,7 +49,7 @@ describe("DesktopWhisperStatusView", () => {
     const html = view(job({ state: "failed", error: "unavailable: select a downloaded Whisper model" }));
     expect(html).toContain('role="alert"');
     expect(html).toContain("Retry");
-    expect(html).toContain("Check Whisper in ⚙︎ Settings");
+    expect(html).toContain("Check the local model in Capture settings");
     expect(html).not.toContain("unavailable:");
     expect(view(job({ state: "failed" }), true)).toContain(WHISPER_JOB_COPY.retryFailed);
   });
