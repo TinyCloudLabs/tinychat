@@ -80,10 +80,10 @@ export async function readCallRosterOnThisMac(sourceId: string): Promise<CallRos
   return rememberedCallRoster(sourceId);
 }
 
-async function diarizeFallbackOnThisMac(note: Pick<VoiceNoteRecording, "id" | "channels">, transcript: LocalTranscript): Promise<LocalTranscript> {
+async function diarizeFallbackOnThisMac(note: Pick<VoiceNoteRecording, "id" | "channels" | "owner">, transcript: LocalTranscript): Promise<LocalTranscript> {
   if (note.channels !== 2 || (!getDesktopCaptureExtras()?.channelDiarizer && captureEngineKind() !== "tauri")) return transcript;
-  const { attachLocalTranscriptDiarization, diarizeChannelOnThisMac } = await import("./channelDiarization");
-  const turns = await diarizeChannelOnThisMac(note.id, false);
+  const { attachLocalTranscriptDiarization, localSpeakerTurns } = await import("./channelDiarization");
+  const turns = await localSpeakerTurns(note.id, note.owner);
   return turns ? attachLocalTranscriptDiarization(transcript, turns) : transcript;
 }
 
@@ -92,7 +92,7 @@ async function diarizeFallbackOnThisMac(note: Pick<VoiceNoteRecording, "id" | "c
  * falling back to on-device channel-1 audio diarization (`recorder_diarize_channel`) when no call-window timeline
  * applies (e.g. non-Meet/Zoom calls, Parakeet, or Accessibility off). Never throws; logs no names.
  */
-export async function nameCallSpeakersOnThisMac(note: Pick<VoiceNoteRecording, "id" | "channels">, transcript: LocalTranscript,
+export async function nameCallSpeakersOnThisMac(note: Pick<VoiceNoteRecording, "id" | "channels" | "owner">, transcript: LocalTranscript,
   waitMs = CALL_SPEAKERS_WAIT_MS): Promise<LocalTranscript> {
   if (note.channels !== 2) return transcript;
   const callNames = getDesktopCaptureExtras()?.callNames;

@@ -3,7 +3,10 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
-import { getSetting } from "../threadStore";
+import { getSetting, getSettingPair } from "../threadStore";
+import { appPlatform } from "../platform";
+import { speakerNameSuggestionsEnabled } from "../speakerNaming/namingFeature";
+import { beginNamingPreferenceRead, SUGGEST_SPEAKER_NAMES_KEY } from "../speakerNaming/suggestSpeakerNames";
 import { writeUserSetting } from "../voiceNotes/voiceNoteRows";
 import {
   applyWordFixesToSentences, compileWordFixes, NO_WORD_FIXES, parseWordFixes, serializeWordFixes, WORD_FIXES_SETTING_KEY,
@@ -28,11 +31,17 @@ function publish(fixes: WordFixes): void {
 export async function loadWordFixes(tcw: TinyCloudWeb | null): Promise<void> {
   if (owner !== tcw) { owner = tcw; publish(NO_WORD_FIXES); }
   if (tcw === null) return;
+  // Both are transcript settings. Piggyback on this one existing read, never on a local note open.
+  const naming = appPlatform() === "tauri" && speakerNameSuggestionsEnabled() ? beginNamingPreferenceRead(tcw) : null;
   try {
-    const stored = parseWordFixes(await getSetting(tcw, WORD_FIXES_SETTING_KEY));
+    const [words, automatic] = naming ? await getSettingPair(tcw, WORD_FIXES_SETTING_KEY, SUGGEST_SPEAKER_NAMES_KEY)
+      : [await getSetting(tcw, WORD_FIXES_SETTING_KEY)];
+    if (owner === tcw) naming?.(automatic);
+    const stored = parseWordFixes(words);
     // A save made while this read was in flight is newer than what was read.
     if (owner === tcw && pending === 0 && serializeWordFixes(stored) !== serializeWordFixes(snapshot.fixes)) publish(stored);
   } catch {
+    if (owner === tcw) naming?.(undefined);
     // The list stays as it was; the next load tries again.
   }
 }

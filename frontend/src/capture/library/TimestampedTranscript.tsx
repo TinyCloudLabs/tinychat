@@ -106,16 +106,16 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
   const onSeek = useCallback((seconds: number) => { setFollowing(true); playFrom.current?.(seconds); }, []);
   const registerRow = useCallback((rowIndex: number, element: HTMLDivElement | null) => { rows.current[rowIndex] = element; }, []);
   const speakerNames = useContext(SpeakerNamesContext);
-  const renamable = speakerNames !== undefined;
+  const showSingleLabel = speakerNames !== undefined;
   const names = speakerNames?.names ?? NO_SPEAKER_NAMES;
   const transcriptRows = useMemo(() => {
     // Speakers are told apart by the name shown for them: two labels given the same name read as one speaker.
     const shown = (sentence: FirefliesSentence | undefined) => sentence === undefined ? undefined : speakerDisplayName(names, sentence.speaker_name ?? null);
     const displayNames = sentences.map(shown);
     const speakers = new Set(displayNames.filter(Boolean));
-    const firstNamedRow = renamable && speakers.size === 1 ? sentences.findIndex((sentence) => sentence.speaker_name !== null) : -1;
+    const firstNamedRow = showSingleLabel && speakers.size === 1 ? sentences.findIndex((sentence) => sentence.speaker_name !== null) : -1;
     const labels = sentences.map((sentence, rowIndex) => {
-      // A lone speaker is labelled only where the label can be tapped to rename them, on their first line.
+      // Show a lone speaker's first label when names are available or the user can rename them.
       return rowIndex === firstNamedRow || (speakers.size > 1 && displayNames[rowIndex] !== displayNames[rowIndex - 1]) ? sentence.speaker_name : null;
     });
     // Each speaker's first label as the page is read: the rows are in start order once gaps are woven in (below).
@@ -142,7 +142,7 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
       if ("rowIndex" in row) positions.set(row.rowIndex, chunk);
     });
     return { chunks, positions, labels, firstLabels };
-  }, [sentences, gaps, renamable, names]);
+  }, [sentences, gaps, showSingleLabel, names]);
 
   const [progress, setProgress] = useState({ sentences, gaps, count: 1 });
   const chunkCount = progress.sentences === sentences && progress.gaps === gaps ? progress.count : 1;

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { getSetting, getSettingsByPrefix, getThread, listThreads, setSetting } from "./threadStore";
+import { getSetting, getSettingPair, getSettingsByPrefix, getThread, listThreads, setSetting } from "./threadStore";
 import { FOREGROUND_QUIET_MS, resetLanesForTests } from "./localFirst/requestLanes";
 import { __resetStorageStatusForTests, isStorageReadOnly, reportStorageWriteSucceeded, STORAGE_FULL_SAVE_MESSAGE } from "./storageStatus";
 
@@ -102,6 +102,19 @@ async function afterForegroundQuiet(): Promise<void> {
 }
 
 describe("threads schema stays off the open's read path", () => {
+  test("a speaker opt-out arrives with word fixes in one read, even when there are no fixes", async () => {
+    const service = new SqlService();
+    service.seedSchema();
+    const tcw = cloud(service);
+    storage.set(SCHEMA_MARKER(tcw.did!), "1");
+    service.sqlite.run("INSERT INTO settings VALUES ('suggest-speaker-names', 'false')");
+    expect(await getSettingPair(tcw, "word-fixes", "suggest-speaker-names")).toEqual([null, "false"]);
+    expect(service.statements).toHaveLength(1);
+    service.sqlite.run("INSERT INTO settings VALUES ('word-fixes', 'corrections')");
+    expect(await getSettingPair(tcw, "word-fixes", "suggest-speaker-names")).toEqual(["corrections", "false"]);
+    expect(service.statements).toHaveLength(2);
+  });
+
   test("a warm open (marker present) issues no schema statement at all", async () => {
     const service = new SqlService();
     service.seedSchema();

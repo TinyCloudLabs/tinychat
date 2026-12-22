@@ -25,7 +25,8 @@ export const INVITED_BASIS = "invited";
  * Kept outside `NAMING_BASES` so an LLM reply can never forge a voiceprint basis.
  */
 export const VOICEPRINT_BASIS = "voiceprint";
-export type NamingBasis = (typeof NAMING_BASES)[number] | typeof INVITED_BASIS | typeof VOICEPRINT_BASIS;
+// Like the other non-model bases, a speaking marker cannot be asserted by a model response.
+export type NamingBasis = (typeof NAMING_BASES)[number] | typeof INVITED_BASIS | typeof VOICEPRINT_BASIS | "speaking-marker";
 
 export interface SuggestedName {
   name: string;

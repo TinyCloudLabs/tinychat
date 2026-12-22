@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { BatchResponse, StreamResponse, TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
 import { PARAKEET_110M_MODEL_ID } from "@/lib/localTranscriber";
+import { identifyLocalSpeakers } from "@/lib/speakerNaming/localSpeakers";
+import { people as participants } from "@/lib/speakerNaming/localSpeakers.fixture";
 import { saveCallNames } from "../callNames";
 import { CALL_ROSTERS_KEY, nameCallSpeakersOnThisMac, rememberCallRoster, rememberedCallRoster } from "../callSpeakersOnThisMac";
 import { getDesktopCaptureExtras, registerDesktopCaptureExtras } from "../desktopCaptureExtras";
@@ -58,9 +60,10 @@ function desktop(callNames: FakeDesktopCaptureExtrasOptions["callNames"] = { ena
 }
 
 /** A queue over one stereo note; `job()` runs its first transcription, `rerun()` a new one. */
-function queueFor(options: { model?: string; channels?: 1 | 2;
+function queueFor(options: { model?: string; channels?: 1 | 2; missingModel?: boolean; direct?: BatchResponse;
   nameCallSpeakers?: Parameters<typeof createDesktopWhisperQueue>[0]["nameCallSpeakers"] } = {}) {
   const model = options.model ?? "cohere-transcribe-2.0";
+  let selected = options.missingModel ? null : model;
   const saved: LocalTranscript[] = [];
   const note = { id: "note-1", durationMs: 60_000, channels: options.channels ?? 2, owner: null,
     options: { transcriber: "on-device" } } as unknown as VoiceNoteRecording;
@@ -72,7 +75,7 @@ function queueFor(options: { model?: string; channels?: 1 | 2;
     putTranscriptForOwner: async ({ transcript }: { transcript: LocalTranscript }) => { saved.push(structuredClone(transcript)); return { transcript }; },
   } as unknown as WebStore;
   const files = {
-    invoke: async (command: string) => command === "recorder_models_get" ? model
+    invoke: async (command: string) => command === "recorder_models_get" ? selected
       : command === "recorder_models_list" ? [{ id: model, downloaded: true }] : undefined,
   } as unknown as DesktopBridge;
   let listener: (event: TranscriptionEvent) => void = () => {};
@@ -84,6 +87,10 @@ function queueFor(options: { model?: string; channels?: 1 | 2;
     stopTranscription: async () => {},
     onTranscription: async (cb) => { listener = cb; return () => {}; },
     startLocalStt: async ({ id, model: activeModel }) => {
+      if (options.direct) {
+        listener({ type: "completed", session_id: id, mode: "direct", response: options.direct });
+        return;
+      }
       if (activeModel === PARAKEET_110M_MODEL_ID) {
         listener({ type: "completed", session_id: id, mode: "streamed", response: { metadata: { duration: 60, channels: 2 }, results: { channels: [
           { alternatives: [{ transcript: "hello", confidence: 1, words: [{ word: "hello", start: 0.5, end: 1, confidence: 1, channel: 0 }] }] },
@@ -102,7 +109,7 @@ function queueFor(options: { model?: string; channels?: 1 | 2;
     const stop = queue.subscribe(() => {
       const state = queue.snapshot().get("note-1")?.state;
       if (state === "transcribing") seenRunning = true;
-      if ((state === "done" && (seenRunning || saved.length > count)) || state === "failed") done.resolve();
+      if ((state === "done" && (seenRunning || saved.length > count)) || state === "failed" || state === "waiting_for_model") done.resolve();
     });
     await start();
     await done.promise;
@@ -114,6 +121,7 @@ function queueFor(options: { model?: string; channels?: 1 | 2;
   return {
     saved,
     job: () => settled(() => queue.noteCommitted(note)),
+    recover: () => { selected = model; return settled(() => queue.modelAvailable()); },
     rerun: (rev: number) => settled(() => queue.rerun({ id: "note-1", rev, baseRev: rev - 1, baseHash: "hash" })),
     dispose: () => queue.dispose(),
   };
@@ -140,6 +148,48 @@ describe("the Whisper job", () => {
     expect(save.speakers).toEqual(["Me", "Them 1", "Them 2"]);
     expect(JSON.stringify(transcript)).not.toContain("Alex");
     expect(JSON.stringify(transcript)).not.toContain("Dana");
+  });
+
+  test("waiting for a model keeps the same timed participant IDs even after the names move to the row", async () => {
+    const fake = desktop();
+    const immediate = queueFor();
+    const delayed = queueFor({ missingModel: true });
+    try {
+      await immediate.job();
+      localStorage.clear();
+      expect((await delayed.job())?.state).toBe("waiting_for_model");
+      expect(delayed.saved).toEqual([]);
+      rememberCallRoster("note-1", PEOPLE as never);
+      await fake.extras.callNames!.clear("note-1");
+      expect((await delayed.recover())?.state).toBe("done");
+      expect(delayed.saved[0]!.segments).toEqual(immediate.saved[0]!.segments);
+      expect(delayed.saved[0]!.segments[1]!.speakerId).toBe("call:p2");
+    } finally { immediate.dispose(); delayed.dispose(); }
+  });
+
+  test("fresh and recovered direct batches keep coarse times; only corroborated introductions name their local clusters", async () => {
+    const fake = desktop();
+    const turns = [{ start: 6, end: 21, speaker: "2" }, { start: 27, end: 43, speaker: "1" }];
+    registerDesktopCaptureExtras({ ...fake.extras, channelDiarizer: { diarizeChannel: async () => turns } });
+    const direct = { metadata: { duration: 60, channels: 2 }, results: { channels: [
+      [[0, 5], [23, 25]], [[6, 21], [27, 43]],
+    ].map((spans, channel) => ({ alternatives: [{ transcript: "first second", confidence: 1,
+      words: spans.map(([start, end], i) => ({ word: channel === 1 ? i ? "My name is Alex Example." : "I'm Dana Lee." : "Welcome.",
+        start, end, channel, confidence: 1, speaker: null })) }] })) } } as unknown as BatchResponse;
+    for (const missingModel of [false, true]) {
+      const run = queueFor({ direct, missingModel });
+      try {
+        const first = await run.job();
+        if (missingModel) expect(first?.state).toBe("waiting_for_model");
+        expect((missingModel ? await run.recover() : first)?.state).toBe("done");
+        expect(run.saved[0]!.segments.filter((line) => line.channel === 1).map((line) =>
+          [line.speaker, line.speakerId, line.timing])).toEqual([["Them 1", "local:2", "coarse"], ["Them 2", "local:1", "coarse"]]);
+        const local = run.saved[0]!;
+        expect(identifyLocalSpeakers(localTranscriptToSave(local).sentences, turns, participants, null, local.engine)).toMatchObject({
+          "Them 1": { name: "Dana Lee", basis: "self-introduction" }, "Them 2": { name: "Alex Example", basis: "self-introduction" },
+        });
+      } finally { run.dispose(); }
+    }
   });
 
   test("a new transcript of the same recording gets the same labels after the names have left this Mac", async () => {
