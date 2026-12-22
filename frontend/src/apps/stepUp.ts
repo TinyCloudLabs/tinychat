@@ -3,7 +3,6 @@
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { connectWallet } from "@tinyboilerplate/client";
 import { APP_NAME } from "../lib/homeSite";
-import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
 import type { renewedSessionEndMs } from "../lib/renewalReceipt";
 import { bindRuntimeSigner, isOwnerDecline, ownerMessageSigner, requestPermissionsDeclared, type OpenKeySignerConnection } from "../lib/openKeySigner";
 import { revokeWithOwnerSignature } from "../lib/ownerSignedRevoke";
@@ -33,7 +32,7 @@ async function connectOwner(
     const current = tcw.session();
     return current?.address.toLowerCase() === owner && current.chainId === chainId && current.sessionKey === sessionKey;
   };
-  const connected = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
+  const connected = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so" });
   if (connected.address.toLowerCase() !== owner || !sameSession()) throw new Error("one_apps_owner_changed");
   return { connected, sameSession };
 }

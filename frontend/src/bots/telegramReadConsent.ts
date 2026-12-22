@@ -3,7 +3,6 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { connectWallet } from "@tinyboilerplate/client";
 import { APP_NAME } from "../lib/homeSite";
-import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
 import { ephemeralAgentSdkConfig, serializePortableDelegation, toPortableDelegation } from "../lib/agentDelegation";
 import { readAreaPermissions } from "./trustbotReadAreas";
 import { BOT_GRANT_MAX_LIFETIME_MS } from "./botGrantLifetime";
@@ -16,7 +15,7 @@ export async function mintTelegramReadGrant(owner: TinyCloudWeb, serviceDid: str
     const session = owner.session();
     return session?.address.toLowerCase() === original.address.toLowerCase() && session.sessionKey === original.sessionKey;
   };
-  const connected = await connectWallet({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
+  const connected = await connectWallet({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so" });
   if (!sameOwnerSession() || connected.address.toLowerCase() !== original.address.toLowerCase()) throw new Error("read_session_changed");
   // The SDK touches HTMLElement at module load; keep this browser-only initialization lazy.
   const { TinyCloudWeb, BrowserSessionStorage } = await import("@tinycloud/web-sdk");

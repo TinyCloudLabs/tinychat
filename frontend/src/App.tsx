@@ -59,7 +59,6 @@ import {
   webSignOutPendingAddress,
   webSignOutPendingKeepsUnsentWork,
 } from "./lib/sessionSignOutFence";
-import { openkeyPasskeysSupported } from "./lib/openkeyPasskeys";
 import { useVisualViewportFit } from "./lib/useVisualViewport";
 import { voiceprintNamingEnabled } from "./lib/speakerNaming/voiceprintFeature";
 import type { VoiceprintMatcher } from "./lib/speakerNaming/voiceprintCascade";
@@ -342,7 +341,7 @@ export function App() {
     const signedOut = () => signOutInFlightRef.current || sessionEpochRef.current !== epoch;
     const { webSignInRenewal } = await import("./lib/renewalReceipt");
     const result = await reauthorizeHome({
-      connect: () => connectWallet({ appName: APP_NAME, host: OPENKEY_HOST, passkeysSupported: openkeyPasskeysSupported() }),
+      connect: () => connectWallet({ appName: APP_NAME, host: OPENKEY_HOST }),
       prefetch: createWebSignInPrefetch(BACKEND_URL, { requestNonce }),
       createTcw: createTinyCloudWeb,
       renewalSignIn: webSignInRenewal,
@@ -1401,7 +1400,6 @@ export function App() {
       const { address: connectedAddress, openkey, web3Provider } = await connectWallet({
         appName: APP_NAME,
         host: OPENKEY_HOST,
-        passkeysSupported: openkeyPasskeysSupported(),
       });
       openkeyRef.current = openkey;
       setAddress(connectedAddress);
@@ -1659,7 +1657,6 @@ export function App() {
         void signOutOpenKeySession(openKeyClient, () => new OpenKey({
           appName: APP_NAME,
           host: OPENKEY_HOST,
-          passkeysSupported: openkeyPasskeysSupported(),
         })).then((outcome) => {
           if (sessionEpochRef.current !== epoch || sessionStoreRef.current.hasSession()) return;
           if (outcome.status === "cancelled" || outcome.status === "unverified" || outcome.status === "remote-unavailable") {

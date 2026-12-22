@@ -11,7 +11,6 @@ import {
   verifyLocationRecordV2,
   type LocationRecordV2,
 } from "@tinycloud/sdk-core";
-import { openkeyPasskeysSupported } from "../openkeyPasskeys";
 import { isNativeOpenKeySession } from "../openkeyNative";
 import { logSession } from "../debugLog";
 
@@ -486,7 +485,6 @@ export function createRegistryEditorAdapter(options: {
     client = new OpenKey({
       host: openkeyHost,
       appName: options.appName ?? "TinyCloud One",
-      passkeysSupported: openkeyPasskeysSupported(),
     });
   }
 

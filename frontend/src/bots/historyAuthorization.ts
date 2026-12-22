@@ -3,7 +3,6 @@ import type { ClientSession, TinyCloudWeb, PermissionEntry } from "@tinycloud/we
 import { connectWallet } from "@tinyboilerplate/client";
 import { SECRET_STEP_UP_DEFAULT_MS } from "@tinyboilerplate/core";
 import { APP_NAME } from "../lib/homeSite";
-import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
 import { bindRuntimeSigner, requestPermissionsDeclared } from "../lib/openKeySigner";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import {
@@ -76,7 +75,7 @@ export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSessi
     onApproval?.(true);
     try {
       if (declared === undefined) {
-        const wallet = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
+        const wallet = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so" });
         if (wallet.address.toLowerCase() !== owner || !isCurrentHistorySession(tcw, session)) throw new Error("history_owner_changed");
         // The session or its renewal can expire while the owner connects.
         remainingMs = remainingAuthorityMs();
