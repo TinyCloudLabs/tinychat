@@ -120,14 +120,30 @@ export interface CallNames {
 }
 
 let registered: DesktopCaptureExtras | null = null;
+const listeners = new Set<() => void>();
 
 /** The desktop app's implementation, or null where nothing has registered one (web, phone, a build without it). */
 export function getDesktopCaptureExtras(): DesktopCaptureExtras | null {
   return registered;
 }
 
+/** Subscribes to registration changes of the desktop capture extras. */
+export function subscribeDesktopCaptureExtras(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function registerDesktopCaptureExtras(
   extras: DesktopCaptureExtras | null,
 ): void {
   registered = extras;
+  for (const listener of [...listeners]) {
+    try {
+      listener();
+    } catch (error) {
+      console.error("[DesktopCaptureExtras] A listener failed", error);
+    }
+  }
 }
