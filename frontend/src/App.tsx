@@ -126,6 +126,7 @@ import { homeFeedSourceFor, settleHeldAnswersForSignOut, SIGN_OUT_FLUSH_MS } fro
 import { HomeEntryGate } from "./home/HomeEntryGate";
 import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore";
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
+import { LocalModelOfferPill } from "./capture/recorder/LocalModelOfferPill";
 import { RecorderProvider, recorderActive, useOptionalRecorder } from "./capture/recorder/RecorderProvider";
 import { RecorderShell } from "./capture/recorder/RecorderShell";
 import { TinyCloudButtonSync } from "./chat/TinyCloudButtonSync";
@@ -2287,6 +2288,7 @@ export function App() {
         </div>
       )}
     </div>
+    <LocalModelOfferPill enabled={voiceNotesInApp && !LOCAL_VALIDATION} signedOut={!isReady} />
     </RecorderProvider>
     </HomeFeatureAccessContext.Provider>
   );

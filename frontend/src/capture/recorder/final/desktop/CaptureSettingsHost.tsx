@@ -2,7 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useRef, useState } from "react";
 import { useSoftTheme } from "@/capture/home/softTheme";
 import { withDeadline } from "@/lib/abortTimeout";
-import { onOpenCaptureSettings, type SettingsTarget } from "./openCaptureSettings";
+import { onOpenCaptureSettings, setCaptureSettingsOpen, type SettingsTarget } from "./openCaptureSettings";
 import { shellAudioInputs } from "../useAudioInputs";
 import { trapTab } from "../focusTrap";
 import type * as SettingsModule from "./CaptureSettings";
@@ -15,6 +15,10 @@ export function CaptureSettingsHost({ platform }: { platform: "tauri" | "web" })
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setTarget(next);
   }), []);
+  useEffect(() => {
+    setCaptureSettingsOpen(target !== null);
+    return () => setCaptureSettingsOpen(false);
+  }, [target]);
   if (!target) return null;
   return <Dialog.Root open onOpenChange={(open) => { if (!open) setTarget(null); }}>
     <Dialog.Portal container={document.body}>
