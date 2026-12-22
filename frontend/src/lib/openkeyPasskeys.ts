@@ -9,14 +9,10 @@ export interface OpenKeyPasskeyEnv {
 }
 
 /**
- * Whether OpenKey may offer passkeys in this shell.
- *
- * Intentional behavior: desktop shells and runtimes where WebAuthn passkeys are
- * unavailable — ad-hoc-signed Tauri/WKWebView (`__TAURI_INTERNALS__`), Electron
- * desktop runtimes, or environments missing WebAuthn APIs (`PublicKeyCredential`
- * or `navigator.credentials.get`) — open OpenKey with `passkeysSupported: false`
- * so sign-in and authorization approvals proceed using the authenticated session
- * without an extra passkey prompt. Standard web and mobile browsers keep passkeys.
+ * Whether this app's own text may mention a passkey: false in the Tauri desktop
+ * app, in Electron, and where the WebAuthn APIs (`PublicKeyCredential` or
+ * `navigator.credentials.get`) are missing. It only chooses words. OpenKey's
+ * screens decide for themselves which ways to sign in and confirm they offer.
  */
 export function openkeyPasskeysSupported(env?: OpenKeyPasskeyEnv): boolean {
   const hasTauriInternals = env?.hasTauriInternals

@@ -13,7 +13,6 @@
 // reuses the already-loaded browser copy only when the real courier needs it.
 import type { Config as TinyCloudWebSdkConfig, Delegation, Manifest, PermissionEntry, PortableDelegation, TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { ConnectWalletResult } from "@tinyboilerplate/client";
-import { openkeyPasskeysSupported } from "./openkeyPasskeys.js";
 import { sdkUiPlatform } from "./platform";
 import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 import { localValidationEnabled, prepareLocalSignIn } from "./localValidation";
@@ -184,7 +183,7 @@ export interface FreshSignInMintOptions {
   /** The signed-in app session's owner address (`tcw.address()`). The key picked in OpenKey must match it. */
   sessionAddress: string | null | undefined;
   /** Test-only seam: override the OpenKey connect step. */
-  _connect?: (config: { appName: string; host: string; passkeysSupported: boolean }) => Promise<Pick<ConnectWalletResult, "address" | "web3Provider">>;
+  _connect?: (config: { appName: string; host: string }) => Promise<Pick<ConnectWalletResult, "address" | "web3Provider">>;
 }
 
 /** The key picked in the Connect-agent OpenKey prompt is not the signed-in owner's key. */
@@ -221,7 +220,6 @@ async function connectSessionOwner(options: FreshSignInMintOptions): Promise<Con
   const { address, web3Provider } = await connect({
     appName: options.appName,
     host: options.openkeyHost,
-    passkeysSupported: openkeyPasskeysSupported(),
   });
   assertAgentOwner(options.sessionAddress, address);
   return web3Provider;
