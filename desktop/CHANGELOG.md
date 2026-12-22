@@ -1,5 +1,11 @@
 # exo-desktop
 
+## 0.34.2-beta.0
+
+### Patch Changes
+
+- 424434a: Mac Local recordings can now suggest speaker names on this Mac from speaking indicators or clear self-introductions corroborated by names captured in the call. Review the evidence, use a name, correct it or dismiss it. Local transcription no longer loses available speaker names when a model becomes ready or a note is opened offline.
+
 ## 0.34.1
 
 No changes in this release.
