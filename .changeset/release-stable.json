@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "exo-desktop": "0.34.1",
+    "@tinychat/frontend": "0.34.1"
+  },
+  "changesets": [
+    ".changeset/pre/bump-sdks-peers.md",
+    ".changeset/pre/local-model-floating-pill.md"
+  ]
+}
