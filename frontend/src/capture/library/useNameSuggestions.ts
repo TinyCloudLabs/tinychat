@@ -18,7 +18,8 @@ export interface NameSuggestionsController {
   /** Stored label -> the name suggested for it, for the labels that show a suggestion now. */
   names: ShownNameSuggestions;
   dismiss: (label: string) => void;
-  /** The menu's "Suggest names"; null on a note whose speakers cannot be named (an on-device or pasted transcript). */
+  local?: { status: "idle" | "checking" | "disabled" | "unavailable" | "failed" | "done" | "named"; saveError: boolean };
+  /** The menu's "Suggest names"; null while checking or when naming isn't offered. */
   suggest: (() => void) | null;
 }
 
@@ -44,9 +45,11 @@ export function useNameSuggestions(options: {
   overrides: SpeakerNames | undefined;
   /** The transcript's sentences as stored (their labels before any rename); without them no invitee is suggested. */
   sentences?: readonly FirefliesSentence[] | null;
+  /** Local notes have a separate, entirely on-device suggestion path. */
+  local?: boolean;
 }): NameSuggestionsController | undefined {
   const { tcw, row, metadata, overrides, sentences } = options;
-  const naming = speakerNameSuggestionsEnabled() ? options.naming : undefined;
+  const naming = !options.local && speakerNameSuggestionsEnabled() ? options.naming : undefined;
   const sourceId = row?.sourceId ?? null;
   const hash = currentNameSuggestions(metadata)?.hash ?? null;
   // A dismissal belongs to one note's suggestions for one transcript; under another key it is forgotten.
@@ -58,16 +61,16 @@ export function useNameSuggestions(options: {
 
   const [calendarOwner, setCalendarOwner] = useState<string | null>(null);
   useEffect(() => {
-    if (!calendarLinkingEnabled()) return;
+    if (options.local || !calendarLinkingEnabled()) return;
     let alive = true;
     void readCalendarOwnerName(tcw).then((name) => { if (alive) setCalendarOwner(name); });
     return () => { alive = false; };
-  }, [tcw]);
+  }, [tcw, options.local]);
 
   // The invitee the note's calendar link suggests, with the event it is of.
   // Passes already-confirmed remote overrides and non-dismissed voiceprint suggestions so N-1 group elimination works live.
   const invited = useMemo(() => {
-    if (!calendarLinkingEnabled() || !sentences || metadata === null || typeof metadata !== "object") return null;
+    if (options.local || !calendarLinkingEnabled() || !sentences || metadata === null || typeof metadata !== "object") return null;
     const link = parseCalendarLink((metadata as Record<string, unknown>)[CALENDAR_LINK_KEY]);
     const selfNames = [overrides?.Me, overrides?.You, calendarOwner].filter((name): name is string => Boolean(name));
     const knownSpeakers: Record<string, string> = {};
@@ -86,7 +89,7 @@ export function useNameSuggestions(options: {
     }
     const found = inviteeSuggestion(link, readCallParticipants(metadata), sentences, selfNames, knownSpeakers);
     return found === null || link?.event_id === undefined ? null : { ...found, eventId: link.event_id };
-  }, [metadata, overrides, calendarOwner, sentences, dismissed]);
+  }, [metadata, overrides, calendarOwner, sentences, dismissed, options.local]);
   // Its dismissal belongs to one note linked to one event.
   const invitedKey = row !== null && invited !== null ? `${row.id}\n${invited.eventId}` : null;
   const [invitedLocal, setInvitedLocal] = useState<{ key: string; labels: ReadonlySet<string> } | null>(null);

@@ -129,6 +129,23 @@ test("a three-person call only on this Mac shows each Them N's name, marked Sugg
   expect([...document.querySelectorAll('[data-testid="speaker-choices"] button')].map((el) => el.textContent)).toEqual(["Dana Lee"]);
 });
 
+test("a completed local edit does not freeze the suggestions before participant IDs arrive", async () => {
+  const { ledger } = onThisMac();
+  desktop();
+  await mount(offline, LOCAL, sentences.slice(0, 1));
+  await openLabel("Me");
+  await type("Confirmed Example");
+  await submit();
+  expect(ledger().speakerNames).toEqual({ Me: "Confirmed Example" });
+  await act(async () => root!.render(<Probe tcw={offline} {...LOCAL} lines={sentences} />));
+  expect(labels()).toEqual(["Confirmed Example", "Alex Example", "Dana Lee", "Confirmed Example", "Alex Example"]);
+  expect(suggested()).toBe("Them 1,Them 2");
+  await act(async () => root!.render(<Probe tcw={offline} {...LOCAL}
+    lines={sentences.map((line) => ({ ...line, speaker_id: "local:1" }))} />));
+  expect(labels()).toEqual(["Confirmed Example", "Them 1", "Them 2", "Confirmed Example", "Them 1"]);
+  expect(marks()).toBe(0);
+});
+
 test("renaming one label ends its suggestion only; Undo and Go back act on that label", async () => {
   const mac = onThisMac();
   desktop();

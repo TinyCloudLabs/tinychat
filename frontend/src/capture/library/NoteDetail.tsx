@@ -33,6 +33,8 @@ import type { NamingRunner } from "@/lib/speakerNaming/namingRunner";
 import type { CalendarLinkRunner } from "@/lib/calendarLink/linkRunner";
 import { applySpeakerNames } from "./speakerNames";
 import { useNameSuggestions } from "./useNameSuggestions";
+import { useMacSpeakerSuggestions } from "./useMacSpeakerSuggestions";
+import { macTranscriptEngine } from "@/lib/speakerNaming/localSpeakers";
 import { useCalendarLink } from "./useCalendarLink";
 import { useSpeakerNames } from "./useSpeakerNames";
 import { callSpeakerLabels } from "./callParticipants";
@@ -186,9 +188,13 @@ export function NoteDetail(props: {
   useEffect(() => {
     if (!localId || !captureEngineAvailable()) return;
     let active = true;
-    const read = () => { void readLocalTranscript(localId).then((result) => {
-      if (active) setLocal({ id: localId, ...result });
-    }); };
+    let latest = 0;
+    const read = () => {
+      const version = ++latest;
+      void readLocalTranscript(localId).then((result) => {
+        if (active && latest === version) setLocal({ id: localId, ...result });
+      });
+    };
     read();
     const stopWhisper = appPlatform() === "tauri"
       ? getDesktopWhisperQueue()?.onDone((id) => { if (id === localId) read(); }) : undefined;
@@ -211,15 +217,16 @@ export function NoteDetail(props: {
 
   const selectedTranscript = reads.transcript;
   const remoteTranscript = selectedTranscript?.transcript;
-  const storedSentences = useMemo(
-    () => {
-      if (remoteTranscript?.status === "ok" && remoteTranscript.sentences.length > 0) return remoteTranscript.sentences;
-      if (reads.metadata?.status === "ok" && reads.metadata.metadata.transcription_outcome === "no_speech") return null;
-      const saved = local?.id === localId && local.transcript?.outcome === "transcribed" ? localTranscriptToSave(local.transcript) : null;
-      return saved && saved.sentences.length > 0 ? saved.sentences : null;
-    },
-    [remoteTranscript, reads.metadata, local, localId],
-  );
+  const metadata = reads.metadata?.status === "ok" ? reads.metadata.metadata : null;
+  const device = local?.id === localId && local.transcript?.outcome === "transcribed" && metadata?.transcription_outcome !== "no_speech"
+    ? local.transcript : null;
+  // Match Transcript's choice during a local replacement, even while the previous body is still cached.
+  const stored = remoteTranscript?.status === "ok" && remoteTranscript.sentences.length > 0
+    && !(device && props.activityView?.input?.transcript.onDevice?.sync?.state === "syncing") ? remoteTranscript.sentences : null;
+  const storedSentences = useMemo(() => stored ?? (device ? localTranscriptToSave(device).sentences : null), [stored, device]);
+  const engine = stored ? selectedTranscript?.provenance?.engine ?? metadata?.transcription_engine : device?.engine ?? metadata?.transcription_engine;
+  const macNote = (props.platform ?? appPlatform()) === "tauri" && !!localId && metadata?.capture !== "pasted";
+  const onMac = macNote && macTranscriptEngine(engine);
   // The copy actions carry the user's word fixes (TC-2199), as the page shows them.
   const sentences = useWordFixedSentences(storedSentences);
   const applyWordFixes = useWordFixApplier();
@@ -241,7 +248,11 @@ export function NoteDetail(props: {
       && reads.metadata?.status === "failed" ? item : null,
   });
   const names = speakerNames?.names;
-  const nameSuggestions = useNameSuggestions({
+  const localSuggestions = useMacSpeakerSuggestions({
+    tcw: props.tcw, did: props.tcw.did ?? null, id: onMac ? localId : null, engine, metadata, lines: storedSentences, overrides: names,
+  });
+  const remoteSuggestions = useNameSuggestions({
+    local: onMac || (macNote && !engine),
     tcw: props.tcw,
     naming: props.naming,
     row: item !== null && !item.onPhone && item.source === VOICE_NOTE_SOURCE && reads.metadata?.status === "ok" ? item : null,
@@ -317,7 +328,7 @@ export function NoteDetail(props: {
         onDeleteGranola={deleteSource === "granola" && deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
         onDeleteSource={deleteSource && deleteSource !== "granola" && deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
         speakerNames={speakerNames}
-        nameSuggestions={nameSuggestions}
+        nameSuggestions={onMac ? localSuggestions : remoteSuggestions}
         calendarLink={calendarLink}
       />
       {/* The visible list: a capture already inside a combined meeting is never offered for a new combine. */}

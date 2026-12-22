@@ -5,12 +5,12 @@ import { listsSpeakerName, withSpeakerChoice } from "./callParticipants";
 import { MAX_SPEAKER_NAME_LENGTH, speakerDisplayName } from "./speakerNames";
 import { isCallPersonLabel, OTHER_SIDE_LABELS, OWN_SIDE_LABELS, SPEAKER_NAMES_COPY as COPY } from "./speakerNamesCopy";
 import type { NameSuggestionsController } from "./useNameSuggestions";
-import type { SpeakerNamesController } from "./useSpeakerNames";
+import type { SpeakerNamesController, SpeakerNamesDisplay } from "./useSpeakerNames";
 import { OpenKeyAuthRequiredError } from "@/lib/speakerNaming/voiceprintDelegationStore";
 import { copyText } from "@/lib/copyText";
 
-/** The open note's speaker names; absent where a note's names can't be saved, and labels then stay plain text. */
-export const SpeakerNamesContext = createContext<SpeakerNamesController | undefined>(undefined);
+/** The offline recorder can show names without offering edits. */
+export const SpeakerNamesContext = createContext<SpeakerNamesDisplay | SpeakerNamesController | undefined>(undefined);
 /** The open note's suggested names; absent where there are none to show (another kind of note, or suggestions off). */
 export const NameSuggestionsContext = createContext<NameSuggestionsController | undefined>(undefined);
 
@@ -50,6 +50,13 @@ export function SpeakerLabel(props: { original: string; firstOfSpeaker?: boolean
   const className = props.className ?? LABEL_CLASS;
   if (speakers === undefined) return <p className={className}>{props.original}</p>;
   const shown = speakerDisplayName(speakers.names, props.original);
+  const suggested = speakers.suggested.has(props.original);
+  const badge = suggested && <span data-testid="speaker-suggested"
+    className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs font-normal text-muted-foreground">
+    {speakers.voiceprintLabels?.has(props.original) ? COPY.basis.voiceprint : COPY.suggested}
+  </span>;
+  const labelClass = suggested ? `${className} flex flex-wrap items-center gap-x-2` : className;
+  if (!("rename" in speakers)) return <p className={labelClass}>{shown}{badge}</p>;
   const renamed = shown !== props.original;
   const suggestion = !renamed && suggestions !== undefined && Object.hasOwn(suggestions.names, props.original)
     ? suggestions.names[props.original] : undefined;
@@ -63,14 +70,7 @@ export function SpeakerLabel(props: { original: string; firstOfSpeaker?: boolean
     if (!props.firstOfSpeaker || suggestion === undefined || suggestions === undefined) {
       // A name the app suggested is marked until it is kept (Save unchanged) or changed. Such a name is in the
       // note's names, so its label never also asks about a name a model suggested.
-      const suggested = speakers.suggested.has(props.original);
-      return <p className={suggested ? `${className} flex flex-wrap items-center gap-x-2` : className}>
-        {label}
-        {suggested && <span data-testid="speaker-suggested"
-          className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs font-normal text-muted-foreground">
-          {speakers.voiceprintLabels?.has(props.original) ? COPY.basis.voiceprint : COPY.suggested}
-        </span>}
-      </p>;
+      return <p className={labelClass}>{label}{badge}</p>;
     }
     return <div className={className} data-testid="speaker-suggestion">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -78,7 +78,7 @@ export function SpeakerLabel(props: { original: string; firstOfSpeaker?: boolean
         <button type="button" data-testid="speaker-suggestion-name" aria-expanded={evidenceOpen} aria-controls={evidenceOpen ? evidenceId : undefined}
           onClick={() => setEvidenceOpen((opened) => !opened)}
           className="inline-flex min-h-11 items-center rounded-sm px-1 text-left font-semibold text-foreground underline decoration-dotted underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:fine)]:min-h-0">
-          <span className="sr-only">{COPY.suggestedName} </span>{COPY.suggestion(suggestion.name)}
+          <span className={suggestions.local ? "mr-1 text-meta font-normal" : "sr-only"}>{COPY.suggestedName} </span>{COPY.suggestion(suggestion.name)}
         </button>
         {/* The two answers stay side by side when a narrow screen wraps the line. */}
         <span className="inline-flex items-center gap-x-1">
@@ -89,7 +89,8 @@ export function SpeakerLabel(props: { original: string; firstOfSpeaker?: boolean
         </span>
       </div>
       {evidenceOpen && <p id={evidenceId} data-testid="speaker-suggestion-evidence" className="break-words py-1 font-normal">
-        {COPY.basis[suggestion.basis]}{suggestion.quote !== "" && <> {COPY.quote(suggestion.quote)}</>}
+        {suggestions.local && suggestion.basis === "self-introduction" ? "This speaker introduced themselves with a name in the call window:" : COPY.basis[suggestion.basis]}
+        {suggestion.quote !== "" && <> {COPY.quote(suggestion.quote)}</>}
       </p>}
     </div>;
   }
@@ -108,7 +109,11 @@ export function SpeakerLabel(props: { original: string; firstOfSpeaker?: boolean
     <Button type="submit" size="sm">{COPY.save}</Button>
     <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>{COPY.cancel}</Button>
     {renamed && <Button type="button" size="sm" variant="ghost"
-      onClick={() => { speakers.rename(props.original, ""); setEditing(false); }}>{COPY.reset(props.original)}</Button>}
+      onClick={() => {
+        if (suggestions?.local) suggestions.dismiss(props.original);
+        speakers.rename(props.original, "");
+        setEditing(false);
+      }}>{COPY.reset(props.original)}</Button>}
     {choices.length > 0 && <div role="group" aria-label={COPY.choices} data-testid="speaker-choices" className="flex basis-full flex-wrap gap-2">
       {choices.map((name) => <Button key={name} type="button" size="sm" variant="outline" onClick={() => choose(name)}
         className="h-auto min-h-[var(--tc-control-height-sm)] max-w-full whitespace-normal break-words py-1 text-left">{name}</Button>)}
@@ -120,13 +125,34 @@ export function SpeakerLabel(props: { original: string; firstOfSpeaker?: boolean
 export function SpeakerNamesStatus() {
   const speakers = useContext(SpeakerNamesContext);
   const suggestions = useContext(NameSuggestionsContext);
-  if (speakers === undefined) return null;
   const offered = Object.entries(suggestions?.names ?? {});
-  const useAll = offered.length >= 2 && <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground" data-testid="speaker-suggestions-all">
+  const editable = speakers !== undefined && "rename" in speakers;
+  const local = suggestions?.local;
+  const localStatus = local && local.status !== "named" && <div role="status" className="text-meta text-muted-foreground" data-testid="local-speaker-status">
+    {local.status === "checking" ? "Checking speaker names on this Mac…"
+      : local.status === "disabled" ? "For future calls, enable Names in the call and allow Accessibility."
+      : local.status === "unavailable" ? "This Mac needs the original recording, local speaker model and names captured during the call."
+      : local.status === "failed" ? "Couldn’t check names on this Mac."
+      : local.status === "idle" ? "Automatic naming is off or its setting is unavailable."
+      : !offered.length ? "No more reliable matches on this Mac."
+      : editable ? "Select a suggestion to see why. Use saves the name with the note, including when it syncs."
+      : "Suggested on this Mac:"}
+    {local.status !== "checking" && (editable ? " Select a speaker label to edit it." : " Reconnect to save or correct names.")}
+    {!editable && offered.map(([label, suggestion]) => <p key={label}>
+      {label}: {suggestion.name} · {COPY.basis[suggestion.basis]} {suggestion.quote}
+      <Button type="button" size="sm" variant="ghost" aria-label={COPY.dismissFor(suggestion.name, label)}
+        onClick={() => suggestions.dismiss(label)}>{COPY.dismiss}</Button>
+    </p>)}
+    {suggestions.suggest && local.status !== "done" && local.status !== "disabled" &&
+      <Button type="button" size="sm" variant="outline" className="ml-2" onClick={suggestions.suggest}>{local.status === "idle" ? COPY.suggestLocal : "Try again"}</Button>}
+    {local.saveError && <p role="alert">Couldn’t keep this dismissal after closing the note.</p>}
+  </div>;
+  if (!editable) return localStatus ?? null;
+  const useAll = localStatus ?? (offered.length >= 2 && <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground" data-testid="speaker-suggestions-all">
     <span>{COPY.suggestionsFound(offered.length)}</span>
     <Button type="button" size="sm" variant="outline" data-testid="speaker-suggestions-use-all"
       onClick={() => { for (const [label, suggestion] of offered) speakers.rename(label, suggestion.name); }}>{COPY.useAll}</Button>
-  </div>;
+  </div>);
   if (speakers.failed) return <>{useAll}<p role="alert" className="text-meta text-destructive" data-testid="speaker-rename-failed">{COPY.failed}</p></>;
   const { change } = speakers;
   if (change === null) return useAll || null;

@@ -16,7 +16,11 @@ import { getDesktopWhisperQueue } from "@/lib/voiceNotes/desktop/desktopWhisper"
 import { copyText } from "@/lib/copyText";
 import { withDeadline } from "@/lib/abortTimeout";
 import { onDeviceQueuePlace } from "@/lib/voiceNotes/onDeviceQueue";
-import { VoiceNotes, type LocalTranscript } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { VoiceNotes, type LocalTranscript, type VoiceNoteRecording } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { localTranscriptToSave } from "@/lib/voiceNotes/voiceNoteStore";
+import { useDeviceSpeakerNames } from "./library/useSpeakerNames";
+import { applySpeakerNames, NO_SPEAKER_NAMES } from "./library/speakerNames";
+import { useMacSpeakerSuggestions } from "./library/useMacSpeakerSuggestions";
 import { isAppleSpeech, isBackgroundPaused, isOnDeviceReady, OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
 import { onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
 import { useLocalNotes } from "./local/useLocalNotes";
@@ -156,7 +160,7 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
   </div>;
   return <SoftHomeProvider enabled={soft} issues={recorder.captureIssues} onDismissIssue={recorder.dismissCaptureIssue}>
     <div className={`h-full min-h-0 ${soft ? "soft-skin soft-home" : ""}`} data-testid="capture-surface">
-      {detail ? <DeviceNoteDetail key={selected?.id} id={selected?.id ?? null} item={noteItem} activityView={selected ? activityViews.get(selected.id) : undefined} platform={platform} activity={activity} transcription={did !== null ? recorder.transcription : undefined} onTranscriptionMethodChanged={() => void refresh()} onBack={() => navigate(PATHS.library)} /> : library ?
+      {detail ? <DeviceNoteDetail key={selected?.id} note={selected} did={did} item={noteItem} activityView={selected ? activityViews.get(selected.id) : undefined} platform={platform} activity={activity} transcription={did !== null ? recorder.transcription : undefined} onTranscriptionMethodChanged={() => void refresh()} onBack={() => navigate(PATHS.library)} /> : library ?
         <div className="h-full overflow-y-auto" data-scroll-root>
           <PageHeader title="Library" back={() => navigate(PATHS.capture)} className="mx-auto w-full max-w-2xl px-4" trailing={activity} />
           <div className="mx-auto w-full max-w-2xl space-y-4 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2">
@@ -201,7 +205,12 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
   </SoftHomeProvider>;
 }
 
-function DeviceNoteDetail({ id, item, onBack, activityView, platform, activity, transcription, onTranscriptionMethodChanged }: { id: string | null; item: ReturnType<typeof onPhoneItem> | null; onBack: () => void; activityView?: NotePipelineView; platform: "ios" | "android" | "tauri" | "web"; activity: React.ReactNode; transcription?: ReturnType<typeof useRecorder>["transcription"]; onTranscriptionMethodChanged?: () => void }) {
+function DeviceNoteDetail({ note, did, item, onBack, activityView, platform, activity, transcription, onTranscriptionMethodChanged }: {
+  note: VoiceNoteRecording | undefined; did: string | null; item: ReturnType<typeof onPhoneItem> | null;
+  onBack: () => void; activityView?: NotePipelineView; platform: "ios" | "android" | "tauri" | "web";
+  activity: React.ReactNode; transcription?: ReturnType<typeof useRecorder>["transcription"]; onTranscriptionMethodChanged?: () => void;
+}) {
+  const id = note?.id;
   const [transcript, setTranscript] = useState<LocalTranscript | null | undefined>(undefined);
   const [readFailed, setReadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -213,23 +222,31 @@ function DeviceNoteDetail({ id, item, onBack, activityView, platform, activity, 
     setReadFailed(false);
     setTranscript(undefined);
     void withDeadline(15000, () => VoiceNotes.getTranscript({ id })).then(
-      (result) => { if (live) setTranscript(result.transcript); },
+      (result) => { if (live) setTranscript(result.transcript?.noteId === id ? result.transcript : null); },
       () => { if (live) setReadFailed(true); },
     );
     return () => { live = false; };
   }, [id, attempt, done]);
   const applyWordFixes = useWordFixApplier();
-  const sentences = transcript?.segments.map((segment, index) => ({
-    index, speaker_name: segment.speaker, text: segment.text, start_time: segment.start / 1000, end_time: segment.end / 1000,
-  }));
+  const sentences = useMemo(() => transcript ? localTranscriptToSave(transcript).sentences : undefined, [transcript]);
+  // Once a row exists, its names can supersede the ledger, including resets. Never revive that older copy.
+  const localOwner = platform === "tauri" && did && note?.owner === did && !note.ownerUnknown
+    && note.ledger?.audio.state !== "saved" && !note.ledger?.audio.rowId
+    && transcript?.transcriber === "on-device" && !transcript.rerunBase;
+  const speakerNames = useDeviceSpeakerNames(localOwner ? note : null, sentences);
+  // No authenticated settings snapshot here: an owned offline note can be checked explicitly.
+  const suggestions = useMacSpeakerSuggestions({ tcw: null, did, id: localOwner ? note.id : null, engine: transcript?.engine,
+    metadata: null, lines: sentences, overrides: speakerNames?.names ?? NO_SPEAKER_NAMES });
   const copy = async (timed: boolean) => {
     if (!sentences) return;
     const fixed = applyWordFixesToSentences(sentences, applyWordFixes);
-    setCopyState(await copyText(timed ? transcriptWithTimestamps(fixed) : fixed.map((part) => part.text).join("\n")) ? "copied" : "failed");
+    const text = timed ? transcriptWithTimestamps(speakerNames ? applySpeakerNames(fixed, speakerNames.names) : fixed)
+      : fixed.map((part) => part.text).join("\n");
+    setCopyState(await copyText(text) ? "copied" : "failed");
   };
   const retry = () => setAttempt((n) => n + 1);
   return <div className="h-full overflow-y-auto" data-scroll-root>
-    <NoteDetailView item={item} listStatus="ready" metadata={{ status: "absent" }}
+    <NoteDetailView item={item} listStatus="ready" metadata={{ status: "absent" }} speakerNames={speakerNames} nameSuggestions={suggestions}
       transcript={readFailed ? { status: "failed" } : transcript === undefined ? undefined : sentences ? { status: "ok", sentences } : { status: "absent" }}
       audio={id ? { localUrl: async () => Capacitor.convertFileSrc((await VoiceNotes.localAudioUrl({ id })).url) } : null}
       copyState={copyState} onCopy={() => void copy(false)} onCopyWithTimestamps={() => void copy(true)}

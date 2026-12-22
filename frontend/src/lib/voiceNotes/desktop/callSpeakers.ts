@@ -329,6 +329,8 @@ export function assignCallSpeakers(input: {
   timeline: unknown;
   roster: CallRoster | null;
   rules?: typeof CALL_SPEAKER_RULES;
+  /** Independent diarizer turns need positive speech evidence, never a lingering active border. */
+  strictMeter?: boolean;
 }): CallSpeakersResult {
   const rules = input.rules ?? CALL_SPEAKER_RULES;
   const unchanged: CallSpeakersResult = { segments: input.segments, assigned: 0, delaysMs: [] };
@@ -374,6 +376,7 @@ export function assignCallSpeakers(input: {
 
   const speaking = new Map(candidates.map((id) => [id, audio.inAudio(timeline.people.get(id)!.speaking)]));
   const markerOn = union([...speaking.values()]);
+  const selfSpeaking = input.strictMeter ? audio.inAudio(timeline.selfSpeaking) : [];
   const hidden = audio.inAudio(timeline.hidden);
   // Remote speech with no marker for 10 s or more was not seen, whatever the "seen" spans say.
   const blind = subtract(merge(themLines, rules.blindBridgeMs), markerOn).filter(([start, end]) => end - start >= rules.blindMs);
@@ -447,7 +450,12 @@ export function assignCallSpeakers(input: {
       if (!windowPasses(index)) return null;
     }
     if (overlapWith(seen, start, end) < rules.lineSeen * length) return null;
-    return clearBest(speaking, start, end, Math.max(rules.lineOverlap * length, rules.lineOverlapMinMs));
+    const best = clearBest(speaking, start, end, Math.max(rules.lineOverlap * length, rules.lineOverlapMinMs));
+    if (input.strictMeter && best !== null) {
+      if (overlapWith(speaking.get(best)!, start, end) < 0.75 * length || overlapWith(selfSpeaking, start, end) > 0) return null;
+      for (const [id, list] of speaking) if (id !== best && overlapWith(list, start, end) > 0) return null;
+    }
+    return best;
   };
   /**
    * By the border: one person was clearly the active speaker for most of the line. The border changes hands late, so
@@ -468,7 +476,7 @@ export function assignCallSpeakers(input: {
     if (!remoteLine(segment) || segment.end > horizon) return segment;
     const { start, end } = segment;
     if (overlapWith(hidden, start, end) > 0) return segment;
-    const id = byMeter(start, end) ?? byBorder(start, end);
+    const id = byMeter(start, end) ?? (input.strictMeter ? null : byBorder(start, end));
     if (id === null) return segment;
     assigned++;
     return { ...segment, speaker: `Them ${rank.get(id)!}`, speakerId: `call:${id}`, channel: 1 as const };

@@ -8,7 +8,12 @@ import { DeviceCaptureSurface, devicePendingForNote } from "./DeviceCaptureSurfa
 import { screenFor } from "@/shell/routes";
 import { installDom } from "@/test/dom";
 import { createFakeVoiceNotes } from "@/lib/voiceNotes/fakeVoiceNotes";
-import { __setVoiceNotesForTests, type VoiceNoteRecording } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { __setVoiceNotesForTests, type LocalTranscript, type VoiceNoteRecording } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { PlatformContext } from "@/lib/platform";
+import { emptyLedger } from "@/lib/voiceNotes/web/webStore";
+import { registerDesktopCaptureExtras } from "@/lib/voiceNotes/desktopCaptureExtras";
+import { createFakeDesktopCaptureExtras } from "@/lib/voiceNotes/fakeDesktopCaptureExtras";
+import { registerDesktopWhisperQueue, type DesktopWhisperJob, type DesktopWhisperQueue } from "@/lib/voiceNotes/desktop/desktopWhisper";
 import { OnDeviceStt, __setOnDeviceSttForTests, type OnDeviceSttPlugin, type OnDeviceSttStatus } from "@/lib/voiceNotes/onDeviceStt";
 import { __resetOnDeviceSttStoreForTests, onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
 
@@ -105,6 +110,74 @@ test("ready Apple Speech wakes a signed-out note waiting in the native queue", a
     __setVoiceNotesForTests(null, { available: null });
     __setOnDeviceSttForTests(originalStt);
     __resetOnDeviceSttStoreForTests();
+    restoreDom();
+  }
+});
+
+test("offline Mac completion shows owned names and exact person IDs, never cluster order or ended suggestions", async () => {
+  const restoreDom = installDom();
+  const id = "offline-note";
+  const did = "did:test";
+  const path = `/chat/capture/library/on-phone:${id}`;
+  const note: VoiceNoteRecording = {
+    id, owner: did, channels: 2, startedAt: 0, durationMs: 60_000, mimeType: "audio/mp4", sizeBytes: 4,
+    silencedMs: 0, silencedEvents: 0, noSignalMs: 0, options: { transcriber: "on-device", identifySpeakers: true },
+    ledger: { ...emptyLedger(), speakerNames: { Me: "Confirmed Example", "Them 2": "Chosen Name" }, speakerSuggestionsEnded: ["Them 3"] },
+  };
+  const extras = createFakeDesktopCaptureExtras({ callNames: { enabled: true, permission: "granted", read: {
+    [id]: { v: 1, source: "call_window", app: "google-meet", truncated: false, people: [
+      { id: "p1", name: "First Person" }, { id: "p2", name: "Second Person" }, { id: "p3", name: "Third Person" },
+    ] },
+  } } });
+  registerDesktopCaptureExtras(extras.extras);
+  let transcript: LocalTranscript | null = null;
+  __setVoiceNotesForTests({ ...createFakeVoiceNotes().plugin, listPending: async () => ({ recordings: [note] }),
+    getTranscript: async () => ({ transcript }) }, { available: true });
+  const listeners = new Set<() => void>();
+  let jobs = new Map<string, DesktopWhisperJob>([[id, { id, state: "waiting_for_model", model: "missing", error: null, progress: null }]]);
+  registerDesktopWhisperQueue({
+    snapshot: () => jobs, onDone: () => () => {},
+    subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
+  } as unknown as DesktopWhisperQueue);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const renderNote = async (owner: string | null) => act(async () => {
+    root.render(<MemoryRouter initialEntries={[path]}><PlatformContext.Provider value="tauri">
+      <StaticRecorderProvider value={{ signedIn: !!owner, available: true }}>
+        <DeviceCaptureSurface did={owner} offline={!!owner} error={null} onSignIn={() => {}} onRetry={() => {}} screen={screenFor(path)} />
+      </StaticRecorderProvider>
+    </PlatformContext.Provider></MemoryRouter>);
+  });
+  const rows = () => [...host.querySelectorAll('[data-testid="transcript-segment"]')].map((row) => row.querySelector("p")?.textContent);
+  try {
+    await renderNote(did);
+    expect(host.textContent).toContain("Get model");
+    transcript = {
+      version: 2, noteId: id, transcriber: "on-device", rev: 1, engine: "cohere-transcribe-2.0", model: null,
+      language: "en", outcome: "transcribed", diarized: true, createdAt: new Date(0).toISOString(),
+      segments: [null, "call:p3", "call:p1", "call:p2", "local:1"].map((speakerId, index) => ({
+        speaker: index === 0 ? "Me" : `Them ${index}`, speakerId, channel: index === 0 ? 0 : 1,
+        start: index * 5000, end: index * 5000 + 3000, text: `Line ${index}`,
+      })),
+    };
+    await act(async () => {
+      jobs = new Map([[id, { id, state: "done", error: null, progress: 100 }]]);
+      listeners.forEach((listener) => listener());
+    });
+    expect(rows()).toEqual(["Confirmed Example", "Third PersonSuggested", "Chosen Name", "Them 3", "Them 4"]);
+    expect(host.querySelectorAll('[data-testid="speaker-suggested"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="speaker-label"]')).toBeNull();
+    // A signed-out, unowned copy must not consult the names file or use the previous owner's ledger.
+    note.owner = null;
+    await renderNote(null);
+    expect(rows()).toEqual(["Me", "Them 1", "Them 2", "Them 3", "Them 4"]);
+    expect(extras.calls).toEqual([`callNames.read:${id}`]);
+  } finally {
+    await act(async () => root.unmount());
+    registerDesktopWhisperQueue(null);
+    registerDesktopCaptureExtras(null);
+    __setVoiceNotesForTests(null, { available: null });
     restoreDom();
   }
 });
