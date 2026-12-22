@@ -5,10 +5,11 @@ import { BackendStorageLane as StorageLane, REQUEST_LANE_WAIT_MS } from "./backe
 import { TranscriptionApiError, type IdempotencyLookup, type TranscriptionApiClient } from "./transcription-api.js";
 
 export const TRANSCRIBER_INDEX_KEY_PREFIX = "transcriber/index/";
-const CACHE_TTL_MS = 60_000;
+export const CACHE_TTL_MS = 5 * 60_000;
 const CACHE_LIMIT = 10_000;
 const MAX_PENDING = 20;
 const MISSING_INTENT_GRACE_MS = 15 * 60_000;
+const MAX_SYNC_PAGES = 50;
 
 /**
  * Why a meeting someone else's bot captured is in this address's list (TC-581). Backend-only:
@@ -99,15 +100,31 @@ export class DuplicateCreateIntentError extends Error {
   }
 }
 
+export interface JsonKvChangesPage {
+  changes: Array<{ key: string; deleted: boolean }>;
+  cursor: string;
+  more: boolean;
+}
+
+export class KvSyncResetError extends Error {
+  constructor() {
+    super("kv_sync_reset_required");
+    this.name = "KvSyncResetError";
+  }
+}
+
 export interface JsonKv {
   get<T>(key: string): Promise<T | null>;
   put(key: string, value: unknown): Promise<void>;
   remove(key: string): Promise<void>;
   keys(prefix: string): Promise<string[]>;
+  /** Optional incremental change feed. Returns null when unavailable or not granted. */
+  changes?(prefix: string, cursor?: string): Promise<JsonKvChangesPage | null>;
 }
 
 /** A TinyCloud KV adapter; no network calls are made outside the store's storage lane. */
 export class KvJsonKv implements JsonKv {
+  private syncUnavailable = false;
   constructor(private readonly node: TinyCloudNode) {}
 
   async get<T>(key: string): Promise<T | null> {
@@ -157,6 +174,45 @@ export class KvJsonKv implements JsonKv {
       throw new Error("transcriber_index_listing_invalid");
     }
     return result.data.keys.map(key => key.startsWith(prefix) ? key : `${prefix}${key}`);
+  }
+
+  async changes(prefix: string, cursor?: string): Promise<JsonKvChangesPage | null> {
+    if (this.syncUnavailable || typeof this.node.kv.changes !== "function") return null;
+    if (typeof this.node.getVerifiedSessionCapabilities === "function") {
+      const caps = this.node.getVerifiedSessionCapabilities();
+      if (caps.length > 0) {
+        const canSync = caps.some((entry) =>
+          entry.service === "tinycloud.kv" &&
+          entry.actions.includes("tinycloud.kv/sync") &&
+          (entry.path === "" || entry.path === prefix || (entry.path.endsWith("/") && prefix.startsWith(entry.path))));
+        if (!canSync) {
+          this.syncUnavailable = true;
+          return null;
+        }
+      }
+    }
+    const response = await withSessionRefresh(this.node, () => this.node.kv.changes({ prefix, cursor }));
+    if (!response.ok) {
+      const status = typeof response.error.meta?.status === "number" ? response.error.meta.status : undefined;
+      if (response.error.code === "KV_SYNC_RESET_REQUIRED" || status === 410) {
+        throw new KvSyncResetError();
+      }
+      if (response.error.code === "AUTH_UNAUTHORIZED" || status === 401 || status === 403 || status === 404 || status === 501) {
+        this.syncUnavailable = true;
+        return null;
+      }
+      assertKvResult(response);
+      throw new Error("transcriber_index_sync_failed");
+    }
+    const page = response.data;
+    return {
+      changes: page.changes.map(entry => ({
+        key: entry.key.startsWith(prefix) ? entry.key : `${prefix}${entry.key}`,
+        deleted: entry.deleted,
+      })),
+      cursor: page.cursor,
+      more: page.more,
+    };
   }
 }
 
@@ -236,29 +292,126 @@ function withShare(row: IndexRecord, meetingId: string, provenance: ShareProvena
 /** Every write keeps the whole document, so no write drops another id's provenance or intent. */
 export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   private readonly cache = new Map<string, { row: IndexRecord; until: number }>();
+  private readonly cacheGeneration = new Map<string, number>();
+  private readonly inFlightReads = new Map<string, Promise<IndexRecord>>();
+  private readonly cacheTtlMs: number;
+  private syncCursor: string | undefined;
+  private lastSyncAt = 0;
+  private syncInFlight: Promise<boolean> | undefined;
+  private syncDisabled = false;
 
-  constructor(private readonly json: JsonKv, private readonly lane: BackendStorageLane) {}
+  constructor(
+    private readonly json: JsonKv,
+    private readonly lane: BackendStorageLane,
+    options?: { cacheTtlMs?: number },
+  ) {
+    this.cacheTtlMs = options?.cacheTtlMs ?? CACHE_TTL_MS;
+  }
 
-  private remember(key: string, row: IndexRecord): void {
+  private bumpGeneration(key: string): number {
+    const next = (this.cacheGeneration.get(key) ?? 0) + 1;
+    this.cacheGeneration.set(key, next);
+    return next;
+  }
+
+  private remember(key: string, row: IndexRecord, expectedGen?: number): void {
+    if (expectedGen !== undefined && (this.cacheGeneration.get(key) ?? 0) !== expectedGen) return;
     this.cache.delete(key);
-    this.cache.set(key, { row, until: Date.now() + CACHE_TTL_MS });
-    if (this.cache.size > CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value!);
+    this.cache.set(key, { row, until: Date.now() + this.cacheTtlMs });
+    if (this.cache.size > CACHE_LIMIT) {
+      const oldest = this.cache.keys().next().value!;
+      this.cache.delete(oldest);
+      this.cacheGeneration.delete(oldest);
+    }
   }
 
   private fresh(key: string): IndexRecord | undefined {
     const cached = this.cache.get(key);
     if (!cached) return undefined;
-    this.cache.delete(key);
+    // Leave expired entries in place so kv.changes() can confirm them unchanged and extend their TTL.
     if (cached.until <= Date.now()) return undefined;
+    this.cache.delete(key);
     this.cache.set(key, cached);
     return cached.row;
+  }
+
+  /**
+   * Uses `kv.changes()` when supported to invalidate only changed/deleted keys and extend
+   * unchanged cached entries without re-reading them. Falls back to full refresh on reset/error.
+   */
+  private async syncChangesIfDue(): Promise<void> {
+    if (this.syncDisabled || typeof this.json.changes !== "function") return;
+    const now = Date.now();
+    if (this.syncCursor !== undefined && now - this.lastSyncAt < this.cacheTtlMs) return;
+    if (this.syncCursor === undefined && this.lastSyncAt > 0 && now - this.lastSyncAt < this.cacheTtlMs) return;
+    if (this.syncInFlight) {
+      await this.syncInFlight;
+      return;
+    }
+    const changesFn = this.json.changes.bind(this.json);
+    const run = (async () => {
+      const hadCursor = this.syncCursor !== undefined;
+      const genSnapshot = new Map(this.cacheGeneration);
+      const syncStartedAt = Date.now();
+      let cursor = this.syncCursor;
+      const changedKeys = new Set<string>();
+      try {
+        for (let pageIndex = 0; pageIndex < MAX_SYNC_PAGES; pageIndex++) {
+          const page = await changesFn(TRANSCRIBER_INDEX_KEY_PREFIX, cursor);
+          if (page === null) {
+            this.syncDisabled = true;
+            return false;
+          }
+          for (const change of page.changes) changedKeys.add(change.key);
+          cursor = page.cursor;
+          if (!page.more) {
+            this.syncCursor = cursor;
+            this.lastSyncAt = Date.now();
+            if (hadCursor) {
+              for (const [cachedKey, entry] of [...this.cache]) {
+                if ((this.cacheGeneration.get(cachedKey) ?? 0) !== (genSnapshot.get(cachedKey) ?? 0)) continue;
+                if (changedKeys.has(cachedKey)) {
+                  this.cache.delete(cachedKey);
+                  this.bumpGeneration(cachedKey);
+                } else {
+                  entry.until = Math.max(entry.until, syncStartedAt + this.cacheTtlMs);
+                }
+              }
+            }
+            return true;
+          }
+        }
+        throw new Error("transcriber_index_sync_page_limit");
+      } catch {
+        this.syncCursor = undefined;
+        this.lastSyncAt = Date.now();
+        // Reset invalidated cache entries (unless written locally during sync) so callers fall back to full reads.
+        for (const cachedKey of [...this.cache.keys()]) {
+          if ((this.cacheGeneration.get(cachedKey) ?? 0) === (genSnapshot.get(cachedKey) ?? 0)) {
+            this.cache.delete(cachedKey);
+            this.bumpGeneration(cachedKey);
+          }
+        }
+        return false;
+      }
+    })();
+    this.syncInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.syncInFlight === run) this.syncInFlight = undefined;
+    }
   }
 
   private async read(key: string): Promise<IndexRecord> {
     const cached = this.fresh(key);
     if (cached) return cached;
+    await this.syncChangesIfDue();
+    const revalidated = this.fresh(key);
+    if (revalidated) return revalidated;
+    const gen = this.cacheGeneration.get(key) ?? 0;
     const row = parseRecord(await this.json.get<IndexRecord>(key));
-    this.remember(key, row);
+    this.remember(key, row, gen);
     return row;
   }
 
@@ -266,14 +419,23 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
    * Request-path reads (TC-1006). A fresh cached document is answered without queueing on the
    * shared storage lane: the cache is only filled and replaced inside lane jobs after a committed
    * read or write, so a hit is what a queued read would have returned for every write this caller
-   * has awaited. A miss waits at most REQUEST_LANE_WAIT_MS to start, then rejects (the routes
-   * answer 503) instead of outwaiting the client.
+   * has awaited. Concurrent callers on the same missing/expired key share a single-flight refresh.
+   * A miss waits at most REQUEST_LANE_WAIT_MS to start, then rejects (the routes answer 503)
+   * instead of outwaiting the client.
    */
   private view<T>(address: string, project: (row: IndexRecord) => T): Promise<T> {
     const key = indexKey(address);
     const cached = this.fresh(key);
     if (cached) return Promise.resolve(project(cached));
-    return this.lane.run(async () => project(await this.read(key)), { waitTimeoutMs: REQUEST_LANE_WAIT_MS });
+    const existing = this.inFlightReads.get(key);
+    if (existing) return existing.then(project);
+    const promise = this.lane.run(async () => this.read(key), { waitTimeoutMs: REQUEST_LANE_WAIT_MS });
+    this.inFlightReads.set(key, promise);
+    const cleanup = () => {
+      if (this.inFlightReads.get(key) === promise) this.inFlightReads.delete(key);
+    };
+    promise.then(cleanup, cleanup);
+    return promise.then(project);
   }
 
   private async update(address: string, change: (current: IndexRecord) => IndexRecord): Promise<void> {
@@ -281,7 +443,9 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
     await this.lane.run(async () => {
       const next = change(await this.read(key));
       await this.json.put(key, next);
-      this.remember(key, next);
+      this.inFlightReads.delete(key);
+      const gen = this.bumpGeneration(key);
+      this.remember(key, next, gen);
     });
   }
 
@@ -326,9 +490,13 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   async forget(address: string): Promise<void> {
     const key = indexKey(address);
     this.cache.delete(key);
+    this.inFlightReads.delete(key);
+    this.bumpGeneration(key);
     await this.lane.run(async () => {
       await this.json.remove(key);
       this.cache.delete(key);
+      this.inFlightReads.delete(key);
+      this.bumpGeneration(key);
     });
   }
 
@@ -354,7 +522,9 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
       const next = existing ? row : { ...row, pending: [...(row.pending ?? []), { ...intent }] };
       if (!existing) {
         await this.json.put(key, next);
-        this.remember(key, next);
+        this.inFlightReads.delete(key);
+        const gen = this.bumpGeneration(key);
+        this.remember(key, next, gen);
       }
       return structuredClone({ ids: next.ids, shared: next.shared ?? {}, ...pendingPurges(next) });
     });

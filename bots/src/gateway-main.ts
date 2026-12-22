@@ -40,6 +40,7 @@ import { BOT_ID, isBotKey } from "./owner";
 import { eraseFeedPosts, startFeedPosts } from "./feed-post-runtime";
 import { eraseFeedTasks, feedTaskOwners, privateFeedWorker, startFeedTasks } from "./feed-task-runtime";
 import { nodeSecretReader } from "./secret-node";
+import { SECRET_POLL_BACKOFF_MS, startSecretPollLoop } from "./secret-grants";
 import { secretRoute, SECRETS_ROUTE } from "./secret-routes";
 import { startSecretGrantsWithStatus } from "./secret-start";
 import { removeSealedFor } from "./secret-store";
@@ -58,11 +59,11 @@ const admit = createAdmissionRelay(backendOrigin, backendCallSecret);
 // history only.
 const aci = gatewayAci(cfg.upstream, { kind: cfg.inference?.kind, history: process.env.BOTS_HISTORY_ENABLED === "true" });
 
-/** How often open secret requests are checked with OpenKey; it keeps an approval for 10 minutes. */
-const SECRET_POLL_MS = 5_000;
+/** Initial interval for checking open secret requests with OpenKey; backs off 5s -> 10s -> 30s when idle/unchanged. */
+const SECRET_POLL_MS = SECRET_POLL_BACKOFF_MS[0];
 const secretStart = await startSecretGrantsWithStatus({ grantsDir: cfg.secretGrantsDir!, origins: SECRET_ORIGINS, reader: nodeSecretReader(SECRET_ORIGINS.node) });
 const secrets = secretStart.grants;
-if (secrets) setInterval(() => void secrets.poll().catch(() => undefined), SECRET_POLL_MS);
+const secretPoll = secrets ? startSecretPollLoop(secrets, { intervalsMs: [SECRET_POLL_MS, 10_000, 30_000] }) : undefined;
 
 // Budgets persist on the gateway's own volume. An unreadable budget file stops the start (fails closed) with one
 // operator line naming the file and the recovery; the non-zero exit keeps Docker restarting it, each time logged.
@@ -313,6 +314,7 @@ console.log(JSON.stringify({ gateway: "listening", models: cfg.models }));
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
+    secretPoll?.stop();
     feedPosts?.stop();
     feedTasks?.stop();
     courier?.stop();

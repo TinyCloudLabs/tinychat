@@ -287,14 +287,15 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
     const began = Date.now();
     const guarded = (address: string, work: () => Promise<void>) => withBotsCallGate(config, address, work, began);
     try {
-      for (const address of await history.owners()) {
+      const { owners, siblings } = await history.listGrants();
+      for (const address of owners) {
         await guarded(address, async () => {
           await checkGrant(address, "main");
           if ((retries.get(address)?.after ?? 0) <= Date.now()) await drainBot(address);
         });
       }
       if (registry) {
-        for (const { address, key } of await history.siblings()) {
+        for (const { address, key } of siblings) {
           if (closing) break;
           let bot: Bot | undefined;
           try { bot = await siblingOf(registry, address, key); } catch { continue; } // the record is read again next pass

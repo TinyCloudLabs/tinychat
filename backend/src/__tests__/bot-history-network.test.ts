@@ -103,7 +103,7 @@ test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt 
     let receipt;
     try { receipt = await writer.archive(address, batch, async staged => { journal.stage(staged); }); }
     finally { transport.mockRestore(); }
-    expect(networkReads).toBe(2); // pre-retry existence read plus fresh post-write network readback
+    expect(networkReads).toBe(1); // pre-retry existence read only; create-only put skips post-write readback
     await journal.accept(receipt);
     expect(await journal.verifyCoverage()).toBe(true);
     const path = `${HISTORY_PREFIX}${historyBotId(address)}/${batch.generation}/${batch.seq}-${batch.challenge}`;

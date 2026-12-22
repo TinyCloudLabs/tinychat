@@ -82,7 +82,7 @@ describe("signed calls from the backend to the bots service", () => {
       "POST /v1/bots/main/history": value => { pending = null; receive(value); return new Response(null, { status: 204 }); },
     });
     const history = {
-      owners: async () => [enabled],
+      listGrants: async () => ({ owners: [enabled], siblings: [] }),
       archive: async (_address: string, _batch: unknown, stage: (value: unknown) => Promise<void>) => { await stage({ seq: 1 }); return { receipt: 1 }; },
     } as unknown as BotHistory;
     const config: BotsConfig = { serviceUrl: "http://bots.test", serviceSecret: secret, accountAllowed: () => true, postTimeoutMs: 1000, fetchImpl: svc.fetchImpl };
