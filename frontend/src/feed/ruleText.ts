@@ -22,12 +22,12 @@ const STEMS = [
 const WORDS = [
   "ship", "push", "land", "live", "prod", "post", "mail", "contact", "dm", "sms", "share",
   "pay", "buy", "sell", "price", "fund", "budget", "charge", "credit", "deposit", "renew", "bill", "tip", "bid", "mint", "stake", "swap", "cost", "dollar", "euro",
-  "wire", "order", "book", "invest", "trade", "lend", "loan", "borrow", "rent", "lease", "hire", "recruit",
-  "access", "allow", "admin", "secret", "sign", "token", "key", "rotate", "login", "role", "onboard",
+  "wire", "order", "book", "invest", "trade", "lend", "loan", "borrow", "rent", "lease", "hire", "recruit", "acquire", "wallet",
+  "access", "allow", "admin", "secret", "sign", "token", "key", "rotate", "login", "role", "onboard", "owner",
   "drop", "wipe", "trash", "prune", "clear", "reset", "kill", "nuke", "retire", "scrap", "sunset",
 ];
 /** Counted as they are. */
-const FORMS = ["sent", "paid", "bought", "sold", "spent", "lent", "renewals?", "rotations?", "signatures?", "usd", "eur", "gbp", "usdc", "usdt", "btc", "eth", "repl(?:y|ies|ied|ying)", "administrators?", "rm", "rmrf"];
+const FORMS = ["sent", "paid", "bought", "sold", "spent", "lent", "renewals?", "rotations?", "signatures?", "ownerships?", "salar(?:y|ies|ied)", "usd", "eur", "gbp", "usdc", "usdt", "btc", "eth", "repl(?:y|ies|ied|ying)", "administrators?", "rm", "rmrf"];
 /** What may stand before or after such a word when the two are written as one ("autopay", "approveandship", "shipit"). "design" is its own word, not "de" and "sign". */
 const BEFORE = "re|un|auto|pre|over|under|de(?!sign)|e|and|then|or|the|just|please|now|to|go|do|ok|yes|no|dont|approve|accept|confirm|force|self|git|lets|can|we|i|you|it";
 const AFTER = "it|now|this|that|them|all|today|here|out|up|on|off|in|live|prod";
@@ -52,15 +52,16 @@ const DEPTH_MAX = 12;
 export const RULE_TEXT_ACTS = "its text is about spending, access, sending, publishing, shipping, merging, deploying or deleting";
 export const RULE_TEXT_UNREADABLE = "its text can't be checked";
 
-/** Characters standing in for letters ("d3ploy"). `1`, `!` and `|` are tried as both l and i. */
+/** Characters standing in for letters ("d3ploy", "d 3 p l 0 y"). `1`, `!` and `|` are tried as both l and i. */
 const STANDS_FOR: Record<string, string> = { "0": "o", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "@": "a", "+": "t", "∂": "d", "©": "c", "®": "r" };
-const asLetters = (text: string, one: string) => text.replace(/[a-z0-9@+!|∂©®]+/g, (word) =>
-  /[a-z]/.test(word) ? word.replace(/[^a-z]/g, (sign) => "1!|".includes(sign) ? one : STANDS_FOR[sign] ?? " ") : word);
+const asLetters = (text: string, one: string) => text.replace(/\b[a-z0-9](?:\s+[a-z0-9])+\b|[a-z0-9@+!|∂©®]+/g, (word) =>
+  /[a-z]/.test(word) ? word.replace(/[^a-z\s]/g, (sign) => "1!|".includes(sign) ? one : STANDS_FOR[sign] ?? " ") : word);
 
 function wordsMatch(text: string): boolean {
   const words = text.match(/[a-z]+/g) ?? [];
   return words.some((word, from) => {
-    if (IN_WORD.test(word)) return true;
+    // Longer than any word a card needs: the owner reads it.
+    if (word.length > 24 || IN_WORD.test(word)) return true;
     let joined = word;
     for (let to = from + 1; to < words.length && joined.length + words[to]!.length <= JOINED_MAX; to++) {
       joined += words[to];
@@ -74,13 +75,16 @@ function wordsMatch(text: string): boolean {
 export function ruleWordsRefusal(raw: string): string | undefined {
   // Text direction signs, and escaped characters a page would show as something else.
   if (/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw) || /&(?:#|(?!(?:amp|lt|gt|quot|apos|nbsp);)[a-z][a-z0-9]*;)/i.test(raw)) return RULE_TEXT_UNREADABLE;
-  // One plain spelling: wide, styled and accented letters as a to z, and nothing invisible inside a word.
-  const text = raw.normalize("NFKD").replace(/[\p{M}\p{Cf}'’ʼ]|(?!\s)\p{Cc}/gu, "");
+  // One plain spelling: escaped marks as the page shows them, wide, styled and accented letters as a to z, and nothing
+  // invisible inside a word.
+  const text = raw.replace(/&(?:nbsp|amp|lt|gt|quot);/gi, " ").replace(/&apos;/gi, "").normalize("NFKD").replace(/[\p{M}\p{Cf}'’ʼ]|(?!\s)\p{Cc}/gu, "");
   if (/\p{Sc}/u.test(text)) return RULE_TEXT_ACTS;
   // Letters or digits of another script, letters drawn as symbols, and a symbol in the middle of a word.
   if (/(?![A-Za-z])\p{L}|(?![0-9])\p{N}|[\p{Cn}\p{Co}\p{Cs}\u{1f150}-\u{1f189}\u{1f1e6}-\u{1f1ff}]|[A-Za-z](?![∂©®])[^\p{ASCII}\s\p{P}][A-Za-z]/u.test(text)) return RULE_TEXT_UNREADABLE;
-  const plain = text.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
-  return [plain, asLetters(plain, "l"), asLetters(plain, "i")].some((spelling, index) => (index === 0 || spelling !== plain) && wordsMatch(spelling)) ? RULE_TEXT_ACTS : undefined;
+  // Capitals can start a word ("mergeNow", "APIKey") or stand anywhere in it ("DEPloy"): read it split and whole.
+  const split = text.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ");
+  const spellings = [split, text].map((written) => written.toLowerCase()).flatMap((plain) => [plain, asLetters(plain, "l"), asLetters(plain, "i")]);
+  return [...new Set(spellings)].some(wordsMatch) ? RULE_TEXT_ACTS : undefined;
 }
 
 /** Fields of a card that name it or are fixed words, never text the owner reads. */
