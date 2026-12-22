@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getDesktopCaptureExtras } from "@/lib/voiceNotes/desktopCaptureExtras";
 import { useRecorder } from "../../RecorderProvider";
 import { finishRecording, type DoneGate } from "../doneGate";
 import { updateNotesUi, useNotesUi } from "../notes/notesUiState";
@@ -63,6 +64,8 @@ export function DesktopRecorderHost({
           updateNotesUi(key, () => ({ draft: md }));
           saving.change(md);
         }}
+        tab={ui.tab}
+        onTabChange={ui.setTab}
         view={entering ? "write" : ui.view}
         onViewChange={(next) => {
           saving.saveNow();
@@ -85,6 +88,12 @@ export function DesktopRecorderHost({
       layout={layout}
       load={loadDesktopRecorder}
       onOpenNotes={key === null ? undefined : () => ui.openNotes("write")}
+      // Live transcripts are the desktop app's; the web has none to show.
+      onOpenTranscript={
+        key === null || getDesktopCaptureExtras() === null
+          ? undefined
+          : () => ui.openNotes("write", "transcript")
+      }
       noteSaveFailed={ui.saveFailed}
       onDone={finish}
     />

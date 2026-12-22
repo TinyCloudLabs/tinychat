@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
+import { endLiveStart, type LiveStartStage } from "./liveStart";
+import { LiveTranscriptSetup } from "./LiveTranscriptSetup";
 import {
   formatLiveTranscriptCopy,
   formatTranscriptTimestamp,
@@ -71,13 +73,20 @@ function statusLabel(snapshot: LiveTranscriptSnapshot, paused: boolean): {
 export interface LiveTranscriptPaneProps {
   snapshot: LiveTranscriptSnapshot;
   paused: boolean;
-  onOpenSettings?: () => void;
+  /** The recording is paused, or stands still and can be resumed; `paused` when not given. */
+  resumable?: boolean;
+  /** Where a live transcript the user started has got to; null when none is starting. */
+  startStage?: LiveStartStage | null;
+  /** Starts the live transcript in this recording; absent while the recorder cannot. */
+  onStart?: () => void;
 }
 
 export function LiveTranscriptPane({
   snapshot,
   paused,
-  onOpenSettings,
+  resumable = paused,
+  startStage = null,
+  onStart,
 }: LiveTranscriptPaneProps) {
   const [query, setQuery] = useState("");
   const clipboard = useCopyFeedback();
@@ -116,6 +125,10 @@ export function LiveTranscriptPane({
     listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [snapshot.segments, snapshot.partials]);
 
+  const started = snapshot.status === "starting" || snapshot.status === "live";
+  useEffect(() => {
+    if (started) endLiveStart();
+  }, [started, startStage]);
 
   const badge = statusLabel(snapshot, paused);
   const showUnavailable =
@@ -181,95 +194,88 @@ export function LiveTranscriptPane({
       )}
 
       <div className="nv-tr-stage">
-        <div
-          ref={listRef}
-          className="nv-tr-list"
-          role="log"
-          aria-live="polite"
-          aria-relevant="additions text"
-          onScroll={(event) => {
-            const el = event.currentTarget;
-            const nearBottom =
-              Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 36;
-            atBottomRef.current = nearBottom;
-            setAtBottom((current) =>
-              current === nearBottom ? current : nearBottom,
-            );
-          }}
-        >
-          {showUnavailable ? (
-            <div className="nv-tr-empty">
-              <p className="nv-tr-empty-title">Live transcript unavailable</p>
-              <p className="nv-tr-empty-body">
-                {snapshot.reason ?? "Full transcript runs automatically when you stop."}
-              </p>
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  className="nv-tr-settings-btn"
-                  onClick={(event) => {
-                    event.currentTarget.focus({ preventScroll: true });
-                    onOpenSettings();
-                  }}
-                >
-                  Capture settings
-                </button>
-              )}
-            </div>
-          ) : !hasEntries ? (
-            <div className="nv-tr-empty">
-              <p className="nv-tr-empty-body">
-                {trimmedQuery
-                  ? "No matching lines"
-                  : paused
-                    ? "Recording paused — resume to continue live transcript."
-                    : "Listening for speech…"}
-              </p>
-            </div>
-          ) : (
-            <div className="nv-tr-feed">
-              {filteredSegments.map((seg) => (
-                <article
-                  key={seg.id}
-                  className="nv-tr-row"
-                  data-channel={seg.channel}
-                >
-                  <div className="nv-tr-meta">
-                    <span className="nv-tr-speaker">
-                      {speakerLabelForChannel(seg.channel)}
-                    </span>
-                    <time className="nv-tr-time">
-                      {formatTranscriptTimestamp(seg.startMs)}
-                    </time>
-                  </div>
-                  <div className="nv-tr-bubble">{seg.text}</div>
-                </article>
-              ))}
+        {showUnavailable ? (
+          // Outside the log: a screen reader must not read out every step of the download.
+          <div className="nv-tr-list nv-tr-list-setup">
+            <LiveTranscriptSetup
+              reason={snapshot.reason}
+              paused={resumable}
+              stage={startStage}
+              onStart={onStart}
+            />
+          </div>
+        ) : (
+          <div
+            ref={listRef}
+            className="nv-tr-list"
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions text"
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              const nearBottom =
+                Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 36;
+              atBottomRef.current = nearBottom;
+              setAtBottom((current) =>
+                current === nearBottom ? current : nearBottom,
+              );
+            }}
+          >
+            {!hasEntries ? (
+              <div className="nv-tr-empty">
+                <p className="nv-tr-empty-body">
+                  {trimmedQuery
+                    ? "No matching lines"
+                    : paused
+                      ? "Recording paused — resume to continue live transcript."
+                      : "Listening for speech…"}
+                </p>
+              </div>
+            ) : (
+              <div className="nv-tr-feed">
+                {filteredSegments.map((seg) => (
+                  <article
+                    key={seg.id}
+                    className="nv-tr-row"
+                    data-channel={seg.channel}
+                  >
+                    <div className="nv-tr-meta">
+                      <span className="nv-tr-speaker">
+                        {speakerLabelForChannel(seg.channel)}
+                      </span>
+                      <time className="nv-tr-time">
+                        {formatTranscriptTimestamp(seg.startMs)}
+                      </time>
+                    </div>
+                    <div className="nv-tr-bubble">{seg.text}</div>
+                  </article>
+                ))}
 
-              {activePartials.map((partial, idx) => (
-                <article
-                  key={`partial-${partial.channel}-${idx}`}
-                  className="nv-tr-row"
-                  data-channel={partial.channel}
-                  data-partial="true"
-                >
-                  <div className="nv-tr-meta">
-                    <span className="nv-tr-speaker">
-                      {speakerLabelForChannel(partial.channel)}
-                    </span>
-                    <time className="nv-tr-time">
-                      {formatTranscriptTimestamp(partial.startMs)}
-                    </time>
-                    <span className="nv-tr-dots" aria-hidden="true">
-                      •••
-                    </span>
-                  </div>
-                  <div className="nv-tr-bubble">{partial.text}</div>
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
+                {activePartials.map((partial, idx) => (
+                  <article
+                    key={`partial-${partial.channel}-${idx}`}
+                    className="nv-tr-row"
+                    data-channel={partial.channel}
+                    data-partial="true"
+                  >
+                    <div className="nv-tr-meta">
+                      <span className="nv-tr-speaker">
+                        {speakerLabelForChannel(partial.channel)}
+                      </span>
+                      <time className="nv-tr-time">
+                        {formatTranscriptTimestamp(partial.startMs)}
+                      </time>
+                      <span className="nv-tr-dots" aria-hidden="true">
+                        •••
+                      </span>
+                    </div>
+                    <div className="nv-tr-bubble">{partial.text}</div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {!atBottom && hasEntries && (
           <button

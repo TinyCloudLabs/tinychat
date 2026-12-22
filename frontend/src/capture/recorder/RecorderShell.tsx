@@ -8,6 +8,7 @@ import { AppShell, type AppShellProps } from "@/shell/AppShell";
 import { limitNoticeShown, MinimizedAlert } from "./final/MinimizedAlert";
 import { MinimizedProvider } from "./final/MinimizedProvider";
 import { showsMinimizedError } from "./final/minimizedView";
+import { useLiveStartDriver } from "./final/desktop/liveStart";
 import { useNotesLifecycle } from "./final/notes/notesLifecycle";
 import { FloatingRibbon, Ribbon } from "./final/Ribbon";
 import { ShellChrome } from "./final/shell/ShellChrome";
@@ -28,6 +29,7 @@ type RecorderShellProps = Omit<AppShellProps, "island" | "railLive" | "sidebarLi
 
 function RecorderNotesLifecycle() {
   useNotesLifecycle();
+  useLiveStartDriver();
   return null;
 }
 
