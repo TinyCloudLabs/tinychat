@@ -111,7 +111,6 @@ function MeetingSourcesFixture({
               onCancelEnable={noop}
               onRotate={() => setConfirm("rotate")}
               onDismissReveal={noop}
-              onCopy={noop}
               onSync={noop}
               onRetry={noop}
               onDisconnect={() => setConfirm("disconnect")}

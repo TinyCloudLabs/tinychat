@@ -54,7 +54,7 @@ describe("Local desktop copy", () => {
 });
 
 describe("openCaptureSettings", () => {
-  test("opens every mounted ⚙︎, says false when none is mounted, and unregisters", () => {
+  test("reports whether the shell can show settings and unregisters on close", () => {
     expect(openCaptureSettings()).toBe(false);
     let opened = 0;
     const off = onOpenCaptureSettings(() => void opened++);

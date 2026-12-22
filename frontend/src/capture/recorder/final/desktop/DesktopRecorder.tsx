@@ -1,4 +1,3 @@
-import { readableError } from "@/lib/readableError";
 import {
   createContext,
   useContext,
@@ -182,23 +181,12 @@ export function DesktopRecorder({
     }
     return recorder.subscribeLevels((levels) => setSystemAudioCaptured(levels.sources?.system != null));
   }, [recorder.subscribeLevels, view.ring]);
-  // Local with no model: the toast says why, and ⚙︎ Capture settings opens behind the minimised recorder.
   const chooseMode = (id: Parameters<typeof choose>[0]) => {
     const reason = choose(id);
-    if (id !== "local" || reason !== FINAL_COPY.whisperUnavailable) return reason;
-    if (!openCaptureSettings()) {
-      console.error("[Recorder] Capture settings is not mounted, so Get Whisper cannot open it");
-      showToast(GET_WHISPER_NO_SETTINGS);
-      return reason;
+    if (id === "local" && reason === FINAL_COPY.whisperUnavailable) {
+      if (modesOpen) closeModes();
+      if (!openCaptureSettings()) showToast(GET_WHISPER_NO_SETTINGS);
     }
-    void (async () => {
-      try {
-        await recorder.minimiseSheet();
-      } catch (caught) {
-        console.error("[Recorder] Could not minimise the recorder to show Capture settings", caught);
-        showToast(`Could not show Capture settings: ${readableError(caught)}`);
-      }
-    })();
     return reason;
   };
 

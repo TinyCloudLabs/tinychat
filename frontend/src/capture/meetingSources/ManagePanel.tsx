@@ -1,6 +1,7 @@
 // The Meeting sources Manage panel for Fireflies instant updates and disconnection.
 // Source deletion controls are passed in by the parent so they remain available when webhooks are off.
 import type { ReactNode } from "react";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { CircleAlertIcon, CopyIcon } from "lucide-react";
 
 import {
@@ -49,7 +50,6 @@ export interface FirefliesManageProps {
   onCancelEnable: () => void;
   onRotate: () => void;
   onDismissReveal: () => void;
-  onCopy: (value: string) => void;
   onSync: () => void;
   onRetry: () => void;
   allowBack?: ReactNode;
@@ -148,8 +148,8 @@ export function FirefliesManage(props: FirefliesManageProps) {
               now, or notifications will be turned away.
             </InlineError>
           )}
-          <RevealField label="Delivery URL" value={state.reveal.url} onCopy={props.onCopy} />
-          <RevealField label="Signing secret" value={state.reveal.secret} onCopy={props.onCopy} />
+          <RevealField label="Delivery URL" value={state.reveal.url} />
+          <RevealField label="Signing secret" value={state.reveal.secret} />
           <p className="ms-opt-text">
             Select the events <code>meeting.transcribed</code> and <code>meeting.summarized</code>.
             Treat the address like a password. This is the only time we can show the signing secret;
@@ -219,12 +219,11 @@ export function DisconnectRow({
 function RevealField({
   label,
   value,
-  onCopy,
 }: {
   label: string;
   value: string;
-  onCopy: (value: string) => void;
 }) {
+  const clipboard = useCopyFeedback();
   return (
     <div className="ms-reveal">
       <span className="ms-reveal-label">{label}</span>
@@ -233,10 +232,13 @@ function RevealField({
         type="button"
         className="ms-icon-btn"
         aria-label={`Copy ${label.toLowerCase()}`}
-        onClick={() => onCopy(value)}
+        disabled={clipboard.pending}
+        onClick={() => void clipboard.copy(value)}
       >
         <CopyIcon aria-hidden="true" />
       </button>
+      {clipboard.label && <span role="status">{clipboard.label}</span>}
+      {clipboard.failed && <span role="alert">Couldn’t copy. Select the value and copy it manually.</span>}
     </div>
   );
 }

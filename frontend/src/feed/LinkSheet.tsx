@@ -16,6 +16,7 @@ import { buildSanitizedSrcdoc } from "@tinyboilerplate/core/html-sanitizer";
 import { openSitePath, siteTargetOf } from "@/apps/siteAddress";
 import { OPEN_SITE_WITH_ONE } from "@/apps/strings";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { fetchLinkPreview, type LinkPreviewResult } from "@/lib/linkPreviewApi";
 import {
   closeTauriChildWebview,
@@ -41,18 +42,15 @@ function currentTheme(): "light" | "dark" {
 }
 
 function OpenInBrowser({ url }: { url: string }) {
-  const [copied, setCopied] = useState(false);
+  const clipboard = useCopyFeedback(url);
   if (isTauriDesktop() && !url.startsWith("https:")) {
     return (
-      <button
-        type="button"
-        onClick={() => {
-          void navigator.clipboard?.writeText(url).then(() => setCopied(true)).catch(() => {});
-        }}
-        className={buttonClass}
-      >
-        {copied ? "Copied" : "Copy link"}
-      </button>
+      <div>
+        <button type="button" disabled={clipboard.pending} onClick={() => void clipboard.copy(url)} className={buttonClass}>
+          {clipboard.label ?? "Copy link"}
+        </button>
+        {clipboard.failed && <p role="alert" className="break-all text-meta">Copy manually: <span className="select-all">{url}</span></p>}
+      </div>
     );
   }
   return <a href={url} target="_blank" rel="noopener noreferrer" onClick={(event) => {

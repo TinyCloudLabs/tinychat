@@ -16,6 +16,7 @@ import { PlatformContext, deviceName } from "@/lib/platform";
 import { getDesktopCaptureExtras, type DesktopCaptureExtras } from "@/lib/voiceNotes/desktopCaptureExtras";
 import { chooseSystemAudio, needsSystemAudioDisclosure, SYSTEM_AUDIO_BODY, SYSTEM_AUDIO_MIC_ONLY, SYSTEM_AUDIO_RECORD, SYSTEM_AUDIO_TITLE } from "@/capture/home/desktop/systemAudioDisclosure";
 import { SheetDialog } from "./final/SheetDialog";
+import { CaptureSettingsHost } from "./final/desktop/CaptureSettingsHost";
 import { PRIVATE_CONSENT_ACTION, PRIVATE_CONSENT_TITLE, POWERFUL_CONSENT_ACTION, POWERFUL_CONSENT_BODY, POWERFUL_CONSENT_TITLE, privateConsentBody } from "./final/finalCopy";
 import { privateConsentDevice } from "./final/finalCopy";
 import { PowerfulConsentDescription } from "./final/PowerfulConsentDescription";
@@ -518,6 +519,7 @@ export function RecorderProvider({ tcw, enabled, backendUrl, sessionStore, onSav
   return (
     <RecorderContext.Provider value={value}>
       {children}
+      {(platform === "tauri" || platform === "web") && <CaptureSettingsHost platform={platform} />}
       {disclosureError && !disclosure && <p role="alert">{disclosureError}</p>}
       {disclosure && <div className="dch-system-audio" data-testid={disclosure.kind === "system-audio" ? "system-audio-disclosure" : disclosure.kind === "powerful" ? "powerful-consent-disclosure" : "private-consent-disclosure"}>
         <SheetDialog role="dialog" titleId={disclosureTitleId} descriptionId={disclosureDescriptionId}

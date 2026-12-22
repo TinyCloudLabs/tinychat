@@ -1,4 +1,5 @@
-import { useCallback, useState, type ComponentPropsWithoutRef, type FC } from "react";
+import type { ComponentPropsWithoutRef, FC } from "react";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import {
   MarkdownTextPrimitive,
   unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
@@ -14,39 +15,15 @@ import { GatedImage } from "@/components/assistant-ui/gated-image";
 import { openLinkInApp } from "@/feed/inAppLink";
 import { cn } from "@/lib/utils";
 
-const useCopyToClipboard = ({
-  copiedDuration = 1500,
-}: {
-  copiedDuration?: number;
-} = {}) => {
-  const [isCopied, setIsCopied] = useState(false);
-
-  const copyToClipboard = useCallback(
-    (value: string) => {
-      if (!value) return;
-      navigator.clipboard.writeText(value).then(() => {
-        setIsCopied(true);
-        setTimeout(() => setIsCopied(false), copiedDuration);
-      });
-    },
-    [copiedDuration],
-  );
-
-  return { isCopied, copyToClipboard };
-};
-
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
-  const { isCopied, copyToClipboard } = useCopyToClipboard();
-  const onCopy = () => {
-    if (!code || isCopied) return;
-    copyToClipboard(code);
-  };
-
+  const clipboard = useCopyFeedback();
   return (
     <div className="flex items-center justify-between gap-4 rounded-t-lg border border-b-0 border-border bg-muted px-4 py-2 text-xs font-medium text-muted-foreground">
       <span className="lowercase">{language ?? "code"}</span>
-      <TooltipIconButton tooltip="Copy" onClick={onCopy} className="size-6">
-        {isCopied ? <CheckIcon /> : <CopyIcon />}
+      {clipboard.failed && <span role="alert">Couldn’t copy. Select the code and copy it manually.</span>}
+      <span role="status">{clipboard.label}</span>
+      <TooltipIconButton tooltip="Copy" disabled={!code || clipboard.pending} onClick={() => void clipboard.copy(code)} className="size-6">
+        {clipboard.label === "Copied" ? <CheckIcon /> : <CopyIcon />}
       </TooltipIconButton>
     </div>
   );

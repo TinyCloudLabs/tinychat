@@ -72,23 +72,25 @@ describe("refusesFraming", () => {
 
 describe("openExternalInTauri", () => {
   test("invokes plugin:opener|open_url only in Tauri and only for https URLs", async () => {
-    expect(openExternalInTauri("https://account.tinycloud.xyz/billing")).toBe(false);
+    expect(openExternalInTauri("https://account.tinycloud.xyz/billing")).toBeNull();
 
     const invoke = mock((_cmd: string, _args?: Record<string, unknown>): unknown => Promise.resolve());
     (window as TauriWindow).__TAURI_INTERNALS__ = { invoke };
 
-    expect(openExternalInTauri("https://account.tinycloud.xyz/billing")).toBe(true);
+    expect(await openExternalInTauri("https://account.tinycloud.xyz/billing")).toBe(true);
     for (const bad of ["http://example.com/plain", "mailto:sam@example.com", "javascript:alert(1)", "file:///etc/passwd", "not a url"]) {
-      expect(openExternalInTauri(bad)).toBe(false);
+      expect(openExternalInTauri(bad)).toBeNull();
     }
     expect(invoke.mock.calls).toEqual([
       ["plugin:opener|open_url", { url: "https://account.tinycloud.xyz/billing" }],
     ]);
 
-    // A rejected opener invoke is swallowed rather than becoming an unhandled rejection.
     invoke.mockImplementationOnce(() => Promise.reject(new Error("denied")));
-    expect(openExternalInTauri("https://example.com/retry")).toBe(true);
-    await Promise.resolve();
+    const first = openExternalInTauri("https://example.com/retry");
+    const repeated = openExternalInTauri("https://example.com/retry");
+    expect(await Promise.all([first, repeated])).toEqual([false, false]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(await openExternalInTauri("https://example.com/retry")).toBe(true);
   });
 });
 

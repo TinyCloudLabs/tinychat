@@ -15,7 +15,7 @@ const response = {
     words: [{ word: "hello", punctuated_word: "hello", start: 0, end: 0.4, confidence: 1, speaker: null, channel: 0 }] }] }] },
 } as unknown as BatchResponse;
 
-function world(initial: Partial<NoteSttState> | null = null) {
+function world(initial: Partial<NoteSttState> | null = null, beforeModelReply?: () => Promise<void>) {
   const commands: string[] = [];
   const updates: NoteSttState[] = [];
   const saved: LocalTranscript[] = [];
@@ -32,7 +32,11 @@ function world(initial: Partial<NoteSttState> | null = null) {
   const files = {
     invoke: async (command: string) => {
       commands.push(command);
-      if (command === "recorder_models_get") return model.selected;
+      if (command === "recorder_models_get") {
+        const selected = model.selected;
+        if (beforeModelReply) await beforeModelReply();
+        return selected;
+      }
       if (command === "recorder_models_list") return model.selected ? [{ id: model.selected, downloaded: model.downloaded }] : [];
       return undefined;
     },
@@ -75,6 +79,27 @@ test("no model: the note waits for one, stays Local, never fails and never start
   await Bun.sleep(1);
   expect(w.failed).toEqual([]);
   w.queue.dispose();
+});
+
+test("selection during an older missing-model probe recovers the same recording exactly once", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const w = world(null, () => { started.resolve(); return release.promise; });
+  try {
+    await w.queue.noteCommitted(w.note);
+    await started.promise;
+    w.model.selected = MODEL;
+    w.model.downloaded = true;
+    await Promise.all([w.queue.modelAvailable(), w.queue.modelAvailable()]);
+    release.resolve();
+    await w.settle(["done", "failed"]);
+    expect(w.starts).toEqual(["note-1"]);
+    expect(w.saved.map((entry) => entry.noteId)).toEqual(["note-1"]);
+    expect(w.failed).toEqual([]);
+  } finally {
+    release.resolve();
+    w.queue.dispose();
+  }
 });
 
 test("drain() does not spin on a waiting note", async () => {

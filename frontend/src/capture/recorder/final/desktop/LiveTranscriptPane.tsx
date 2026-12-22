@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import {
   formatLiveTranscriptCopy,
   formatTranscriptTimestamp,
@@ -79,17 +80,10 @@ export function LiveTranscriptPane({
   onOpenSettings,
 }: LiveTranscriptPaneProps) {
   const [query, setQuery] = useState("");
-  const [copied, setCopied] = useState(false);
+  const clipboard = useCopyFeedback();
   const [atBottom, setAtBottom] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
 
   const trimmedQuery = query.trim().toLowerCase();
   const filteredSegments = useMemo(() => {
@@ -122,19 +116,6 @@ export function LiveTranscriptPane({
     listRef.current.scrollTop = listRef.current.scrollHeight;
   }, [snapshot.segments, snapshot.partials]);
 
-  const handleCopy = async () => {
-    if (!copyableText || typeof navigator === "undefined" || !navigator.clipboard) {
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(copyableText);
-      setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard write may fail without focus in headless runs.
-    }
-  };
 
   const badge = statusLabel(snapshot, paused);
   const showUnavailable =
@@ -183,15 +164,16 @@ export function LiveTranscriptPane({
             type="button"
             className="nv-tr-copy"
             aria-label="Copy transcript"
-            disabled={!copyableText}
-            onClick={() => void handleCopy()}
+            disabled={!copyableText || clipboard.pending}
+            onClick={() => void clipboard.copy(copyableText)}
           >
             <CopyIcon />
-            <span>{copied ? "Copied" : "Copy"}</span>
+            <span role="status">{clipboard.label ?? "Copy"}</span>
           </button>
         </div>
       </div>
 
+      {clipboard.failed && <p className="nv-tr-banner" role="alert">Couldn’t copy. Select the transcript text and copy it manually.</p>}
       {snapshot.status === "degraded" && snapshot.reason && (
         <p className="nv-tr-banner" role="status">
           {snapshot.reason}
@@ -225,7 +207,10 @@ export function LiveTranscriptPane({
                 <button
                   type="button"
                   className="nv-tr-settings-btn"
-                  onClick={onOpenSettings}
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    onOpenSettings();
+                  }}
                 >
                   Capture settings
                 </button>

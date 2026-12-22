@@ -1,14 +1,14 @@
 // TC-3195: Share on a recording (approved mock, screens 1 and 2). The owner picks what to include and how long the
 // link can be opened, then gets the link to copy or send. The link exists only in this sheet's state: closing the
 // sheet forgets it, and the owner's record keeps no link, key or token (sentShares.ts).
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AudioLinesIcon, CheckIcon, CopyIcon, LinkIcon, Link2OffIcon, Share2Icon, UsersIcon } from "lucide-react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { Button } from "@/components/ui/button";
 import { ResponsiveSheet, ResponsiveSheetBody, ResponsiveSheetFooter } from "@/components/ui/responsive-sheet";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { copyText } from "@/lib/copyText";
+import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { meetingAudioFrom } from "@/lib/connectors/meetingExplorer";
 import { transcriptKvKey } from "@/lib/connectors/connectorStore";
 import { includesLabel, type RecordingShareDisplay, type SharedPart } from "@/lib/nativeShares/display";
@@ -33,7 +33,6 @@ const WINDOWS = [
   { value: "30", label: "30 days" },
 ] as const;
 type WindowDays = (typeof WINDOWS)[number]["value"];
-const COPIED_MS = 1500;
 
 /** What a recording can share: its transcript (if stored) and its audio (if stored in the space). */
 export interface ShareableRecording {
@@ -98,13 +97,16 @@ export function ShareRecordingSheet(props: { tcw: TinyCloudWeb; recording: Share
   const [days, setDays] = useState<WindowDays>("7");
   const [error, setError] = useState<string | null>(null);
   const [openedBy, setOpenedBy] = useState<number | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const clipboard = useCopyFeedback(link);
+  const session = useRef(0);
 
   useEffect(() => {
     if (!props.open) {
+      session.current++;
+      setSharing(false);
       setLink(null);
       setError(null);
-      setCopied(false);
       setOpenedBy(null);
       return;
     }
@@ -139,6 +141,7 @@ export function ShareRecordingSheet(props: { tcw: TinyCloudWeb; recording: Share
   };
 
   const create = async () => {
+    const opened = session.current;
     setPhase("creating");
     setError(null);
     try {
@@ -162,30 +165,44 @@ export function ShareRecordingSheet(props: { tcw: TinyCloudWeb; recording: Share
         throw caught;
       }
       await sentShares.put(tcw, { ...record, linkId: published.id, linkExpiresAt: new Date(published.expiresAt).toISOString() }).catch(() => undefined);
+      if (opened !== session.current) return;
       setLink(published.link);
       setPhase("ready");
     } catch {
+      if (opened !== session.current) return;
       setError("Couldn’t create the link. Try again.");
       setPhase("choose");
     }
   };
 
   const stop = async () => {
+    const opened = session.current;
     setPhase("stopping");
     setError(null);
     try {
       await stopSharingRecording(tcw, item.id);
-      props.onOpenChange(false);
+      if (opened === session.current) props.onOpenChange(false);
     } catch {
+      if (opened !== session.current) return;
       setError("Couldn’t stop sharing. Try again.");
       setPhase("ready");
     }
   };
 
-  const copy = async () => {
-    if (!link || !(await copyText(link))) return;
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), COPIED_MS);
+  const share = async () => {
+    if (!link || sharing) return;
+    const opened = session.current;
+    setError(null);
+    setSharing(true);
+    try {
+      await navigator.share({ url: link });
+    } catch (cause) {
+      if (opened === session.current && !(cause instanceof Error && cause.name === "AbortError")) {
+        setError("Couldn’t open sharing. Copy the link instead.");
+      }
+    } finally {
+      if (opened === session.current) setSharing(false);
+    }
   };
   const canShare = link !== null && typeof navigator !== "undefined" && typeof navigator.share === "function";
   const latest: SentRecordingShare | undefined = live[0];
@@ -209,10 +226,11 @@ export function ShareRecordingSheet(props: { tcw: TinyCloudWeb; recording: Share
             {link && (
               <div className="flex items-center gap-2 rounded-md border border-input bg-background py-1 pl-3 pr-1">
                 <LinkIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-mono text-[13px]" data-testid="share-link">{link.replace(/^https:\/\//, "")}</span>
-                <Button type="button" variant="ghost" className="h-9 px-3" onClick={() => void copy()}><CopyIcon aria-hidden="true" />{copied ? "Copied" : "Copy"}</Button>
+                <span className="min-w-0 flex-1 select-all truncate font-mono text-[13px]" data-testid="share-link">{clipboard.failed ? link : link.replace(/^https:\/\//, "")}</span>
+                <Button type="button" variant="ghost" className="h-9 px-3" disabled={clipboard.pending} onClick={() => void clipboard.copy(link)}><CopyIcon aria-hidden="true" />{clipboard.label ?? "Copy"}</Button>
               </div>
             )}
+            {link && clipboard.failed && <p role="alert">Couldn’t copy. Select the link above and copy it manually.</p>}
             {latest && (
               <div className="flex flex-col gap-1 rounded-lg bg-surface-2 p-3">
                 {openedBy !== null && <p className="flex items-center gap-2 text-callout"><UsersIcon aria-hidden="true" className="size-4 text-muted-foreground" /><span>{openedByText(openedBy)}</span></p>}
@@ -228,8 +246,8 @@ export function ShareRecordingSheet(props: { tcw: TinyCloudWeb; recording: Share
         {/* Reopened later, the link is gone (never kept): the status view has no link, Copy or Share. */}
         {link && (
           <ResponsiveSheetFooter>
-            {canShare && <Button type="button" variant="outline" className="flex-1 lg:flex-none" onClick={() => void navigator.share({ url: link }).catch(() => undefined)}><Share2Icon aria-hidden="true" />Share…</Button>}
-            <Button type="button" className="flex-1 lg:flex-none" onClick={() => void copy()}><CopyIcon aria-hidden="true" />{copied ? "Copied" : "Copy link"}</Button>
+            {canShare && <Button type="button" variant="outline" className="flex-1 lg:flex-none" disabled={sharing} onClick={() => void share()}><Share2Icon aria-hidden="true" />{sharing ? "Sharing…" : "Share…"}</Button>}
+            <Button type="button" className="flex-1 lg:flex-none" disabled={clipboard.pending} onClick={() => void clipboard.copy(link)}><CopyIcon aria-hidden="true" />{clipboard.label ?? "Copy link"}</Button>
           </ResponsiveSheetFooter>
         )}
       </ResponsiveSheet>
