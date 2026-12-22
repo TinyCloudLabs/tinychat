@@ -56,6 +56,9 @@ const PROGRESS_RING_CIRCUMFERENCE = 2 * Math.PI * PROGRESS_RING_RADIUS;
 const noopSubscribe = () => () => {};
 const getIdleDesktopUpdateState = () => IDLE_DESKTOP_UPDATE;
 const getEmptyOnDeviceStatus = () => EMPTY_ON_DEVICE_STATUS;
+const getNullExtras = () => null;
+const getLocalTranscriptionCapability = () => Boolean(captureCapabilities().localTranscription);
+const getDesktopWhisperCapability = () => Boolean(captureCapabilities().desktopWhisper);
 
 interface DownloadErrorState {
   target: LocalModelOfferTarget;
@@ -127,18 +130,23 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
     isDesktop ? getDesktopUpdateState : getIdleDesktopUpdateState,
     getIdleDesktopUpdateState,
   );
-  const capabilities = useSyncExternalStore(
+  const localTranscriptionCap = useSyncExternalStore(
     subscribeCaptureCapabilities,
-    captureCapabilities,
-    captureCapabilities,
+    getLocalTranscriptionCapability,
+    getLocalTranscriptionCapability,
+  );
+  const desktopWhisperCap = useSyncExternalStore(
+    subscribeCaptureCapabilities,
+    getDesktopWhisperCapability,
+    getDesktopWhisperCapability,
   );
   const extras = useSyncExternalStore(
     isDesktop ? subscribeDesktopCaptureExtras : noopSubscribe,
-    isDesktop ? getDesktopCaptureExtras : () => null,
-    () => null,
+    isDesktop ? getDesktopCaptureExtras : getNullExtras,
+    getNullExtras,
   );
   const shouldUseOnDeviceStore =
-    !isDesktop && enabled && !signedOut && (platform !== "web" || capabilities.localTranscription);
+    !isDesktop && enabled && !signedOut && (platform !== "web" || localTranscriptionCap);
   const onDeviceStatus = useSyncExternalStore(
     shouldUseOnDeviceStore ? onDeviceSttStore.subscribe : noopSubscribe,
     shouldUseOnDeviceStore ? onDeviceSttStore.snapshot : getEmptyOnDeviceStatus,
@@ -240,7 +248,7 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
       active = false;
       stopProgress();
     };
-  }, [isDesktop, enabled, signedOut, extras, capabilities.desktopWhisper]);
+  }, [isDesktop, enabled, signedOut, extras, desktopWhisperCap]);
 
   const enableLocalDefault = useCallback(async () => {
     try {
@@ -380,7 +388,7 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
   const suppressed =
     !enabled ||
     signedOut ||
-    (platform === "web" && !capabilities.localTranscription) ||
+    (platform === "web" && !localTranscriptionCap) ||
     Boolean(recorder && (recorderActive(recorder) || recorder.sheetOpen)) ||
     captureSettingsOpen ||
     updateToastShowing;
