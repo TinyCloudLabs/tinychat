@@ -2,6 +2,7 @@
 /**
  * Check npm for newer same-major versions of pinned @tinycloud/* and @openkey/* packages
  * across root overrides/deps and declared workspaces, skipping patchedDependencies and major jumps.
+ * A peer dependency declared at the pinned version moves with it.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -10,7 +11,22 @@ import { fileURLToPath } from 'node:url';
 
 const TARGET_PREFIXES = ['@tinycloud/', '@openkey/'];
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-const DEP_SECTIONS = ['overrides', 'dependencies', 'devDependencies'];
+const WORKSPACE_SECTIONS = ['dependencies', 'devDependencies'];
+
+/** The sections of a manifest that pin a package. Overrides count at the root only. */
+const pinSections = (rel) => (rel === 'package.json' ? ['overrides', ...WORKSPACE_SECTIONS] : WORKSPACE_SECTIONS);
+
+/**
+ * The sections of `pkg` where `name` moves to `toVersion`: every older exact pin, and a peer dependency declared at
+ * one of the versions the repo pins (`fromVersions`). A peer range, or a peer at any other version, stays as it is.
+ */
+function sectionsToBump(rel, pkg, { name, fromVersions, toVersion }) {
+  return [...pinSections(rel), 'peerDependencies'].filter((section) => {
+    const current = pkg[section]?.[name];
+    if (typeof current !== 'string' || !parseSemver(current) || compareSemver(toVersion, current) <= 0) return false;
+    return section !== 'peerDependencies' || fromVersions.includes(current.trim());
+  });
+}
 
 export function isTargetPackage(name) {
   return TARGET_PREFIXES.some((prefix) => name.startsWith(prefix));
@@ -153,8 +169,7 @@ export async function planSdkBumps(rootDir, { fetchDistTags = fetchNpmDistTags }
   const pinnedVersions = new Map();
 
   for (const [rel, pkg] of manifests.entries()) {
-    const sections = rel === 'package.json' ? DEP_SECTIONS : ['dependencies', 'devDependencies'];
-    for (const section of sections) {
+    for (const section of pinSections(rel)) {
       const deps = pkg[section];
       if (!deps || typeof deps !== 'object') continue;
       for (const [name, version] of Object.entries(deps)) {
@@ -183,12 +198,8 @@ export async function planSdkBumps(rootDir, { fetchDistTags = fetchNpmDistTags }
     if (nextVersion) {
       const files = [];
       for (const [rel, pkg] of manifests.entries()) {
-        const sections = rel === 'package.json' ? DEP_SECTIONS : ['dependencies', 'devDependencies'];
-        for (const section of sections) {
-          const cur = pkg[section]?.[name];
-          if (typeof cur === 'string' && parseSemver(cur) && compareSemver(nextVersion, cur) > 0) {
-            files.push(`${rel}#${section}`);
-          }
+        for (const section of sectionsToBump(rel, pkg, { name, fromVersions: versions, toVersion: nextVersion })) {
+          files.push(`${rel}#${section}`);
         }
       }
       if (files.length > 0) {
@@ -263,24 +274,18 @@ export function applySdkBumps(rootDir, plan, { dryRun = false, writeChangesetPat
     return { updatedFiles: [], changesetWritten: null, prBodyWritten: null };
   }
 
-  const bumpMap = new Map(plan.bumps.map((b) => [b.name, b.toVersion]));
   const manifestPaths = discoverManifestPaths(rootDir);
   const updatedFiles = [];
 
   for (const rel of manifestPaths) {
     const abs = join(rootDir, rel);
     const pkg = JSON.parse(readFileSync(abs, 'utf8'));
-    const sections = rel === 'package.json' ? DEP_SECTIONS : ['dependencies', 'devDependencies'];
     let changed = false;
 
-    for (const section of sections) {
-      const deps = pkg[section];
-      if (!deps || typeof deps !== 'object') continue;
-      for (const [name, targetVersion] of bumpMap.entries()) {
-        if (typeof deps[name] === 'string' && parseSemver(deps[name]) && compareSemver(targetVersion, deps[name]) > 0) {
-          deps[name] = targetVersion;
-          changed = true;
-        }
+    for (const bump of plan.bumps) {
+      for (const section of sectionsToBump(rel, pkg, bump)) {
+        pkg[section][bump.name] = bump.toVersion;
+        changed = true;
       }
     }
 
