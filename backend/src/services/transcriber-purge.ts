@@ -41,7 +41,8 @@ class PurgeUnconfirmed extends Error {
 /** The reasons the transcription service puts in brackets when it could not confirm a removal. */
 const UNCONFIRMED_REASONS = [
   "row_not_purged", "recordings_remain", "transcript_remains", "objects_remain", "object_store_unavailable",
-  "provider_row_unlinked", "provider_row_mismatch",
+  "provider_row_unlinked", "provider_row_mismatch", "provider_row_not_ours", "provider_row_unproven",
+  "attributed_audio_remains", "not_found_unproven",
 ];
 const unconfirmedMessage = (reason: string) => `Could not confirm the capture provider deleted the recording (${reason})`;
 
