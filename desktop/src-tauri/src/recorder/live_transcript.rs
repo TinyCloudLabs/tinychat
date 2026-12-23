@@ -6,14 +6,14 @@ use tauri::{Emitter, Listener, Manager};
 use tauri_plugin_transcription::{CaptureDataEvent, CaptureLifecycleEvent, DegradedError};
 
 use crate::live_transcript_state::{
-    LIVE_TRANSCRIPT_EVENT, LiveStatus, LiveTranscriptEvent, LiveTranscriptSnapshot,
+    choose_live_backend, LiveBackendChoice, LiveDriver, LIVE_TRANSCRIPT_EVENT,
+    LIVE_UNAVAILABLE_REASON, LiveStatus, LiveTranscriptEvent, LiveTranscriptSnapshot,
     LiveTranscriptState, RawPartialWord, RawSegmentUpsert, RawSegmentWord,
 };
+use super::tstt_live::LiveTarget;
 
 const LIFECYCLE_EVENT: &str = "plugin:transcription:capture-lifecycle-event";
 const DATA_EVENT: &str = "plugin:transcription:capture-data-event";
-const APPLE_SPEECH_NOT_READY_REASON: &str = "Enable Apple Speech in Capture settings for live transcripts. Your recording still transcribes when you stop.";
-const LIVE_UNAVAILABLE_REASON: &str = "Live transcripts are unavailable on this device. Your recording still transcribes when you stop.";
 const DEGRADED_REASON: &str = "Live transcript is off for now. Full transcript runs when you stop.";
 
 #[derive(Default)]
@@ -26,6 +26,8 @@ pub struct LiveCaptureConfig {
     pub mode: TranscriptionMode,
     pub model: String,
     pub base_url: String,
+    pub driver: LiveDriver,
+    pub tstt_target: Option<LiveTarget>,
     pub provider_label: Option<String>,
     pub initial_status: LiveStatus,
     pub unavailable_reason: Option<String>,
@@ -37,10 +39,25 @@ impl LiveCaptureConfig {
             mode: TranscriptionMode::Batch,
             model: String::new(),
             base_url: String::new(),
+            driver: LiveDriver::None,
+            tstt_target: None,
             provider_label: None,
             initial_status: LiveStatus::Unavailable,
             unavailable_reason: reason,
         }
+    }
+}
+
+fn tstt_capture_config(target: LiveTarget) -> LiveCaptureConfig {
+    LiveCaptureConfig {
+        mode: TranscriptionMode::Batch,
+        model: String::new(),
+        base_url: String::new(),
+        driver: LiveDriver::Tstt,
+        provider_label: Some(target.spec.label.to_string()),
+        tstt_target: Some(target),
+        initial_status: LiveStatus::Starting,
+        unavailable_reason: None,
     }
 }
 
@@ -49,6 +66,8 @@ fn apple_speech_config() -> LiveCaptureConfig {
         mode: TranscriptionMode::Live,
         model: crate::local::APPLE_SPEECH_MODEL_ID.to_string(),
         base_url: anlg_transcribe_speechanalyzer::LOCAL_BASE_URL.to_string(),
+        driver: LiveDriver::Anarlog,
+        tstt_target: None,
         provider_label: Some("Apple Speech".to_string()),
         initial_status: LiveStatus::Starting,
         unavailable_reason: None,
@@ -58,10 +77,29 @@ fn apple_speech_config() -> LiveCaptureConfig {
 /// Chooses the live transcription backend for the active recording segment without changing
 /// the user's selected post-stop transcription model.
 pub async fn resolve_live_capture(app: &tauri::AppHandle) -> LiveCaptureConfig {
-    match super::extras::apple_speech_status(app).await {
-        Some(true) => apple_speech_config(),
-        Some(false) => LiveCaptureConfig::batch_only(Some(APPLE_SPEECH_NOT_READY_REASON.into())),
-        None => LiveCaptureConfig::batch_only(Some(LIVE_UNAVAILABLE_REASON.into())),
+    let availability = super::extras::live_model_availability(app).await;
+    match choose_live_backend(&availability) {
+        LiveBackendChoice::Tstt {
+            model_id,
+            gentle_partials,
+        } => {
+            if let Some(spec) = crate::tstt_models::spec(&model_id) {
+                if let Some(model_dir) = super::extras::tstt_model_dir(app, spec) {
+                    return tstt_capture_config(LiveTarget {
+                        spec,
+                        model_dir,
+                        gentle_partials,
+                    });
+                }
+            }
+            if availability.apple_speech_ready {
+                apple_speech_config()
+            } else {
+                LiveCaptureConfig::batch_only(Some(LIVE_UNAVAILABLE_REASON.into()))
+            }
+        }
+        LiveBackendChoice::AppleSpeech => apple_speech_config(),
+        LiveBackendChoice::Unavailable { reason } => LiveCaptureConfig::batch_only(Some(reason)),
     }
 }
 
@@ -83,6 +121,7 @@ pub fn begin_recording(
     let event = store.state.lock().begin_recording(
         recording_id.to_owned(),
         segment_id.to_owned(),
+        cfg.driver,
         cfg.provider_label.clone(),
         cfg.initial_status,
         cfg.unavailable_reason.clone(),
@@ -100,11 +139,77 @@ pub fn resume_segment(
     let event = store.state.lock().resume_segment(
         segment_id.to_owned(),
         offset_ms,
+        cfg.driver,
         cfg.provider_label.clone(),
         cfg.initial_status,
         cfg.unavailable_reason.clone(),
     );
     emit_event(app, event);
+}
+
+pub fn mark_tstt_live(app: &tauri::AppHandle, session_id: &str) {
+    let maybe_event = app
+        .state::<LiveTranscriptStore>()
+        .state
+        .lock()
+        .mark_tstt_live(session_id);
+    if let Some(event) = maybe_event {
+        emit_event(app, event);
+    }
+}
+
+pub fn mark_tstt_degraded(app: &tauri::AppHandle, session_id: &str, reason: String) {
+    let maybe_event = app
+        .state::<LiveTranscriptStore>()
+        .state
+        .lock()
+        .mark_tstt_degraded(session_id, reason);
+    if let Some(event) = maybe_event {
+        emit_event(app, event);
+    }
+}
+
+pub fn push_tstt_segment(app: &tauri::AppHandle, session_id: &str, piece: RawSegmentUpsert) {
+    let maybe_event = app
+        .state::<LiveTranscriptStore>()
+        .state
+        .lock()
+        .apply_segment_delta(session_id, vec![piece], Vec::new());
+    if let Some(event) = maybe_event {
+        emit_event(app, event);
+    }
+}
+
+/// Pushes a finished piece of a sentence that goes on, with the live words after it.
+pub fn push_tstt_split(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    piece: RawSegmentUpsert,
+    live_words: Vec<RawPartialWord>,
+) {
+    let maybe_event = app
+        .state::<LiveTranscriptStore>()
+        .state
+        .lock()
+        .apply_split(session_id, piece, live_words);
+    if let Some(event) = maybe_event {
+        emit_event(app, event);
+    }
+}
+
+pub fn push_tstt_partials(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    words: Vec<RawPartialWord>,
+) {
+    let maybe_event = app
+        .state::<LiveTranscriptStore>()
+        .state
+        .lock()
+        .apply_partials(session_id, words);
+    if let Some(event) = maybe_event {
+        emit_event(app, event);
+    }
 }
 
 pub async fn pause_segment(app: &tauri::AppHandle) {
@@ -186,6 +291,9 @@ pub fn install(app: &tauri::AppHandle) {
                     .collect();
                 let store = data_handle.state::<LiveTranscriptStore>();
                 let mut state = store.state.lock();
+                if state.driver() == LiveDriver::Tstt {
+                    return;
+                }
                 state.apply_segment_delta(&session_id, upserts, delta.removed_ids)
             }
             CaptureDataEvent::TranscriptDelta { session_id, delta } => {
@@ -201,6 +309,9 @@ pub fn install(app: &tauri::AppHandle) {
                     .collect();
                 let store = data_handle.state::<LiveTranscriptStore>();
                 let mut state = store.state.lock();
+                if state.driver() == LiveDriver::Tstt {
+                    return;
+                }
                 state.apply_partials(&session_id, words)
             }
             CaptureDataEvent::AudioAmplitude { .. } | CaptureDataEvent::MicMuted { .. } => None,
@@ -250,14 +361,18 @@ mod tests {
     }
 
     #[test]
-    fn apple_speech_not_ready_reason_names_capture_settings() {
-        assert_eq!(
-            APPLE_SPEECH_NOT_READY_REASON,
-            "Enable Apple Speech in Capture settings for live transcripts. Your recording still transcribes when you stop."
-        );
-        assert_eq!(
-            LIVE_UNAVAILABLE_REASON,
-            "Live transcripts are unavailable on this device. Your recording still transcribes when you stop."
-        );
+    fn the_chosen_backend_reaches_the_worker_unchanged() {
+        for gentle_partials in [false, true] {
+            let config = tstt_capture_config(LiveTarget {
+                spec: &crate::tstt_models::NANO,
+                model_dir: "models/tstt/nano".into(),
+                gentle_partials,
+            });
+            assert_eq!(config.driver, LiveDriver::Tstt);
+            assert_eq!(config.provider_label.as_deref(), Some(crate::tstt_models::NANO.label));
+            let target = config.tstt_target.expect("a local model");
+            assert_eq!(target.gentle_partials, gentle_partials);
+        }
+        assert!(apple_speech_config().tstt_target.is_none());
     }
 }

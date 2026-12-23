@@ -118,21 +118,21 @@ describe("formatOfferModelSize", () => {
 });
 
 describe("selectDesktopOfferModel", () => {
-  test("prefers Cohere Transcribe 2.0 when eligible", () => {
+  test("prefers Cohere Transcribe 2.0 Nano, which also writes the live transcript best", () => {
     const models = [
       desktopRow({ id: "apple-speech", label: "Apple Speech", sizeBytes: 0 }),
       desktopRow({ id: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0", sizeBytes: 2_146_686_844 }),
       desktopRow({ id: "cohere-transcribe-2.0-nano", label: "Cohere Transcribe 2.0 Nano", sizeBytes: 445_565_308 }),
     ];
     expect(selectDesktopOfferModel(models)).toEqual({
-      id: "cohere-transcribe-2.0",
-      label: "Cohere Transcribe 2.0",
-      sizeText: "2.1 GB",
+      id: "cohere-transcribe-2.0-nano",
+      label: "Cohere Transcribe 2.0 Nano",
+      sizeText: "446 MB",
       kind: "desktop",
     });
   });
 
-  test("falls back to Cohere Transcribe 2.0 Nano when 2.0 is omitted on lower-RAM Macs", () => {
+  test("offers Cohere Transcribe 2.0 Nano when 2.0 is omitted on lower-RAM Macs", () => {
     const models = [
       desktopRow({ id: "cohere-transcribe-2.0-nano", label: "Cohere Transcribe 2.0 Nano", sizeBytes: 445_565_308 }),
       desktopRow({ id: "parakeet-tdt-110m-en", label: "Parakeet TDT 110M (English)", sizeBytes: 116_518_407 }),
@@ -145,10 +145,24 @@ describe("selectDesktopOfferModel", () => {
     });
   });
 
-  test("returns null when any local model is already downloaded", () => {
+  test("still offers a downloadable local model when only built-in Apple Speech is ready", () => {
     const models = [
       desktopRow({ id: "apple-speech", label: "Apple Speech", downloaded: true }),
       desktopRow({ id: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0", sizeBytes: 2_146_686_844 }),
+    ];
+    expect(selectDesktopOfferModel(models)).toEqual({
+      id: "cohere-transcribe-2.0",
+      label: "Cohere Transcribe 2.0",
+      sizeText: "2.1 GB",
+      kind: "desktop",
+    });
+  });
+
+  test("returns null when any downloadable local tstt model is already downloaded", () => {
+    const models = [
+      desktopRow({ id: "apple-speech", label: "Apple Speech", downloaded: false }),
+      desktopRow({ id: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0", sizeBytes: 2_146_686_844 }),
+      desktopRow({ id: "parakeet-tdt-110m-en", label: "Parakeet TDT 110M (English)", downloaded: true }),
     ];
     expect(selectDesktopOfferModel(models)).toBeNull();
   });

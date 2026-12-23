@@ -25,6 +25,7 @@ mod google_oauth;
 mod in_app_media_guard;
 mod in_app_webview;
 mod live_transcript_state;
+mod live_worker;
 mod manage_storage;
 mod oauth_loopback;
 #[cfg(feature = "perf-probe")]
@@ -146,13 +147,16 @@ pub fn run() {
         let meter = std::sync::Arc::new(std::sync::Mutex::new(
             recorder::audio_provider::Meter::default(),
         ));
+        let live_audio_tap = recorder::audio_provider::LiveAudioTap::default();
         let builder = builder
             .manage(system_audio.clone())
             .manage(meter.clone())
+            .manage(live_audio_tap.clone())
             .manage(
                 std::sync::Arc::new(recorder::audio_provider::SelectableAudio::new(
                     system_audio,
                     meter,
+                    live_audio_tap,
                 )) as std::sync::Arc<dyn audio_actual::AudioProvider>,
             )
             .manage(record_launch::StartRequest::default())
@@ -440,6 +444,7 @@ pub fn run() {
                     in_app_webview::close_in_app_webview(app);
                     call_prompt::stop(app);
                     call_names::stop(app);
+                    recorder::tstt_live::stop_on_exit(app);
                     local::kill_local_stt_jobs(app);
                 }
                 _ => {}
