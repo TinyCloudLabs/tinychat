@@ -84,6 +84,8 @@ services:
     environment:
       # A dedicated RedPill key with its own provider-side budget; never the main chat key.
       REDPILL_API_KEY: ${REDPILL_API_KEY}
+      # The supervisor's switch and account list: the gateway holds the Courier and admits the same owners.
+      BOTS_COURIER_ENABLED: ${BOTS_COURIER_ENABLED:-false}
       # Scheduled reviews require a named pilot account on both lists. An empty pilot list disables them.
       BOTS_TEST_ACCOUNTS: ${BOTS_TEST_ACCOUNTS:-}
       BOTS_FEED_TASK_ACCOUNTS: ${BOTS_FEED_TASK_ACCOUNTS:-}

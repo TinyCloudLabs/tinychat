@@ -4,6 +4,7 @@
 
 import { dirname, join } from "node:path";
 import type { HistoryOptions } from "./history";
+import { accountList } from "./owner";
 import { createProvider, DEFAULT_PROVIDER, isProviderKind, PROVIDER_KINDS, providerNeedsKey, type ProviderKind } from "./providers/index";
 
 type Env = Record<string, string | undefined>;
@@ -122,7 +123,6 @@ export function supervisorConfig(env: Env): SupervisorConfig {
   if (controlKey && !/^[A-Za-z0-9_-]{43}$/.test(controlKey)) {
     throw new Error("BOTS_ADMISSION_CONTROL_KEY must be a 32-byte base64url key");
   }
-  const list = (env.BOTS_TEST_ACCOUNTS ?? "").split(",").map(value => value.trim().toLowerCase()).filter(Boolean);
   const limits: SandboxLimits = {
     memoryMb: int(env, "BOTS_SANDBOX_MEMORY_MB", 1536, 256),
     cpus: int(env, "BOTS_SANDBOX_CPUS", 1),
@@ -149,7 +149,7 @@ export function supervisorConfig(env: Env): SupervisorConfig {
     port: int(env, "PORT", 8080),
     serviceSecret,
     admissionControlKey: controlKey,
-    accounts: list.includes("*") ? "*" : new Set(list),
+    accounts: accountList(env.BOTS_TEST_ACCOUNTS),
     acceptLegacyOwnerHeader: legacyOwnerHeaderAccepted(env),
     model: inferenceModel(env),
     idleMs: int(env, "BOTS_IDLE_MS", 10 * 60_000, 1000),

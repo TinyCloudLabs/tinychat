@@ -52,3 +52,11 @@ test("the page reader is not on any network the supervisor, the sandboxes' socke
   }
   expect(compose.services["bots-supervisor"]!.networks).toEqual(["bots-internal"]);
 });
+
+test("the Courier switch and the account list reach the supervisor and the gateway alike", () => {
+  for (const name of ["bots-supervisor", "bots-gateway"]) {
+    const environment = compose.services[name]!.environment ?? {};
+    expect(environment.BOTS_COURIER_ENABLED).toBe("${BOTS_COURIER_ENABLED:-false}");
+    expect(environment.BOTS_TEST_ACCOUNTS).toBe("${BOTS_TEST_ACCOUNTS:-}");
+  }
+});

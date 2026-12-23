@@ -1,43 +1,29 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as courierLib from "@tinycloud/courier";
 import { AGENT_GRANT } from "@tinycloud/courier";
-import { NodeWasmBindings, PrivateKeySigner, TinyCloudNode } from "@tinycloud/node-sdk";
-import { courierIdentity } from "../courier/identity";
+import { TinyCloudNode } from "@tinycloud/node-sdk";
+import { signedGrant } from "./courier-fixtures";
 import { createCourierGrantStore } from "../courier/grant-store";
 import { createCourierControl } from "../courier/control";
+import { botIdFor } from "../owner";
+import { sealedGrantStore } from "../secret-store";
 import { createCourierPairing } from "../courier/pairing";
 import { createCourierPeerStore } from "../courier/peer-store";
 import * as libAdapter from "../courier/lib-adapter";
 import { courierContext, courierLibraryReady, CourierUnpairPending, CourierUpdateRequired, normalizeCourierError, sendMessage, verifiedCourierContext, type PairedPeer } from "../courier/lib-adapter";
 
-// A fixed test-only signer, derived at runtime so no key literal lives in the source.
-const signingKey = createHash("sha256").update("tinychat courier grant-store test signer").digest("hex");
 const dirs: string[] = [];
 let fetchSpy: { mockRestore(): void } | undefined;
 afterEach(() => { fetchSpy?.mockRestore(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 async function fixture(extra = false, days = 30) {
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => Response.json({ key: "42".repeat(32) })) as unknown as typeof fetch);
-  const signer = new PrivateKeySigner(signingKey);
-  const address = await signer.getAddress();
-  const owner = `did:pkh:eip155:1:${address.toLowerCase()}`;
-  const identity = await courierIdentity(owner);
-  const wasm = new NodeWasmBindings();
-  const spaceId = wasm.makeSpaceId(address, 1, "agents");
-  const abilities: Record<string, Record<string, string[]>> = {};
-  for (const entry of AGENT_GRANT) (abilities[entry.service.replace("tinycloud.", "")] ??= {})[entry.path!] = entry.actions;
-  if (extra) abilities.kv![""] = ["tinycloud.kv/get"];
-  const expiresAt = Date.now() + days * 86_400_000;
-  const prepared = wasm.prepareSession({ abilities, address, chainId: 1, domain: "node.tinycloud.xyz", issuedAt: new Date().toISOString(), expirationTime: new Date(expiresAt).toISOString(), spaceId, jwk: identity.publicJwk });
-  const signature = await signer.signMessage(prepared.siwe);
-  const session = wasm.completeSessionSetup({ ...prepared, signature });
-  const raw = { delegationHeader: session.delegationHeader, delegationCid: session.delegationCid, spaceId, address, chainId: 1, siwe: prepared.siwe, signature, verificationMethod: `${identity.did}#${identity.did.slice(8)}`, jwk: identity.publicJwk };
+  const { owner, grant } = await signedGrant({ extra, days });
   const dir = mkdtempSync(join(tmpdir(), "courier-grant-")); dirs.push(dir);
-  return { owner, grant: { raw, expiresAt }, dir, store: createCourierGrantStore(dir, new Uint8Array(32).fill(8)) };
+  return { owner, grant, dir, store: createCourierGrantStore(dir, new Uint8Array(32).fill(8)) };
 }
 
 test("signed exact Courier grant survives sealed restart without plaintext", async () => {
@@ -190,4 +176,20 @@ test("the library's hyphenated refusals reach callers as single typed errors", (
   expect(unpair).toMatchObject({ code: "unpair_pending" });
   const other = Object.assign(new Error("bad signature"), { code: "bad-delegation" });
   expect(normalizeCourierError(other)).toBe(other);
+});
+
+test("the store names the owners with an unexpired grant, from the sealed files at start and from every write after", async () => {
+  const f = await fixture();
+  expect(f.store.owners()).toEqual([]);
+  await f.store.put(f.owner, f.grant);
+  expect(f.store.owners()).toEqual([f.owner]);
+  const key = new Uint8Array(32).fill(8);
+  // A record filed under someone else's id names nobody.
+  const foreign = botIdFor(`did:pkh:eip155:1:0x${"11".repeat(20)}`);
+  sealedGrantStore(f.dir, key).save(foreign, foreign, { owner: f.owner, grant: f.grant });
+  expect(createCourierGrantStore(f.dir, key).owners()).toEqual([f.owner]);
+  expect(createCourierGrantStore(f.dir, key, () => f.grant.expiresAt).owners()).toEqual([]);
+  await f.store.delete(f.owner);
+  expect(f.store.owners()).toEqual([]);
+  expect(createCourierGrantStore(f.dir, key).owners()).toEqual([]);
 });

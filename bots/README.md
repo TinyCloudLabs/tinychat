@@ -129,13 +129,24 @@ access and assignments. Refresh the snapshot by reopening Advanced.
 
 ## Courier gateway (TC-4058)
 
-`BOTS_COURIER_ENABLED` must equal `true`; otherwise the gateway starts no Courier intake and its Courier
-control routes return 404. Only explicit addresses in `BOTS_TEST_ACCOUNTS` are eligible; `*` enables none.
-The gateway polls paired peers in-process every 15 seconds. An expired owner grant or peer delegation
-stops intake. No CLI, wake adapter or sandbox is used.
+`BOTS_COURIER_ENABLED` must equal `true` for the supervisor, the gateway and the backend; otherwise the gateway
+starts no Courier intake and its Courier control routes return 404. `BOTS_TEST_ACCOUNTS` decides who may use
+Courier, with the same meaning in the backend, the supervisor and the gateway: `*` admits every account the
+backend signed in, an explicit list admits those addresses, and an empty list admits nobody.
 
-Pairing uses the headless API of `@tinycloud/courier` 0.11.0 and accepts only signed-challenge artifacts
-(`challengeVersion: 1`, signed C completion). 0.11 artifacts advertise `peerDelegationDays`, which must be
+Whom the gateway works for is a separate question. Every 15 seconds a pass visits the admitted owners who have an
+unexpired stored grant and something to do: a paired agent, a pending pairing or a revocation that is due. The
+stores keep that answer in memory from their sealed files and update it on every write, so an owner who sets up
+while the gateway runs is visited in the next pass, and an owner with nothing to do costs no file read, session or
+request. Owners with only leftover library records are visited at most every 10 minutes, to sweep those records.
+An expired owner grant or peer delegation stops intake. No CLI, wake adapter or sandbox is used.
+
+A visit renews and cleans up the owner's pairings, then reads and answers each paired agent's messages. An owner
+has at most one visit at a time and eight owners are visited at once. A visit that takes longer than 30 seconds
+gives its place to the next owner and carries on, so a slow or failing owner delays only their own answers.
+
+Pairing uses the headless API of `@tinycloud/courier` 0.15.0 and accepts only signed-challenge artifacts
+(`challengeVersion: 1`, signed C completion). Artifacts advertise `peerDelegationDays`, which must be
 a whole number from 1 to 3650 days. That number is not used to set any lifetime. The grant TrustBot issues
 from an unsigned A lasts 7 days (library-owned). A finalized peer whose effective expiry is more than
 30 days away is refused and revoked. When a pairing expires, the owner pairs again.
@@ -154,7 +165,7 @@ any turn. At most 5,000 receipts are kept per owner: over the bound the oldest a
 unacknowledged ones are never dropped, and when all 5,000 are unacknowledged new intake is refused and
 logged as `receipts_full`. Conversations retain the
 latest 200 messages each, at most 50 conversations per owner, with oldest entries removed first and a
-30-day text TTL. The owner reads and deletes them from **Courier conversations** in TrustBot's panel.
+30-day text TTL, checked when the owner looks, when a message arrives and every 10 minutes. The owner reads and deletes them from **Courier conversations** in TrustBot's panel.
 The backend proxies owner-authenticated thread list, read and delete routes under
 `/api/bots/main/courier/threads`; these routes cannot send a reply.
 
@@ -165,8 +176,7 @@ token budget, so a peer cannot use up Main's chat. A second Courier call while o
 exhausted Courier model allowance, gets the fixed "busy" or "allowance" sentence; neither is silence. Read
 tools count toward Main's 200 reads a day, and Courier reads also have a sub-cap of 50 a day per owner;
 Courier reads add no held mark, since a Courier turn has no tool that acts on one. A turn that runs
-past 90 seconds is recorded as `reply_lost` and never retried, so one peer cannot hold the tick; owners are
-polled two at a time. Peer text uses the existing
+past 90 seconds is recorded as `reply_lost` and never retried. Peer text uses the existing
 untrusted-record wrapper. Web, secret, question, action and bot-message tools are absent and refused at
 dispatch. Requests and tasks get the fixed refusal; informs are stored without a reply.
 
@@ -855,6 +865,7 @@ Its configuration lives in the `production-bots` GitHub environment:
 | `BOTS_PHALA_CVM_ID` | variable | the bots CVM; required, never the backend's `PHALA_CVM_ID` |
 | `BOTS_INGRESS_DOMAIN` | variable | the bots TLS hostname; required |
 | `BOTS_TEST_ACCOUNTS` | variable | the same list as the backend's; empty admits nobody |
+| `BOTS_COURIER_ENABLED` | variable | `true` turns on Courier for the supervisor and the gateway, the same value as the backend's; defaults to false |
 | `BOTS_HISTORY_DRAFT_CHECKPOINTS` | variable | optional, defaults to false. Applies to new drafts only when history is enabled |
 | limit overrides from [Configuration](#configuration) | variables | optional, e.g. `BOTS_MODEL`, `BOTS_TOTAL_MEMORY_MB`, `BOTS_GLOBAL_DAILY_TOKENS`; empty keeps the compose default |
 | `PHALA_CLOUD_API_KEY` | secret | deploy tooling only; never a CVM env |

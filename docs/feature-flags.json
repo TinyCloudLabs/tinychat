@@ -63,8 +63,8 @@
       "surface": "docker-compose.phala.yml, bots/docker-compose.phala.yml",
       "prodState": "off",
       "owner": "Clarissa",
-      "targetFlipDate": "2026-12-24",
-      "reason": "Courier serves only accounts listed by address in BOTS_TEST_ACCOUNTS, and production now uses *. Turn on once Courier supports the * list."
+      "targetFlipDate": "2026-12-31",
+      "reason": "Courier serves every account the BOTS_TEST_ACCOUNTS list admits, * included, on the current Courier release. Turn on once the bots service and the backend are deployed from a commit that contains this."
     },
     {
       "name": "VITE_ONE_ADD_APP",

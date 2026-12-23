@@ -490,15 +490,18 @@ test("maintenance revokes SDK records no local row accounts for, and leaves owne
   expect(await store.listRetired(owner)).toEqual([]);
 });
 
-test("maintenance restores the grant session every tick only for owners with rows; idle owners at most every 10 minutes", async () => {
-  const { pairing, adapter, advance } = setup();
+test("maintenance restores the grant session every tick for owners with rows, at most every 10 minutes for owners with only SDK records, and never for anyone else", async () => {
+  const { pairing, adapter, store, advance } = setup();
   const idle = `did:pkh:eip155:1:0x${"3".repeat(40)}`;
+  const nothing = `did:pkh:eip155:1:0x${"4".repeat(40)}`;
+  const scope = { ownerDid: idle, courierDid: "did:key:zTrustBot", spaceId: `tinycloud:${idle.slice(4)}:agents`, host: "https://node.tinycloud.xyz" };
+  await store.transaction(scope, tx => tx.save("reader", { version: 1 }));
   const restored: string[] = [];
   const context = adapter.context;
   adapter.context = async (who, grant, store) => { restored.push(who); return context(who, grant, store); };
   await pairing.pair(owner, JSON.stringify(start));
   restored.length = 0;
-  const tick = async () => { await pairing.maintain(owner); await pairing.maintain(idle); };
+  const tick = async () => { await pairing.maintain(owner); await pairing.maintain(idle); await pairing.maintain(nothing); };
   await tick();
   expect(restored).toEqual([owner, idle]);
   for (let elapsed = 15_000; elapsed < 10 * 60_000; elapsed += 15_000) { advance(15_000); await tick(); }
@@ -507,4 +510,10 @@ test("maintenance restores the grant session every tick only for owners with row
   advance(15_000);
   await tick();
   expect(restored.filter(who => who === idle)).toHaveLength(2);
+  expect(restored).not.toContain(nothing);
+  // The last record gone, there is nothing left to come back for.
+  await store.transaction(scope, tx => tx.save("reader", undefined));
+  advance(10 * 60_000);
+  expect(pairing.due(idle)).toBe(false);
+  expect(pairing.due(owner)).toBe(true);
 });

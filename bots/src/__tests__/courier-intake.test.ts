@@ -37,7 +37,7 @@ async function setup(extra: Partial<Omit<CourierIntakeOptions, "store">> = {}) {
   for (const other of others) inboxes[other.handle] = [];
   const inbox = (handle: string) => inboxes[handle]!;
   const options = {
-    owners: [owner], grants: { get: async () => grantValid ? { raw: {}, expiresAt: now + 60_000 } : undefined },
+    owners: () => [owner], grants: { get: async () => grantValid ? { raw: {}, expiresAt: now + 60_000 } : undefined },
     peers: { list: async () => paired ? [peer, ...others.filter(other => inbox(other.handle).length)] : [] },
     transport: async (_owner: string, _grant: unknown, who: { handle: string }) => ({
       inbox: async () => { reads++; return inbox(who.handle); },
@@ -224,30 +224,111 @@ test("a turn past its deadline is recorded as reply_lost, sends nothing, is not 
   hang.reject(new Error("late")); await Promise.resolve();
 });
 
-test("owners are polled two at a time", async () => {
-  const owners = ["ab", "cd", "ef"].map(byte => `did:pkh:eip155:1:0x${byte.repeat(20)}`);
+const did = (byte: string) => `did:pkh:eip155:1:0x${byte.repeat(20)}`;
+
+/** Several owners, each with one paired agent and one waiting question; `turn` decides how each owner's answer goes. */
+function several(owners: string[], turn: (owner: string) => Promise<void>, extra: Partial<Omit<CourierIntakeOptions, "store">> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "courier-intake-")); dirs.push(dir);
-  const gate = Promise.withResolvers<void>();
-  const reached = Promise.withResolvers<void>();
-  let active = 0; let peak = 0; let started = 0; let sent = 0;
   const now = 1_800_000_000_000;
-  const peer = { handle: "cli", peerDid: "did:key:cli", status: "paired" as const, pairedAt: now - 1000, delegationExpiresAt: now + 86_400_000 };
+  const sent: string[] = [];
   const intake = new CourierIntake({
-    owners, grants: { get: async () => ({ raw: {}, expiresAt: now + 60_000 }) }, peers: { list: async () => [peer] },
-    transport: async () => ({
-      inbox: async () => [{ id: "m", threadId: "t", kind: "ask", text: "hi" }],
-      reply: async () => { sent++; },
+    owners: () => owners, grants: { get: async () => ({ raw: {}, expiresAt: now + 60_000 }) },
+    peers: { list: async owner => [{ handle: "cli", peerDid: `did:key:${owner.slice(-2)}`, status: "paired" as const, pairedAt: now - 1000, delegationExpiresAt: now + 86_400_000 }] },
+    transport: async owner => ({
+      inbox: async () => [{ id: "m", threadId: "t", kind: "ask", text: `question from ${owner}` }],
+      reply: async () => { sent.push(owner); },
       acknowledge: async () => {},
     }),
-    turn: async () => { active++; peak = Math.max(peak, active); if (++started === 2) reached.resolve(); await gate.promise; active--; return guardedAnswer("answer"); },
-    now: () => now, store: courierIntakeStore(dir, new Uint8Array(32).fill(7)), libraryReady: () => {},
+    turn: async owner => { await turn(owner); return guardedAnswer("answer"); },
+    now: () => now, store: courierIntakeStore(dir, new Uint8Array(32).fill(7)), libraryReady: () => {}, log: () => {}, ...extra,
   });
-  const polling = intake.poll();
+  return { intake, sent };
+}
+
+test("owners are visited up to the limit at once", async () => {
+  const gate = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  let active = 0; let peak = 0; let started = 0;
+  const s = several([did("ab"), did("cd"), did("ef")], async () => {
+    active++; peak = Math.max(peak, active); if (++started === 2) reached.resolve(); await gate.promise; active--;
+  }, { concurrency: 2 });
+  const polling = s.intake.poll();
   await reached.promise;
   await new Promise(done => setImmediate(done));
   expect(started).toBe(2);
   gate.resolve(); await polling;
-  expect(peak).toBe(2); expect(sent).toBe(3);
+  expect(peak).toBe(2); expect(s.sent).toHaveLength(3);
+});
+
+test("a slow owner holds up nobody: the others are answered in the same pass and in the next ones", async () => {
+  const [slow, second, third] = [did("ab"), did("cd"), did("ef")];
+  const gate = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const owners = [slow, second];
+  // One slot, which the slow owner takes first and gives up after 5 ms while their own visit goes on.
+  const s = several(owners, async owner => { if (owner === slow) await gate.promise; else if (owner === third) answered.resolve(); }, { concurrency: 1, slotMs: 5 });
+  const first = s.intake.poll();
+  // Set up while the first pass still runs: the next pass finds the new owner and leaves the slow visit alone.
+  owners.push(third);
+  const next = s.intake.poll();
+  await answered.promise;
+  expect(s.sent).not.toContain(slow);
+  gate.resolve(); await Promise.all([first, next]);
+  expect([...s.sent].sort()).toEqual([slow, second, third].sort());
+});
+
+test("an owner whose upkeep, peers or grant fail does not stop the pass, and is visited again in the next one", async () => {
+  const [failing, other] = [did("ab"), did("cd")];
+  let broken = true;
+  const now = 1_800_000_000_000;
+  const s = several([failing, other], async () => {}, {
+    upkeep: async owner => { if (owner === other) throw new Error("offline"); },
+    grants: { get: async owner => { if (broken && owner === failing) throw new Error("unreadable"); return { raw: {}, expiresAt: now + 60_000 }; } },
+  });
+  await s.intake.poll();
+  expect(s.sent).toEqual([other]);
+  broken = false;
+  await s.intake.poll();
+  expect(s.sent).toEqual([other, failing]);
+});
+
+test("one owner's conversations are never listed, opened or deleted for another", async () => {
+  const [mine, theirs] = [did("ab"), did("cd")];
+  const s = several([mine, theirs], async () => {});
+  await s.intake.poll();
+  const [ours, foreign] = [s.intake.threads(mine), s.intake.threads(theirs)];
+  expect(ours).toHaveLength(1); expect(foreign).toHaveLength(1);
+  expect(ours[0]!.messages[0]!.text).toBe(`question from ${mine}`);
+  expect(s.intake.thread(mine, foreign[0]!.id)).toBeUndefined();
+  s.intake.deleteThread(mine, foreign[0]!.id);
+  expect(s.intake.threadSummaries(theirs).map(thread => thread.id)).toEqual([foreign[0]!.id]);
+  // Someone who never had a conversation: looking and deleting stores nothing for them.
+  const stranger = did("ef");
+  expect(s.intake.threads(stranger)).toEqual([]);
+  s.intake.deleteThread(stranger, foreign[0]!.id);
+  expect(s.intake.options.store.load().has(botIdFor(stranger))).toBe(false);
+});
+
+test("settling an owner waits for their running visit, and drops one that has not started", async () => {
+  const [running, waiting] = [did("ab"), did("cd")];
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const s = several([running, waiting], async () => { started.resolve(); await gate.promise; }, { concurrency: 1 });
+  const polling = s.intake.poll();
+  await started.promise;
+  await s.intake.settle(waiting);
+  let settled = false;
+  const done = s.intake.settle(running).then(() => { settled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(settled).toBe(false);
+  gate.resolve(); await done; await polling;
+  expect(s.sent).toEqual([running]);
+});
+
+test("an owner without a live peer costs no grant lookup, which would restore a session", async () => {
+  const f = untouchedGrants();
+  await f.intake({ libraryReady: () => {} }).poll();
+  expect(f.lookups).toEqual([]);
 });
 
 test("receipts of acknowledged messages are pruned after 30 days; unacknowledged ones are kept", async () => {
@@ -271,7 +352,7 @@ function untouchedGrants() {
   const lookups: string[] = [];
   const dir = mkdtempSync(join(tmpdir(), "courier-intake-")); dirs.push(dir);
   const intake = (extra: Partial<Omit<CourierIntakeOptions, "store">>) => new CourierIntake({
-    owners: [`did:pkh:eip155:1:0x${"ab".repeat(20)}`], grants: { get: async owner => { lookups.push(owner); return undefined; } }, peers: { list: async () => [] },
+    owners: () => [`did:pkh:eip155:1:0x${"ab".repeat(20)}`], grants: { get: async owner => { lookups.push(owner); return undefined; } }, peers: { list: async () => [] },
     transport: async () => { throw new Error("unused_transport"); }, turn: async () => guardedAnswer("answer"),
     store: courierIntakeStore(dir, new Uint8Array(32).fill(7)), ...extra,
   });
