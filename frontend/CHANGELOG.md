@@ -16,6 +16,13 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.36.1
+
+### Patch Changes
+
+- c2aa36f: Roll out the Ceramic & Obsidian TinyCloud One brand icons across macOS Desktop (with live light/dark Dock icon switching), iOS (Light, Dark, and Tinted icons plus light/dark splashes), Android (adaptive light/dark foregrounds, monochrome vector drawable, legacy icons, and light/dark splashes), Play Store, and Web (adaptive SVG favicon, theme-aware icons, and canonical double-cloud mark).
+- 4ca8649: Approved Feed rules now answer the cards they cover while your Feed is open, and each use shows an update with a link to revoke the rule. Suggested rules can be reviewed and approved in the Feed.
+
 ## 0.36.1-beta.1
 
 ### Patch Changes

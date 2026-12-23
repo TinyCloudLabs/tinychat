@@ -1,5 +1,15 @@
 # @tinychat/backend
 
+## 0.19.2
+
+### Patch Changes
+
+- bf2e46b: Update axios to 1.21.1.
+- ed9716f: Update axios to 1.21.0.
+- 78ab18f: Log more of the reasons why a recording removal was refused.
+- b13f81d: Log why a recording removal was refused.
+- e2b7055: Log a counts-only summary of recording removals waiting for confirmation
+
 ## 0.19.2-beta.4
 
 ### Patch Changes
