@@ -782,7 +782,10 @@ try {
       "drawable-port-xxxhdpi": [1280, 1920],
     };
     for (const [folder, [w, h]] of Object.entries(splashes)) {
-      const nightFolder = folder === "drawable" ? "drawable-night" : folder.replace("drawable-", "drawable-night-");
+      const nightFolder =
+        folder === "drawable"
+          ? "drawable-night"
+          : folder.replace(/^(drawable-(?:land|port))-/, "$1-night-");
       writeFile(
         path.join(ANDROID_RES, `${folder}/splash.png`),
         await renderSvg(page, splashSvg(w, h, LIGHT_BG_MID, LIGHT_MARK, 0.3), w, h, {
