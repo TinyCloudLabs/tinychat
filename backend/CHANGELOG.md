@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.19.1-beta.0
+
+### Patch Changes
+
+- 8a619f2: Coalesce concurrent bot-history KV scans, add capped exponential backoff to secret grant polling, and cache the transcriber index to cut idle backend and bot KV reads.
+
 ## 0.19.0
 
 ### Minor Changes
