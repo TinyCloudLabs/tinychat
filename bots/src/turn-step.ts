@@ -32,6 +32,7 @@ const STEP_OF_TOOL: Readonly<Record<string, TurnStepId>> = {
   mcp__app_list_chats: "chats", mcp__app_read_chat: "chats",
   mcp__app_list_vault_files: "files", mcp__app_read_vault_file: "files",
   mcp__app_list_telegram_chats: "telegram", mcp__app_read_telegram_chat: "telegram",
+  mcp__app_list_mcp_watches: "feed", mcp__app_watch_mcp_events: "feed", mcp__app_unwatch_mcp_events: "feed",
   message_bot: "bot_message",
 };
 

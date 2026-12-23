@@ -19,6 +19,8 @@ export const ALLOWED_TOOLS: Readonly<Record<McpServer, readonly string[]>> = {
     // TrustBot's uploaded vault file reads (file-tools.ts): read-only, through the same grant.
     "list_vault_files", "read_vault_file",
     "list_telegram_chats", "read_telegram_chat",
+    // TrustBot's SEP-3415 MCP Events watches (mcp-events/): gateway-verified, zero credentials in sandbox.
+    "list_mcp_watches", "watch_mcp_events", "unwatch_mcp_events",
   ],
 };
 

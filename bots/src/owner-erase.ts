@@ -22,6 +22,8 @@ export interface OwnerEraseDeps {
   /** Cancel any run before clearing other gateway state. Also remove sealed files while the pilot is disabled. */
   eraseTasks?(owner: string): void;
   erasePosts?(owner: string): void;
+  /** Stop active MCP event watches and remove the owner's sealed watch/receipt state. */
+  eraseMcpEvents?(owner: string): Promise<void> | void;
   /** The owner's Courier state, whichever way the gateway holds it. Throws unless it is all gone. */
   eraseCourier(owner: string): Promise<void>;
 }
@@ -42,6 +44,7 @@ export async function ownerErase(req: Request, route: RegExpExecArray, deps: Own
   let tasksCleared = true;
   try { deps.eraseTasks?.(owner); } catch { tasksCleared = false; }
   try { deps.erasePosts?.(owner); } catch { tasksCleared = false; }
+  try { await deps.eraseMcpEvents?.(owner); } catch { tasksCleared = false; }
   try {
     const ids = deps.gateway.ownedBots([botIdFor(owner), ...[...new Set(keys)].map(key => botIdFor(owner, key)), courierBotId(owner)]);
     for (const id of ids) {

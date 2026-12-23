@@ -121,6 +121,7 @@ Bun.serve({
     admit: cfg.admissionControlKey ? createAdmissionClient(cfg.egressRoot, cfg.admissionControlKey) : undefined,
     courierControlSocket: courierEnabled ? join(cfg.egressRoot, "control.sock") : undefined,
     feedTasksControlSocket: join(cfg.egressRoot, "control.sock"),
+    mcpEventsControlSocket: join(cfg.egressRoot, "control.sock"),
     telemetry: collectTelemetry,
   }),
 });

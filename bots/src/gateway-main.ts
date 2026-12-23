@@ -52,6 +52,8 @@ import { parseAsksPush } from "./asks";
 import { startCourierGateway, type CourierGateway } from "./courier/runtime";
 import { courierPeerHash } from "./courier/intake";
 import { courierHost } from "./courier/host";
+import { eraseMcpEventsFiles } from "./mcp-events/store";
+import { startMcpEventsGateway, type McpEventsGateway } from "./mcp-events/runtime";
 
 const { backendOrigin, backendCallSecret, ...cfg } = gatewayConfig(process.env);
 const admit = createAdmissionRelay(backendOrigin, backendCallSecret);
@@ -77,6 +79,7 @@ function startGateway(): { gateway: Gateway; reads: MeetingDesk } {
       // Which conversations hold the owner's data, beside the budget file; an unreadable file stops the start.
       meetings: reads,
       privateFeed: feedPosts?.posts,
+      mcpEvents: mcpEvents?.runtime,
       actionStore: fileActionLedgerStore(join(dirname(cfg.budgetFile), "actions.json")),
       verifiedFetch: aci ? (botId, url, init, archive) => aci.fetch(botId, url, init, archive) : undefined,
       secrets,
@@ -98,6 +101,15 @@ let feedPosts: Awaited<ReturnType<typeof startFeedPosts>> | undefined;
 if (feedOwners.size && aci && backendCallSecret) {
   try { feedPosts = await startFeedPosts(dirname(cfg.budgetFile), feedOwners); }
   catch { console.error(JSON.stringify({ gateway: "feed_posts", outcome: "unavailable" })); }
+}
+let mcpEvents: McpEventsGateway | undefined;
+try {
+  mcpEvents = await startMcpEventsGateway({
+    root: dirname(cfg.budgetFile),
+    webhookBaseUrl: process.env.BOTS_MCP_WEBHOOK_BASE_URL,
+  });
+} catch {
+  console.error(JSON.stringify({ gateway: "mcp_events", outcome: "unavailable" }));
 }
 const { gateway, reads } = startGateway();
 let feedTasks: Awaited<ReturnType<typeof startFeedTasks>> | undefined;
@@ -185,6 +197,10 @@ const control = Bun.serve({
       try { return await courier?.control(req) ?? new Response(null, { status: 404 }); }
       catch { return new Response(null, { status: 503 }); }
     }
+    if (pathname.startsWith("/mcp-events/") || pathname.startsWith("/mcp-events-webhook/")) {
+      try { return await mcpEvents?.runtime.control(req) ?? new Response(null, { status: 503 }); }
+      catch { return new Response(null, { status: 503 }); }
+    }
     const eraseMatch = OWNER_ERASE_ROUTE.exec(pathname);
     if (eraseMatch) {
       return ownerErase(req, eraseMatch, {
@@ -194,6 +210,7 @@ const control = Bun.serve({
         eraseSealed: secrets ? undefined : botIds => removeSealedFor(cfg.secretGrantsDir!, botIds),
         erasePosts: owner => feedPosts ? feedPosts.posts.erase(owner) : eraseFeedPosts(dirname(cfg.budgetFile), owner),
         eraseTasks: owner => feedTasks ? feedTasks.scheduler.erase(owner) : eraseFeedTasks(dirname(cfg.budgetFile), owner),
+        eraseMcpEvents: owner => mcpEvents ? mcpEvents.runtime.erase(owner) : eraseMcpEventsFiles(dirname(cfg.budgetFile), owner),
         eraseCourier: owner => courier ? courier.erase(owner) : eraseCourierFiles(dirname(cfg.budgetFile), owner),
       });
     }
@@ -316,6 +333,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     feedPosts?.stop();
     feedTasks?.stop();
     courier?.stop();
+    void mcpEvents?.stop();
     for (const botId of [...listeners.keys()]) unlisten(botId);
     void control.stop(true);
     process.exit(0);
