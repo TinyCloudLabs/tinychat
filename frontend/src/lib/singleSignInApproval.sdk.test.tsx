@@ -5,9 +5,9 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import { atOrigin } from "@/test/productOrigin";
 import { authorizeBotHistory, botHistoryOwnerPermissions, clearHistoryDecline } from "@/bots/historyAuthorization";
-import { BOT_HISTORY_KEY_PATH } from "@/bots/botHistoryKey";
 import { readAreaPermissions } from "@/bots/trustbotReadAreas";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState } from "@/shell/homeFeatureAccess";
 import { connectorSecretsGrantMissing, resetVaultSecretCacheForTests, saveConnectorKey } from "./connectors/connectorSecrets";
@@ -102,7 +102,7 @@ function makeWallet(signCalls: string[]): EIP1193Provider {
 }
 
 describe("TinyCloud One single sign-in approval", () => {
-  test("fresh sign-in covers Connectors' storage, network.create and Canvas in one approval; secret keys and Bot History's key are asked for on use (TC-4601)", async () => {
+  test("fresh sign-in covers Connectors' storage, network.create, Bot History's exact key, and Canvas in one approval; connector secret keys are asked for on use", async () => {
     const signCalls: string[] = [];
     const manifest = webSignInManifest(WEB_APP_MANIFEST, [], ADDRESS);
     expect(manifest).toEqual(baseSignInManifest(WEB_APP_MANIFEST, ADDRESS));
@@ -113,11 +113,11 @@ describe("TinyCloud One single sign-in approval", () => {
       await tcw.signIn();
       expect(signCalls).toHaveLength(1);
 
-      // 1. Zero decrypt of any kind: not the whole network, not a connector key, not Bot History's key.
+      // 1. Zero whole-network decrypt and zero connector secrets; Bot History's exact key is included.
       expect(tcw.hasPermissions([encryptionDecryptGrant(ADDRESS)])).toBe(false);
       expect(sessionCoversHomeFeature(tcw, "connectors", ADDRESS)).toBe(true);
       expect(connectorSecretsGrantMissing(tcw)).toBe(true);
-      expect(tcw.hasPermissions(botHistoryOwnerPermissions(ADDRESS))).toBe(false);
+      expect(tcw.hasPermissions(botHistoryOwnerPermissions(ADDRESS))).toBe(true);
       expect(tcw.hasPermissions([connectorNetworkSetupPermission(ADDRESS)])).toBe(true);
       expect(tcw.hasPermissions(CANVAS_PERMISSIONS)).toBe(true);
 
@@ -181,35 +181,20 @@ describe("TinyCloud One single sign-in approval", () => {
       expect(ensuredNetworks).toBe(1);
       expect(connectorApprovalPrompts).toBe(0);
 
-      // 5. Opening Main Bot asks once, in place, for Bot History's key alone, for an hour (network.create is held).
+      // 5. Opening Main Bot succeeds with zero extra OpenKey prompts because Bot History's exact key is in sign-in.
       let botConnectCalls = 0;
       let botRequestCalls = 0;
-      const botAsked: { permissions: PermissionEntry[]; expiryMs: number }[] = [];
-      let botGranted = false;
       let publishedCount = 0;
-      const descriptor = {
-        v: 1 as const,
-        owner: `did:pkh:eip155:1:${ADDRESS}`,
-        networkId: connectorNetworkSetupPermission(ADDRESS).path,
-        keyPath: BOT_HISTORY_KEY_PATH,
-        alg: "X25519" as const,
-        keyVersion: 1,
+      const descriptor = makeTestBotHistoryKeyDescriptor(connectorNetworkSetupPermission(ADDRESS).path, {
         publicEncryptionKey: "pub",
-        kind: "deletable" as const,
-        state: "active" as const,
-        iat: Math.floor(Date.now() / 1000),
-        exp: Math.floor(Date.now() / 1000) + 3600,
-      };
+      });
       const botTcw = {
         session: () => tcw.session(),
         permissionsReady: () => tcw.permissionsReady(),
-        hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions)
-          || (botGranted && permissions.every((entry) => botHistoryOwnerPermissions(ADDRESS).some((held) => held.path === entry.path))),
+        hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions),
         setRuntimePermissionSigner: () => {},
-        requestPermissions: async (permissions: PermissionEntry[], options: { expiryMs: number }) => {
+        requestPermissions: async () => {
           botRequestCalls++;
-          botAsked.push({ permissions, expiryMs: options.expiryMs });
-          botGranted = true;
           return { approved: true };
         },
         getEncryptionNetwork: async () => null,
@@ -224,10 +209,8 @@ describe("TinyCloud One single sign-in approval", () => {
         async () => ({ enabled: true, bots: [] } as never),
         { postDescriptor: async () => { publishedCount++; } },
       );
-      expect(botConnectCalls).toBe(1);
-      expect(botRequestCalls).toBe(1);
-      expect(botAsked[0]!.permissions).toEqual(botHistoryOwnerPermissions(ADDRESS));
-      expect(botAsked[0]!.expiryMs).toBe(60 * 60_000);
+      expect(botConnectCalls).toBe(0);
+      expect(botRequestCalls).toBe(0);
       expect(publishedCount).toBe(1);
 
       // 6. Enabling Canvas completes silently with zero requestPermissions prompts.

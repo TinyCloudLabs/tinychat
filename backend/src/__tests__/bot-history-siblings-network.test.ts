@@ -58,9 +58,10 @@ test.skipIf(!host)("real TinyCloud: a second bot has its own grant, directory an
     const payload: BotHistoryKeyDescriptorPayload = {
       v: 1, type: "tinychat.bot-history.key-descriptor/v1", owner: `did:pkh:eip155:1:${address}`, networkId: network,
       keyPath: BOT_HISTORY_KEY_PATH, alg: desc.alg, keyVersion: desc.keyVersion, publicEncryptionKey: desc.publicEncryptionKey,
+      publicKemKey: desc.publicKemKey!, publicKemKeyHash: desc.publicKemKeyHash!, keyAttestation: desc.keyAttestation!,
       kind: "deletable", state: "active", iat: nowSec, exp: Math.floor(Math.min(siweExpMs, Date.now() + BOT_HISTORY_KEY_MAX_MS) / 1000),
     };
-    const sig = Buffer.from(await client.signSessionBytes(Buffer.from(canonicalizeEncryptionJson({ ...payload }), "utf8"))).toString("base64");
+    const sig = Buffer.from(await client.signSessionBytes(Buffer.from(canonicalizeEncryptionJson(JSON.parse(JSON.stringify(payload))), "utf8"))).toString("base64");
     return { descriptor: payload, descriptorSignature: sig, signerDid: client.session!.verificationMethod.split("#")[0]!, siwe: client.session!.siwe, signature: client.session!.signature };
   };
   let rotated: TinyCloudNode | undefined;

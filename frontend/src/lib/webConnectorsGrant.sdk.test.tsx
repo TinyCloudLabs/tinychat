@@ -101,13 +101,13 @@ async function reload(): Promise<TinyCloudWeb> {
   return restored.tcw!;
 }
 
-test("a new web account signs Connectors' storage and network.create alone, whatever this device used, while restore manifest stays minimal (TC-4601)", () => {
+test("a new web account signs Connectors' storage, network.create, and exact Bot History key, whatever this device used, while restore manifest stays minimal", () => {
   expect(webRestoreManifest(base)).toEqual({ ...base, secrets: {} });
   expect(base.permissions?.some((entry) => entry.service === "tinycloud.encryption")).toBe(false);
-  expect(webSignInManifest(base, [], ADDRESS).permissions?.filter((entry) => entry.service === "tinycloud.encryption")).toHaveLength(1);
+  expect(webSignInManifest(base, [], ADDRESS).permissions?.filter((entry) => entry.service === "tinycloud.encryption")).toHaveLength(2);
   expect(rememberHomeFeature(localStorage, ADDRESS, "connectors")).toBe(true);
   const manifest = webSignInManifest(base, readHomeFeatures(localStorage, ADDRESS.toLowerCase()), ADDRESS);
-  expect(manifest.permissions?.filter((entry) => entry.service === "tinycloud.encryption")).toHaveLength(1);
+  expect(manifest.permissions?.filter((entry) => entry.service === "tinycloud.encryption")).toHaveLength(2);
   expect(manifest.secrets).toBeUndefined();
   expect(readHomeFeatures(localStorage, "0x00000000000000000000000000000000000000a1")).toEqual([]);
   expect(base.secrets).not.toHaveProperty("ASSEMBLYAI_API_KEY");

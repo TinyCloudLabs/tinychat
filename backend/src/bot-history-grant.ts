@@ -6,6 +6,8 @@ import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { sameTinyCloudNode } from "@tinyboilerplate/core";
 import { historyBotId, HISTORY_PREFIX } from "./bot-history.js";
 import { sessionAuthorityEnd } from "./bot-history-key.js";
+/** Longest lifetime accepted for a bot-history KV grant: 90 days, still bounded by session authority end. */
+export const BOT_HISTORY_GRANT_MAX_MS = 90 * 86_400_000;
 export interface HistoryGrant {
   cid: string; authorization: string; ownerAddress: string; chainId: number; spaceId: string;
   backendDid: string; expiresAt: Date; resources: [{ service: "kv"; space: string; path: string; actions: string[] }];
@@ -37,7 +39,7 @@ export async function projectBotHistoryGrant(
   const session = await verifySiweSession(envelope.siwe, envelope.signature);
   const expires = sessionAuthorityEnd(session, renewal);
   if (session.address.toLowerCase() !== address.toLowerCase() || session.chainId !== 1 || !Number.isFinite(expires)
-    || typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now() + 60_000 || payload.exp * 1000 > Math.min(expires, Date.now() + 30 * 86_400_000 + 300_000)
+    || typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now() + 60_000 || payload.exp * 1000 > Math.min(expires, Date.now() + BOT_HISTORY_GRANT_MAX_MS + 300_000)
     || (payload.nbf !== undefined && (!Number.isFinite(payload.nbf) || payload.nbf * 1000 > Date.now()))
     || payload.aud?.split("#")[0]?.toLowerCase() !== node.did.toLowerCase() || !Array.isArray(payload.prf) || !payload.prf.length
     || payload.prf.some((proof: unknown) => typeof proof !== "string" || !proof)) return fail();

@@ -3,7 +3,7 @@ import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
 import { getAppSessionStore } from "../lib/androidSessionStore";
 import { serializePortableDelegation, toPortableDelegation } from "../lib/agentDelegation";
-import { BOT_GRANT_MAX_LIFETIME_MS, sessionAuthorityEnd } from "./botGrantLifetime";
+import { PRIMARY_READ_GRANT_MAX_MS, sessionAuthorityEnd } from "./botGrantLifetime";
 
 import { botHistoryDirectory, SIBLING_BOT_KEY } from "./botHistoryPath";
 import { isCurrentHistorySession } from "./botHistoryKey";
@@ -19,9 +19,9 @@ function grantPermissions(path: string): PermissionEntry[] {
   return [{ service: "tinycloud.kv", space: "applications", skipPrefix: true, path, actions: ["get", "put"] }];
 }
 
-/** Thirty days at most (BOT_GRANT_MAX_LIFETIME_MS), and never past the session's signed end or the renewed end its backend bearer carries. */
+/** Ninety days at most (PRIMARY_READ_GRANT_MAX_MS), and never past the session's signed end or the renewed end its backend bearer carries. */
 function grantLifetime(siwe: string, bearer: string | null): number {
-  const lifetime = Math.min(BOT_GRANT_MAX_LIFETIME_MS, sessionAuthorityEnd(siwe, bearer) - Date.now());
+  const lifetime = Math.min(PRIMARY_READ_GRANT_MAX_MS, sessionAuthorityEnd(siwe, bearer) - Date.now());
   if (!Number.isFinite(lifetime) || lifetime < 60_000) throw new Error("history_session_expired");
   return lifetime;
 }

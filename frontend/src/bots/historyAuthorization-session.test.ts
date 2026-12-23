@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { connectWallet } from "@tinyboilerplate/client";
 import { authorizeBotHistory } from "./historyAuthorization";
-import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 
 const options = { includeLegacyNetwork: false, postDescriptor: async () => {} };
 
@@ -17,15 +17,9 @@ async function fixture() {
   let allowed = false, approvals = 0, networks = 0, signers = 0;
   let duringApproval = () => {};
   // Keep the installed SDK's real session() implementation: it projects a fresh object from this backing session.
-  const descriptor = {
-    networkId: `urn:tinycloud:encryption:did:pkh:eip155:1:${owner}:default`,
-    keyPath: BOT_HISTORY_KEY_PATH,
-    alg: "x25519-aes256gcm/v1",
-    keyVersion: 1,
+  const descriptor = makeTestBotHistoryKeyDescriptor(`urn:tinycloud:encryption:did:pkh:eip155:1:${owner}:default`, {
     publicEncryptionKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-    kind: "deletable",
-    state: "active",
-  };
+  });
   Object.assign(client, { _node: node, hasPermissions: () => allowed,
     setRuntimePermissionSigner: () => { signers++; },
     requestPermissions: async () => { approvals++; duringApproval(); allowed = true; return { approved: true }; },

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 import type { Manifest } from "@tinycloud/web-sdk";
 
+import { BOT_HISTORY_KEY_PATH } from "../../bots/botHistoryKey";
 import { webSignInManifest } from "../homeFeatures";
 import { connectorSecretsPermissions } from "./connectorSecrets";
 import {
@@ -64,9 +65,9 @@ describe("connector keys' step-up (TC-4601)", () => {
 });
 
 describe("web sign-in", () => {
-  test("carries no secret key, whatever this device used (TC-4601)", () => {
+  test("carries no connector secret key, only the exact Bot History key, whatever this device used", () => {
     const exact = (manifest: Manifest) => (manifest.permissions ?? []).filter((entry) => String(entry.path).includes("/secrets/"));
-    expect(exact(webSignInManifest(baseManifest(), [], LOWER))).toHaveLength(0);
-    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER))).toHaveLength(0);
+    expect(exact(webSignInManifest(baseManifest(), [], LOWER)).map((entry) => entry.path)).toEqual([`${NETWORK}/${BOT_HISTORY_KEY_PATH}`]);
+    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER)).map((entry) => entry.path)).toEqual([`${NETWORK}/${BOT_HISTORY_KEY_PATH}`]);
   });
 });

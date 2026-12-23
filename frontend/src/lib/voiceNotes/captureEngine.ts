@@ -69,6 +69,24 @@ const NO_CAPABILITIES: CaptureCapabilities = {
 const factories = new Map<RegisterableKind, () => Promise<CaptureEngine>>();
 let installed: { kind: CaptureEngineKind; capabilities: CaptureCapabilities } | null = null;
 let installing: Promise<void> | null = null;
+let desktopRegistering: Promise<void> | null = null;
+
+function isTauriShell(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function ensureDesktopRegistered(): Promise<void> {
+  if (installed || factories.has("tauri") || !isTauriShell()) return Promise.resolve();
+  if (!desktopRegistering) {
+    desktopRegistering = import("./desktop/desktopVoiceNotes")
+      .then(({ registerDesktopVoiceNotes }) => { registerDesktopVoiceNotes(); })
+      .catch((error: unknown) => {
+        desktopRegistering = null;
+        throw error;
+      });
+  }
+  return desktopRegistering;
+}
 
 /** The web and Tauri engines register themselves; nothing here imports them. */
 export function registerCaptureEngine(kind: RegisterableKind, factory: () => Promise<CaptureEngine>): void {
@@ -169,19 +187,42 @@ export function openSettingsUnavailable(): boolean {
 export function installCaptureEngine(): Promise<void> {
   if (installed) return Promise.resolve();
   if (installing) return installing;
-  const kind = captureEngineKind();
-  if (kind === null) return Promise.resolve();
-  if (kind === "native") {
-    installed = { kind, capabilities: captureCapabilities() };
-    return Promise.resolve();
+  const needsDesktopRegister = isTauriShell() && !nativeVoiceNotesAvailable() && !factories.has("tauri");
+  if (!needsDesktopRegister) {
+    const kind = captureEngineKind();
+    if (kind === null) return Promise.resolve();
+    if (kind === "native") {
+      installed = { kind, capabilities: captureCapabilities() };
+      return Promise.resolve();
+    }
+    const factory = factories.get(kind);
+    if (!factory) return Promise.reject(new Error(`No ${kind} capture engine is registered`));
+    const attempt = factory().then((engine) => {
+      installVoiceNotesEngine(engine);
+      installed = { kind, capabilities: engine.capabilities };
+      // The shell painted before this resolved (CaptureEngineGate no longer holds it back): the recorder
+      // controls subscribed to capabilities enable now, after the engine's recovery has finished.
+      notifyCaptureCapabilitiesChanged();
+    });
+    installing = attempt;
+    void attempt.then(
+      () => { installing = null; },
+      () => { installing = null; },
+    );
+    return attempt;
   }
-  const factory = factories.get(kind);
-  if (!factory) return Promise.reject(new Error(`No ${kind} capture engine is registered`));
-  const attempt = factory().then((engine) => {
+  const attempt = ensureDesktopRegistered().then(async () => {
+    const kind = captureEngineKind();
+    if (kind === null) return;
+    if (kind === "native") {
+      installed = { kind, capabilities: captureCapabilities() };
+      return;
+    }
+    const factory = factories.get(kind);
+    if (!factory) throw new Error(`No ${kind} capture engine is registered`);
+    const engine = await factory();
     installVoiceNotesEngine(engine);
     installed = { kind, capabilities: engine.capabilities };
-    // The shell painted before this resolved (CaptureEngineGate no longer holds it back): the recorder
-    // controls subscribed to capabilities enable now, after the engine's recovery has finished.
     notifyCaptureCapabilitiesChanged();
   });
   installing = attempt;
@@ -198,7 +239,8 @@ export function installCaptureEngine(): Promise<void> {
  * reading "no engine" while the shell paints ahead of the install.
  */
 export function captureEngineSettled(): Promise<void> {
-  const pending = installing ?? (captureEngineInstallPending() ? installCaptureEngine() : null);
+  const needsDesktop = isTauriShell() && !nativeVoiceNotesAvailable() && installed === null;
+  const pending = installing ?? (captureEngineInstallPending() || needsDesktop ? installCaptureEngine() : null);
   return pending ? pending.then(() => undefined, () => undefined) : Promise.resolve();
 }
 
@@ -212,5 +254,6 @@ export function __resetCaptureEngineForTests(): void {
   factories.clear();
   installed = null;
   installing = null;
+  desktopRegistering = null;
   androidFileUploadAvailable = false;
 }

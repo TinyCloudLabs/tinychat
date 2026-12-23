@@ -128,8 +128,9 @@ export async function buildReplicationConfig(
 export async function replicationConfigPatch(
   principal: string | undefined,
   loader?: ReplicationPluginLoader,
+  deadlineMs?: number,
 ): Promise<{ replication?: ReplicationClientConfig }> {
-  const replication = await buildReplicationConfig(principal, loader);
+  const replication = await buildReplicationConfig(principal, loader, undefined, deadlineMs);
   return replication ? { replication } : {};
 }
 

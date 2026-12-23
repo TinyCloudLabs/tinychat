@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { ArrowLeftIcon, SlidersHorizontalIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { SyncingConversationsIndicator } from "@/components/SyncingConversationsIndicator";
 import { cn } from "@/lib/utils";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import { MAX_MESSAGE_LENGTH, SendButton, sendOnEnter, useDraft } from "./AskBox";
@@ -154,7 +155,17 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
   // and holds is the same as when both were one list; the header button only switches which one is visible.
   const [settings, setSettings] = useState(false);
   useEffect(() => { if (!open) setSettings(false); }, [open]);
+  const [retryingHistory, setRetryingHistory] = useState(false);
   const { lines, history, turn } = state;
+  const historyWasLoadingRef = useRef(false);
+  useEffect(() => {
+    if (history === "loading") {
+      historyWasLoadingRef.current = true;
+    } else if (historyWasLoadingRef.current) {
+      historyWasLoadingRef.current = false;
+      setRetryingHistory(false);
+    }
+  }, [history]);
   const working = isWorking(turn);
   // The newest reply's cards: one for each area its turn tried that is off or ended, until the owner writes again.
   const last = lines.at(-1);
@@ -203,6 +214,12 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
     }
     onShowHistory();
   }, [onShowHistory, lines.length]);
+
+  const handleRetryHistory = useCallback(() => {
+    setRetryingHistory(true);
+    if (onShowHistory) handleShowHistory();
+    else onRetryHistory();
+  }, [handleShowHistory, onShowHistory, onRetryHistory]);
 
   useLayoutEffect(() => {
     const scroller = chatListRef.current?.parentElement;
@@ -290,10 +307,10 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
             {history === "declined" ? <p>Older messages stay hidden until you approve access.</p> : null}
             <Button type="button" variant="outline" size="sm" onClick={handleShowHistory}>Show older messages</Button>
           </div> : null}
-          {history === "loading" ? <p role="status" className="text-callout text-muted-foreground">{BOTS_STRINGS.historyLoading}</p> : null}
+          {history === "loading" && (lines.length === 0 || retryingHistory) ? <p role="status" className="text-callout text-muted-foreground">{BOTS_STRINGS.historyLoading}</p> : null}
           {history === "signed_out" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historySignedOut} signedOut onReconnect={onReconnect} /> : null}
-          {history === "failed" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historyFailed} onRetry={onShowHistory ? handleShowHistory : onRetryHistory} /> : null}
-          {history === "declined" && !onShowHistory && !working ? <Failure text={botsErrorText("history_declined", MAIN_BOT.name)} onRetry={onRetryHistory} declined /> : null}
+          {history === "failed" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historyFailed} onRetry={handleRetryHistory} /> : null}
+          {history === "declined" && !onShowHistory && !working ? <Failure text={botsErrorText("history_declined", MAIN_BOT.name)} onRetry={handleRetryHistory} declined /> : null}
           {open && earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
           {lines.map((line) => (
             line.unreadableHistory ? <p key={line.id} className="text-callout text-muted-foreground">{line.text}</p>
@@ -346,6 +363,7 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
           ) : null}
           {open && asks ? <AskCards asks={asks} outcomes /> : null}
           {open && asks ? <SecretCards asks={asks} chat onMessage={() => composerInput.current?.focus()} /> : null}
+          {history === "loading" && lines.length > 0 && !retryingHistory ? <SyncingConversationsIndicator className="pt-1" /> : null}
           <div ref={end} data-bots-chat-end="" />
         </div>
       </ResponsiveSheetBody>

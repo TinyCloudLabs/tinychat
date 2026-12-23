@@ -20,10 +20,10 @@ const SIGN_IN_BYTES_0_23_14 = 16_591;
 /** The model's size of the narrowed sign-in (no applications KV root entry, the voice-note job folder added): 66 bytes over the live 0.23.12 message. */
 const SIGN_IN_BYTES_NARROWED = SIGN_IN_BYTES_0_23_12 + 66;
 /**
- * TC-4601: the sign-in no longer carries the connector keys' vault entries, their exact keys or the Bot History key (each
- * is asked for on use), so its message is smaller than the narrowed one.
+ * Base sign-in excludes connector keys and Calendar linking's entries while including the exact Bot History key
+ * so TrustBot opens without a second prompt (still well inside the 16 KB backend limit).
  */
-const SIGN_IN_BYTES_SPLIT_SECRETS = 12_303;
+const SIGN_IN_BYTES_SPLIT_SECRETS = 12_798;
 /**
  * The live message adds a fixed 2,000 bytes (statement, URI, nonce) to the one built here that no entry changes: the
  * model gives 13,632 for the 0.23.12 grant and 14,591 with Calendar linking in it, against the 15,632 and 16,591 measured.

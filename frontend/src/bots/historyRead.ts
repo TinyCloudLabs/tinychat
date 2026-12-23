@@ -2,6 +2,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { InlineEncryptedEnvelope } from "@tinycloud/sdk-services";
 import type { KeyDescriptor, NamedKeyEnvelope } from "@tinycloud/sdk-services/encryption/named-keys";
 import { makePkhSpaceId } from "@tinycloud/sdk-core";
+import { accountCacheKey, deleteLocal, readLocal, writeLocal } from "../lib/localFirst/localCache";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import {
   BOT_HISTORY_KEY_PATH,
@@ -123,6 +124,10 @@ async function readHistory(
   const spaceId = makePkhSpaceId(session.address, chainId, "applications");
   const kv = tcw.kvForSpace(spaceId);
   const prefix = await botHistoryDirectory(address, botKey ?? "main");
+  const useCache = !options?.onContextReport && !options?.onResealReport;
+  const recordCacheKey = accountCacheKey(owner, "bot-history-records", botKey ?? "main");
+  const cachedEntryPromise = useCache ? readLocal<Record<string, BotMessage>>(recordCacheKey) : null;
+  const newlyCacheable = new Map<string, BotMessage>();
 
   const resealEnabled = options?.reseal === true;
   const resealReport: BotHistoryResealReport = { resealed: 0, failed: [] };
@@ -305,13 +310,18 @@ async function readHistory(
       const app = record.type === "user" && record.origin === "app";
       const decision = app && isAppDecision(record.decision) ? record.decision : undefined;
       const secret = decision ? toSecretLine(record.secret) : undefined;
-      return {
+      const message: BotMessage = {
         id: record.type === "assistant" && typeof record.outcome?.messageId === "string" ? record.outcome.messageId : `history-${batch.generation}-${batch.seq}`,
         role: record.type === "user" ? "user" : "bot", text: record.text, at: record.at ?? "",
         ...(app ? { origin: "app" as const } : {}),
         ...(decision ? { decision } : {}),
         ...(secret ? { secret } : {}),
       };
+      // Cache only verified v2 context-bound records; never v1, legacy, or unreadable placeholders.
+      if (useCache && !isV1 && !legacy && !message.unreadableHistory) {
+        newlyCacheable.set(key, message);
+      }
+      return message;
     }
     return null;
   };
@@ -333,7 +343,38 @@ async function readHistory(
   } while (cursor);
   signal?.throwIfAborted();
   options?.onListed?.();
-  const records = await readEach(keys, HISTORY_READ_CONCURRENCY, signal, readRecord);
+  const cachedEntry = cachedEntryPromise ? await cachedEntryPromise : null;
+  const cachedMap = cachedEntry?.value && typeof cachedEntry.value === "object" && !Array.isArray(cachedEntry.value)
+    ? cachedEntry.value
+    : {};
+  const cachedMessages = new Map<string, BotMessage>();
+  const missingKeys: string[] = [];
+  for (const key of keys) {
+    if (useCache && Object.prototype.hasOwnProperty.call(cachedMap, key) && cachedMap[key]) {
+      cachedMessages.set(key, cachedMap[key]!);
+    } else {
+      missingKeys.push(key);
+    }
+  }
+  const fetched = await readEach(missingKeys, HISTORY_READ_CONCURRENCY, signal, readRecord);
+  const fetchedByKey = new Map<string, BotMessage | null>();
+  for (let i = 0; i < missingKeys.length; i++) {
+    fetchedByKey.set(missingKeys[i]!, fetched[i] ?? null);
+  }
+  if (useCache && !signal?.aborted) {
+    const keySet = new Set(keys);
+    const pruned = Object.keys(cachedMap).some((key) => !keySet.has(key));
+    if (newlyCacheable.size > 0 || pruned) {
+      const nextCache: Record<string, BotMessage> = {};
+      for (const key of keys) {
+        const entry = cachedMessages.get(key) ?? newlyCacheable.get(key);
+        if (entry) nextCache[key] = entry;
+      }
+      if (Object.keys(nextCache).length > 0) void writeLocal(recordCacheKey, nextCache);
+      else void deleteLocal(recordCacheKey);
+    }
+  }
+  const records = keys.map((key) => cachedMessages.get(key) ?? fetchedByKey.get(key) ?? null);
   const messages = records.filter((message): message is BotMessage => message !== null);
 
   if (resealEnabled && sawV1) {

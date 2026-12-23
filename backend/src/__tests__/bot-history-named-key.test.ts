@@ -125,10 +125,16 @@ test("the authenticated descriptor route refuses another owner, network, key or 
   }
 });
 
-test("signed descriptors must be active, deletable, well formed and within the session and thirty-day bounds", async () => {
+test("signed descriptors must be active, deletable, well formed and within the session and ninety-day bounds", async () => {
   const now = Date.now();
   const grant = await signedGrant(now);
   const sec = Math.floor(now / 1000);
+  expect(BOT_HISTORY_KEY_MAX_MS).toBe(90 * 86_400_000);
+  const ninetyDayGrant = await makeSignedTranscriptGrant({
+    privateKey: ownerKey, now, expirationTime: new Date(now + 90 * 86_400_000).toISOString(),
+  });
+  expect((await verifyBotHistoryKeyDescriptor(address, ninetyDayGrant.signKeyDescriptor({ exp: sec + 90 * 86_400 }), now)).expiresAtMs)
+    .toBe((sec + 90 * 86_400) * 1000);
   for (const override of [
     { state: "deleted" }, { kind: "deterministic" }, { alg: "unknown" }, { keyVersion: 0 },
     { publicEncryptionKey: "bad==" }, { exp: sec }, { exp: sec + BOT_HISTORY_KEY_MAX_MS / 1000 + 1 },

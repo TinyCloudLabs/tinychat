@@ -278,6 +278,21 @@ const TINYCLOUD_HOSTS = import.meta.env.VITE_TINYCLOUD_HOST
   ? [import.meta.env.VITE_TINYCLOUD_HOST]
   : undefined;
 
+export function sessionNeedsRenewalReceipt(
+  bearerAddress: string | null,
+  sessionStore: { hasSession(): boolean; isExpired(): boolean },
+): boolean {
+  if (!bearerAddress || !sessionStore.hasSession() || sessionStore.isExpired()) return true;
+  try {
+    const raw = globalThis.localStorage?.getItem(`tinycloud:session:${bearerAddress.toLowerCase()}`);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as { expiresAt?: unknown };
+    return !(typeof parsed?.expiresAt === "string" && Date.parse(parsed.expiresAt) > Date.now() + 60_000);
+  } catch {
+    return true;
+  }
+}
+
 export function App() {
   const platform = useContext(PlatformContext);
   const mobileRetentionUnsupported = platform === "ios" || platform === "android";
@@ -921,19 +936,27 @@ export function App() {
       // bearer gone too, the receipt's account is the one restored, and the backend reissues the bearer from it.
       const platform = appPlatform();
       const bearerAddress = sessionStoreRef.current.getAddress();
-      const renewalRestore = !LOCAL_VALIDATION && (platform === "web" || platform === "tauri")
-        && (bearerAddress === null || loadRenewalReceipt(bearerAddress) !== null)
+      const needsRenewalReceipt = !LOCAL_VALIDATION && (platform === "web" || platform === "tauri")
+        && sessionNeedsRenewalReceipt(bearerAddress, sessionStoreRef.current)
+        && (bearerAddress === null || loadRenewalReceipt(bearerAddress) !== null);
+      const renewalRestore = needsRenewalReceipt
         ? await withDeadline(
             RESTORE_SESSION_DEADLINE_MS,
             () => import("./lib/renewalReceipt").then((m) => m.renewalRestoreFor(bearerAddress)),
           )
         : null;
       if (!mayCommitRestore()) return;
+      const restoreTargetAddress = sessionStoreRef.current.getAddress() ?? renewalRestore?.address ?? null;
+      // Start local-copy setup in parallel with the revision gate so it overlaps instead of adding boot latency.
+      const prefetchedReplicationPatch = restoreTargetAddress && !LOCAL_VALIDATION
+        ? replicationRestorePatch(restoreTargetAddress, undefined, 1_500)
+        : null;
+      prefetchedReplicationPatch?.catch(() => {});
       // Stale sessions need explicit consent for this client's grants. Complete
       // capture handoff before clearing; no Home storage starts under old grants.
       const revisionGate = await applyManifestRevisionGate({
         store: browserRevisionStore(),
-        address: sessionStoreRef.current.getAddress() ?? renewalRestore?.address ?? null,
+        address: restoreTargetAddress,
         isOffline: browserIsOffline,
         servedManifestCarriesBundle: async () => manifestCarriesBundle(WEB_APP_MANIFEST),
         handoff: captureHandoff,
@@ -974,7 +997,11 @@ export function App() {
             // writer read it); this one answers the stored account and never signs. Details: TC-3019
             provider: readOnlyAccountProvider(storedAddress),
             // Local copy ON adds the replication option (and the same provider). See replicationRestore.ts.
-            ...(LOCAL_VALIDATION ? {} : await replicationRestorePatch(storedAddress)),
+            ...(LOCAL_VALIDATION ? {} : await (
+              prefetchedReplicationPatch && restoreTargetAddress?.toLowerCase() === storedAddress.toLowerCase()
+                ? prefetchedReplicationPatch
+                : replicationRestorePatch(storedAddress, undefined, 1_500)
+            )),
             ...registryPublishConfig(),
             ...(renewalRestore ? { renewalLeaseAuthorization: renewalRestore.leaseAuthorization } : {}),
           }),
@@ -992,9 +1019,12 @@ export function App() {
             cleanup: (client: TinyCloudWeb) => client.cleanup(),
             reissue: {
               address: renewalRestore.address,
+              prefetchNonce: (signal: AbortSignal) => requestNonce(BACKEND_URL, renewalRestore.address, { signal }),
               // The deadline's signal (sessionRestore.ts) cancels a hung nonce or verify-renewal request.
-              bearer: async (client: TinyCloudWeb, signal: AbortSignal) => {
-                const nonce = await requestNonce(BACKEND_URL, renewalRestore.address, { signal });
+              bearer: async (client: TinyCloudWeb, signal: AbortSignal, prefetchedNonce?: Promise<string>) => {
+                const nonce = prefetchedNonce
+                  ? await prefetchedNonce
+                  : await requestNonce(BACKEND_URL, renewalRestore.address, { signal });
                 const proof = await renewalVerifyProof({
                   tcw: client, backendOrigin: new URL(BACKEND_URL).origin, address: renewalRestore.address, nonce,
                 });

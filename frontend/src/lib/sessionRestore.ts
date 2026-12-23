@@ -61,7 +61,12 @@ export interface RestoreDeps<M, T> {
      * carrying `status` like `read`. Without it, a lapsed bearer signs out as before. Runs under
      * RENEWAL_REISSUE_DEADLINE_MS (nonce + proof + verify-renewal); pass `signal` to both fetches.
      */
-    reissue?: { address: string; bearer: (tcw: T, signal: AbortSignal) => Promise<void> };
+    reissue?: {
+      address: string;
+      /** Optional nonce prefetch started in parallel with `read` when `lapsed` is true. */
+      prefetchNonce?: (signal: AbortSignal) => Promise<string>;
+      bearer: (tcw: T, signal: AbortSignal, prefetchedNonce?: Promise<string>) => Promise<void>;
+    };
   };
   /** True when the browser reports no connectivity (`navigator.onLine`). */
   isOffline: () => boolean;
@@ -244,10 +249,29 @@ export async function restorePersistedSession<M, T>(
     if (renewal) {
       try {
         const tcw = restored.tcw;
-        await withDeadline(deps.deadlines?.readMs ?? RENEWAL_READ_DEADLINE_MS, (signal) => renewal.read(tcw, signal));
         if (lapsed) {
-          await withDeadline(deps.deadlines?.reissueMs ?? RENEWAL_REISSUE_DEADLINE_MS,
-            (signal) => renewal.reissue!.bearer(tcw, signal));
+          const nonceController = renewal.reissue?.prefetchNonce ? new AbortController() : undefined;
+          let prefetchedNonce: Promise<string> | undefined;
+          if (renewal.reissue?.prefetchNonce && nonceController) {
+            prefetchedNonce = Promise.resolve().then(() => renewal.reissue!.prefetchNonce!(nonceController.signal));
+            prefetchedNonce.catch(() => {});
+          }
+          try {
+            await withDeadline(deps.deadlines?.readMs ?? RENEWAL_READ_DEADLINE_MS, (signal) => renewal.read(tcw, signal));
+          } catch (readError) {
+            nonceController?.abort();
+            throw readError;
+          }
+          await withDeadline(deps.deadlines?.reissueMs ?? RENEWAL_REISSUE_DEADLINE_MS, (signal) => {
+            const onAbort = () => nonceController?.abort(signal.reason);
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, { once: true });
+            return renewal.reissue!.bearer(tcw, signal, prefetchedNonce).finally(() => {
+              signal.removeEventListener("abort", onAbort);
+            });
+          });
+        } else {
+          await withDeadline(deps.deadlines?.readMs ?? RENEWAL_READ_DEADLINE_MS, (signal) => renewal.read(tcw, signal));
         }
       } catch (error) {
         const refusal = error as { status?: number; meta?: { status?: number } } | null;

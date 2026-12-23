@@ -9,6 +9,7 @@ import type { connectWallet } from "@tinyboilerplate/client";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import { makePkhSpaceId } from "@tinycloud/sdk-core";
 
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import { installDom } from "@/test/dom";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import { EARLIER_HISTORY_STRINGS } from "./earlierHistoryStrings";
@@ -27,10 +28,7 @@ const session = {
   address, chainId: 1, sessionKey: "fixture", signature: "fixture",
   siwe: `URI: did:key:fixture\nExpiration Time: ${new Date(Date.now() + 30 * 86_400_000).toISOString()}`,
 };
-const descriptor = {
-  networkId, keyPath: BOT_HISTORY_KEY_PATH, alg: "x25519-aes256gcm/v1", keyVersion: 1,
-  publicEncryptionKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=", kind: "deletable", state: "active",
-} as const;
+const descriptor = makeTestBotHistoryKeyDescriptor(networkId);
 const enabled = async () => ({ enabled: true });
 const connect = (async () => ({ address, openkey: { signMessage: async () => ({ signature: "x" }) } })) as unknown as typeof connectWallet;
 

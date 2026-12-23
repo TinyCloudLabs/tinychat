@@ -1,4 +1,4 @@
-// Mounted-App proof of TinyCloud One's single sign-in manifest (TC-4601: no secret key, no decrypt) and fallback in-place step-up for older sessions
+// Mounted-App proof of TinyCloud One's single sign-in manifest (storage, network.create, Canvas, and the exact non-secret Bot History key; no secrets space or connector secret keys) and fallback in-place step-up for older sessions
 // that lack Connectors coverage. Run by src/App.connectorsGrant.test.ts in its own process (mock.module is process-wide).
 import { newIdbEnv } from "@/lib/voiceNotes/web/testing/idb";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
@@ -31,6 +31,7 @@ const grantApi = await import("@/lib/connectors/encryptionGrant");
 const delegationApi = await import("@/lib/transcriptDelegation");
 const captureApi = await import("@/lib/voiceNotes/captureEngine");
 const audioCacheApi = await import("@/lib/voiceNotes/audioReceiptUpgrade");
+const botHistoryAuthApi = await import("@/bots/historyAuthorization");
 // Taken before the mocks are installed: a module namespace is live, so reading it later returns the mock.
 const realUseAudioCacheBoot = audioCacheApi.useAudioCacheBoot;
 const agentEnablementApi = await import("@/chat/useAgentEnablement");
@@ -120,6 +121,7 @@ mock.module("@tinyboilerplate/client", () => ({
 mock.module("@tinycloud/web-sdk", () => ({
   ...webSdkApi,
   BrowserSessionStorage: class {
+    activeAddressForRenewal() { return undefined; }
     async save(_address: string, data: unknown) {
       if (saveGate && data !== OLD_SESSION) { saveGate.reached(); await saveGate.release; }
       persistedSessions.push(data);
@@ -310,17 +312,24 @@ const expectedSignInManifest = () => {
     permissions: [
       ...(base.permissions ?? []),
       grantApi.connectorNetworkSetupPermission(ADDRESS),
+      ...botHistoryAuthApi.botHistoryOwnerPermissions(ADDRESS),
     ],
   };
 };
 
-test("a fresh web sign-in asks for the single manifest: storage, network.create and Canvas; no secret key, no Bot History key (TC-4601)", async () => {
+test("a fresh web sign-in asks for the single manifest: storage, network.create, Canvas, and the exact Bot History key; no secrets space, no connector secret key, no whole-network decrypt", async () => {
   await mount();
   await signIn();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
   const config = lastSignInConfig!;
   expect(config.includeAccountRegistryPermissions).toBe(false);
   expect(config.manifest).toEqual(expectedSignInManifest());
+  const manifest = config.manifest as { secrets?: unknown; permissions?: Array<{ service: string; path?: string; actions?: string[] }> };
+  expect(manifest.secrets).toBeUndefined();
+  expect((manifest.permissions ?? []).filter((entry) => entry.service === "tinycloud.secrets")).toEqual([]);
+  expect((manifest.permissions ?? []).filter((entry) => entry.service === "tinycloud.encryption" && entry.actions?.includes("decrypt"))).toEqual(
+    botHistoryAuthApi.botHistoryOwnerPermissions(ADDRESS),
+  );
   // Recording's transcript delegation runs at sign-in, as before.
   expect(delegationCalls).toBeGreaterThan(0);
 });

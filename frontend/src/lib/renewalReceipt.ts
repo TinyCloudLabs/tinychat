@@ -4,6 +4,7 @@ import { parseSignedSiweCacao, pkhDid, principalDidEquals } from "@tinycloud/sdk
 import { admitOwnerRenewalLease } from "@tinycloud/sdk-core/delegations/renewal";
 import { parseApprovalRenewal, type ApprovalRenewal } from "@tinycloud/share-envelope/links";
 import { BrowserSessionStorage, composeManifestRequest, type Manifest, type PermissionEntry, type PersistedSessionData, type TinyCloudWeb } from "@tinycloud/web-sdk";
+import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import { openKeyFailureOf } from "./authErrors";
 
 /**
@@ -61,7 +62,10 @@ export function webSignInGrantWindow(manifest: Manifest): number {
     if (space === "secrets" || space?.endsWith(":secrets")) return true;
     if (service !== "tinycloud.encryption") return false;
     const keyPathStart = path.indexOf("/");
-    return keyPathStart === -1 ? isWholeNetworkDecrypt(resource) : path.slice(keyPathStart + 1).startsWith("secrets/");
+    if (keyPathStart === -1) return isWholeNetworkDecrypt(resource);
+    const keyPath = path.slice(keyPathStart + 1);
+    if (keyPath === BOT_HISTORY_KEY_PATH) return false;
+    return keyPath.startsWith("secrets/");
   });
   return reachesSecrets ? Math.min(WEB_SIGN_IN_WINDOW_MS, SENSITIVE_RENEWAL_WINDOW_MS) : WEB_SIGN_IN_WINDOW_MS;
 }

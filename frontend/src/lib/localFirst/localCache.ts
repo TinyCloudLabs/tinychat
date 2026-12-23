@@ -272,7 +272,7 @@ export async function readLocal<T>(key: string): Promise<LocalEntry<T> | null> {
   }
 }
 
-export type ProjectionKind = "home-feed" | "library" | "thread-index" | "memory";
+export type ProjectionKind = "home-feed" | "library" | "thread-index" | "memory" | "bot-chat";
 
 /** An early read by key: started at boot, taken once by the first readLocalProjection of that same key. */
 const prefetched = new Map<string, Promise<LocalEntry<unknown> | null>>();
@@ -303,24 +303,33 @@ function takePrefetched<T>(key: string): Promise<LocalEntry<T> | null> | undefin
   return read as Promise<LocalEntry<T> | null> | undefined;
 }
 
-function rememberProjection(kind: ProjectionKind, key: string): void {
-  try { globalThis.localStorage?.setItem(`${LAST_PROJECTION_PREFIX}${kind}`, key); } catch { /* No early read next boot. */ }
+export function rememberProjection(kind: ProjectionKind, key: string): void {
+  try { globalThis.localStorage?.setItem(`${LAST_PROJECTION_PREFIX}${kind}`, normalizeCacheKey(key)); } catch { /* No early read next boot. */ }
 }
 
-function forgetProjection(kind: ProjectionKind): void {
+export function forgetProjection(kind: ProjectionKind): void {
   try { globalThis.localStorage?.removeItem(`${LAST_PROJECTION_PREFIX}${kind}`); } catch { /* Nothing to forget. */ }
 }
 
-const projectionWriteGenerations = new WeakMap<NativeProjectionStore, Map<ProjectionKind, number>>();
+/** Consume an early boot prefetch for `key` once if present, otherwise read from the sealed local cache. */
+export async function readLocalPrefetched<T>(key: string): Promise<LocalEntry<T> | null> {
+  const normalizedKey = normalizeCacheKey(key);
+  const early = takePrefetched<T>(normalizedKey) ?? takePrefetched<T>(key);
+  return (early && await early) ?? readLocal<T>(normalizedKey);
+}
+
+export type NativeProjectionKind = Exclude<ProjectionKind, "bot-chat">;
+
+const projectionWriteGenerations = new WeakMap<NativeProjectionStore, Map<NativeProjectionKind, number>>();
 const projectionKeyWriteGenerations = new Map<string, number>();
 
-function projectionWriteGen(store: NativeProjectionStore, kind: ProjectionKind, key: string): string {
+function projectionWriteGen(store: NativeProjectionStore, kind: NativeProjectionKind, key: string): string {
   const storeGen = projectionWriteGenerations.get(store)?.get(kind) ?? 0;
   const keyGen = projectionKeyWriteGenerations.get(key) ?? 0;
   return `${storeGen}:${keyGen}`;
 }
 
-function bumpProjectionWriteGen(store: NativeProjectionStore, kind: ProjectionKind, key: string): void {
+function bumpProjectionWriteGen(store: NativeProjectionStore, kind: NativeProjectionKind, key: string): void {
   let byKind = projectionWriteGenerations.get(store);
   if (!byKind) {
     byKind = new Map();
@@ -332,7 +341,7 @@ function bumpProjectionWriteGen(store: NativeProjectionStore, kind: ProjectionKi
 
 /** Native mobile sessions (iOS and Android) use the encrypted bridge. Existing IndexedDB copies seed upgrades and other platforms. */
 export async function readLocalProjection<T>(
-  client: object, kind: ProjectionKind, key: string,
+  client: object, kind: NativeProjectionKind, key: string,
 ): Promise<LocalEntry<T> | null> {
   const normalizedKey = normalizeCacheKey(key);
   const store = nativeProjectionStoreFor(client);
@@ -366,7 +375,7 @@ export async function readLocalProjection<T>(
 }
 
 export async function writeLocalProjection<T>(
-  client: object, kind: ProjectionKind, key: string, value: T,
+  client: object, kind: NativeProjectionKind, key: string, value: T,
 ): Promise<void> {
   const normalizedKey = normalizeCacheKey(key);
   const store = nativeProjectionStoreFor(client);
@@ -383,7 +392,7 @@ export async function writeLocalProjection<T>(
 }
 
 export async function deleteLocalProjection(
-  client: object, kind: ProjectionKind, key: string,
+  client: object, kind: NativeProjectionKind, key: string,
 ): Promise<void> {
   const normalizedKey = normalizeCacheKey(key);
   const store = nativeProjectionStoreFor(client);
