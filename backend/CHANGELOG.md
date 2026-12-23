@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.19.2-beta.4
+
+### Patch Changes
+
+- e2b7055: Log a counts-only summary of recording removals waiting for confirmation
+
 ## 0.19.2-beta.3
 
 ### Patch Changes
