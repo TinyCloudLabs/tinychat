@@ -5,7 +5,11 @@
 // is destroyed there. The erase flow decides what a failure means (EraseAccountButton.tsx); every answer but `ok` is logged.
 import { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, fetchLocationRecord, registryOwnerSubjectV1, type LocationRecordV2 } from "@tinycloud/sdk-core";
 import { logSession } from "../debugLog";
+import { isOwnerDecline } from "../openKeySigner";
 import { readCurrentLocationRecord, type CurrentLocationRecordResult } from "../registryEditor/adapter";
+import type { StepUpConnect } from "../../apps/stepUp";
+import { watchOwnerDecline, type OwnerMessageSigner } from "./adapter";
+import { withOwnerRecordSignature } from "./ownerSignedRecord";
 
 /**
  * What the SDK answers. `cleared`: the empty record was signed and written. `already-empty`: the registry's record was
@@ -16,7 +20,8 @@ export type RegistryClearOutcome = "cleared" | "already-empty" | "absent" | "nee
 
 /** The slice of the SDK client the clear touches. The method is absent from an SDK that predates it. */
 export interface RegistryClearClient {
-  clearOwnerRegistryRecord?(): Promise<RegistryClearOutcome>;
+  /** `signer`, when given, signs the empty record for this one call: a restored wallet cannot. */
+  clearOwnerRegistryRecord?(options?: { signer?: OwnerMessageSigner }): Promise<RegistryClearOutcome>;
   /** The owner's did:pkh. */
   readonly did?: string;
 }
@@ -24,6 +29,8 @@ export interface RegistryClearClient {
 export type RegistryClearFailure =
   /** This origin may not sign for the owner (the phone app, a preview build). A retry cannot help. */
   | "needs-one"
+  /** The owner closed or cancelled OpenKey's approval: nothing was written. */
+  | "declined"
   /** The SDK could not clear it. */
   | "unavailable"
   /** The v2 record still lists a node, a space or an encryption node. */
@@ -75,7 +82,8 @@ const readLegacyFromRegistry: ReadLegacy = async (did) => {
 };
 
 /**
- * Empty the owner's public record, then read the registry back. Called as a method (the SDK reads `this`). Never throws: a
+ * Empty the owner's public record, then read the registry back. Called as a method (the SDK reads `this`); on a restored
+ * session, whose wallet cannot sign, the owner's OpenKey signs the empty record (ownerSignedRecord.ts). Never throws: a
  * throw from the SDK is logged and reads as `unavailable`. With no v2 record to replace nothing is written. A second call
  * finds the empty record and answers `ok` again. The read-back is the check that counts, whatever the SDK said: the v2
  * record must be empty or absent, and the v1 table, which the SDK does not touch, must hold nothing for the owner. A
@@ -85,20 +93,24 @@ export async function clearOwnerRegistryRecord(
   client: RegistryClearClient,
   readRecord: ReadRecord = readFromRegistry,
   readLegacy: ReadLegacy = readLegacyFromRegistry,
+  connect?: StepUpConnect,
 ): Promise<RegistryClearResult> {
-  const result = await clearAndReadBack(client, readRecord, readLegacy);
+  const result = await clearAndReadBack(client, readRecord, readLegacy, connect);
   if (result.status !== "ok") logSession("registry_clear", result.status === "failed" ? `not_emptied_${result.reason}` : "not_emptied_unsupported");
   return result;
 }
 
-async function clearAndReadBack(client: RegistryClearClient, readRecord: ReadRecord, readLegacy: ReadLegacy): Promise<RegistryClearResult> {
+async function clearAndReadBack(client: RegistryClearClient, readRecord: ReadRecord, readLegacy: ReadLegacy, connect?: StepUpConnect): Promise<RegistryClearResult> {
   if (!registryClearSupported(client)) return { status: "unsupported" };
   let outcome: RegistryClearOutcome;
   try {
-    outcome = await client.clearOwnerRegistryRecord!();
+    const asked = await watchOwnerDecline(() => withOwnerRecordSignature(
+      client, "clear", (options) => (options ? client.clearOwnerRegistryRecord!(options) : client.clearOwnerRegistryRecord!()), connect));
+    if (asked.outcome === "unavailable" && asked.declined) return { status: "failed", reason: "declined" };
+    outcome = asked.outcome;
   } catch (error) {
     logSession("registry_clear", "error", error);
-    return { status: "failed", reason: "unavailable" };
+    return { status: "failed", reason: isOwnerDecline(error) ? "declined" : "unavailable" };
   }
   if (outcome === "needs-one") return { status: "failed", reason: "needs-one" };
   if (outcome !== "cleared" && outcome !== "already-empty" && outcome !== "absent") return { status: "failed", reason: "unavailable" };

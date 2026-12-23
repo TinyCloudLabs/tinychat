@@ -1,6 +1,7 @@
 // Home's "repair storage settings" card (incident 2026-11-30): should it show, and what the button does. Independent of
 // the finish-setup kill switch (publishFlag.ts): the repair must work while that publish stays off.
-import { inspectRegistryRecord, repairRegistryRecord, type OwnerRegistryRecordState, type RegistryRepairClient, type RegistryRepairOutcome } from "./adapter";
+import { inspectRegistryRecord, repairRegistryRecord, type OwnerRegistryRecordState, type RegistryRepairClient, type RegistryRepairResult } from "./adapter";
+import type { StepUpConnect } from "../../apps/stepUp";
 import { canOpenRegistrySetupLink, openRegistrySetupLink } from "./setupLink";
 
 /**
@@ -17,13 +18,17 @@ export async function repairBannerVisible(
   return (await inspect(tcw)) === "incomplete";
 }
 
-/** Ask the SDK to repair. On "needs-one" the owner is sent to TinyCloud One, as finish setup does (setupLink.ts). */
+/**
+ * Ask the SDK to repair. On "needs-one" the owner is sent to TinyCloud One, as finish setup does (setupLink.ts).
+ * "declined": the owner closed OpenKey's approval, so nothing was written and the card stays as it was.
+ */
 export async function repairStorageSettings(
   tcw: RegistryRepairClient,
   currentOrigin: string,
   openSetupLink: (currentOrigin: string) => Promise<void> = openRegistrySetupLink,
-): Promise<RegistryRepairOutcome> {
-  const outcome = await repairRegistryRecord(tcw);
+  connect?: StepUpConnect,
+): Promise<RegistryRepairResult> {
+  const outcome = await repairRegistryRecord(tcw, connect);
   if (outcome === "needs-one") await openSetupLink(currentOrigin);
   return outcome;
 }

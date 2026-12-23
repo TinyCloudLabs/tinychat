@@ -1,10 +1,10 @@
 import { useCallback } from "react";
-import type { RegistryRepairClient, RegistryRepairOutcome } from "@/lib/registryConsent/adapter";
+import type { RegistryRepairClient, RegistryRepairResult } from "@/lib/registryConsent/adapter";
 import { repairBannerVisible, repairStorageSettings } from "@/lib/registryConsent/repair";
 import type { RegistryStatusClient } from "@/lib/registryConsent/statusBanner";
 import { RegistryStatusBanner } from "./RegistryStatusBanner";
 
-/** How long "Storage settings repaired." stays after the card hides. */
+/** How long "Storage settings updated." stays after the card hides. */
 const REPAIRED_STATUS_MS = 6_000;
 
 /**
@@ -14,7 +14,7 @@ const REPAIRED_STATUS_MS = 6_000;
 export function RepairStorageBanner({ tcw, visible = repairBannerVisible, repair = (client) => repairStorageSettings(client, window.location.origin), repairedStatusMs = REPAIRED_STATUS_MS }: {
   tcw: RegistryRepairClient | null;
   visible?: (tcw: RegistryRepairClient | null) => Promise<boolean>;
-  repair?: (tcw: RegistryRepairClient) => Promise<RegistryRepairOutcome>;
+  repair?: (tcw: RegistryRepairClient) => Promise<RegistryRepairResult>;
   repairedStatusMs?: number;
 }) {
   const resolve = useCallback(
