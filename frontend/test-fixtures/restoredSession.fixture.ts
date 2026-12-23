@@ -1,5 +1,5 @@
-// Fixture for tests of owner-signed revokes on the sessions a user really has, against the real web SDK (its WASM, SIWE
-// and session storage). Only the node and the backend are answered by fetch.
+// Fixture for tests of owner-signed calls on the sessions a user really has, against the real web SDK (its WASM, SIWE
+// and session storage). Only the node, the location registry (at the node's address) and the backend are answered by fetch.
 //
 //  - `restoredSession()` is what a page reload leaves: the saved sign-in, restored with a wallet that cannot sign
 //    (readOnlyAccountProvider) and marked as such, as App.tsx restores it.
@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect } from "bun:test";
 import { privateKeyToAccount } from "viem/accounts";
 import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } from "@tinyboilerplate/client";
 import { SiweMessage, type TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { LocationRecordV2 } from "@tinycloud/sdk-core";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
 import { webSignInManifest } from "@/lib/homeFeatures";
@@ -28,7 +29,7 @@ export const CID_B = "bafkr4iakuny2b2mw4orkb2wkvrikyqjtn4oecwiwlkkxo6kz7oz2o4azd
 const config = { autoCreateSpace: false, includeAccountRegistryPermissions: false as const, tinycloudHosts: [NODE], tinycloudRegistryUrl: NODE, newUserHost: NODE };
 const manifest = webSignInManifest(WEB_APP_MANIFEST, [], ADDRESS);
 /** What a tinycloud node 1.26.32 answers at /.well-known/tinycloud/node-keys: the public identity of a throwaway node. */
-const NODE_PUBLIC = {
+export const NODE_PUBLIC = {
   nodeDid: "did:key:z6Mkqp82xwbjGgzPawM83qsggTZc5zbjPkrvju6p87jLRoCg",
   shareInvitationPublicKey: "qP4AV4oGtIsG5RLJkjgtjNmpHPtlmA5IUE1sTft8g4E",
   renewerDid: "did:key:z6MkohkRgPsrN9ueGi1hxogfx2iUSxT3hBqR4DTJgj4PCTs4",
@@ -39,6 +40,8 @@ const NODE_FEATURES = ["kv", "delegation", "sharing", "sql", "hooks", "hooks-eff
 
 /** What the node has revoked and what it has been told to refuse. */
 export const world = { revoked: new Set<string>(), revokeRefused: new Set<string>() };
+/** The owner's v2 location record at the registry (none until a test sets one), and every record written to it. */
+export const registry: { record: LocationRecordV2 | null; puts: LocationRecordV2[] } = { record: null, puts: [] };
 /** Every request the page made, as `METHOD origin path` (`node` for the node, the host otherwise). */
 export const requests: string[] = [];
 /** How many revocations reached the node. */
@@ -79,6 +82,16 @@ export function useRestoredWorld(): void {
   beforeAll(() => {
     restoreDom = installDom({ localStorage: storage as unknown as Storage });
     atOrigin();
+    // The SDK keeps the records it has read behind Web Locks, which happy-dom has not: one holder at a time per name.
+    const held = new Map<string, Promise<unknown>>();
+    Object.defineProperty(navigator, "locks", { configurable: true, value: {
+      request: (name: string, ...rest: unknown[]) => {
+        const work = rest.at(-1) as (lock: { name: string }) => unknown;
+        const turn = (held.get(name) ?? Promise.resolve()).then(() => work({ name }));
+        held.set(name, turn.catch(() => undefined));
+        return turn;
+      },
+    } });
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : undefined;
       const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url);
@@ -86,6 +99,15 @@ export function useRestoredWorld(): void {
       const isNode = url.origin === new URL(NODE).origin;
       requests.push(`${method} ${isNode ? "node" : url.origin} ${url.pathname}`);
       if (!isNode) return backend.answer(url, init);
+      if (url.pathname.includes("/v2/locations/") && method === "PUT") {
+        const next = JSON.parse(String(init!.body)) as LocationRecordV2;
+        // The registry takes a record only at a higher sequence.
+        if (registry.record && next.sequence <= registry.record.sequence) return Response.json({ error: "stale record sequence" }, { status: 409 });
+        registry.puts.push(next);
+        registry.record = next;
+        return Response.json({ record: next, status: "updated" });
+      }
+      if (url.pathname.includes("/v2/locations/") && registry.record) return Response.json({ record: registry.record });
       if (url.pathname.includes("/locations/")) return Response.json({ error: "location record not found" }, { status: 404 });
       if (url.pathname === "/revoke") {
         const headers = new Headers(init?.headers ?? request?.headers);
@@ -111,6 +133,8 @@ export function useRestoredWorld(): void {
     backend.answer = () => Response.json({});
     world.revoked = new Set();
     world.revokeRefused = new Set();
+    registry.record = null;
+    registry.puts = [];
   });
   afterEach(() => data.clear());
 }
@@ -122,18 +146,21 @@ function trackRevokes<T extends TinyCloudWeb>(tcw: T): T {
   return tcw;
 }
 
+/** The app's registry hooks for the client (registryConsent/config.ts); a test that needs them passes them. */
+type RegistryHooks = Pick<NonNullable<Parameters<typeof createTinyCloudWeb>[1]>, "registryPublish">;
+
 /** The session a page reload leaves: the saved sign-in, restored with a wallet that cannot sign, as App.tsx restores it. */
-export async function restoredSession(): Promise<TinyCloudWeb> {
+export async function restoredSession(hooks: RegistryHooks = {}): Promise<TinyCloudWeb> {
   await createTinyCloudWeb(signingWallet, { ...config, manifest }).signIn();
-  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, manifest, provider: readOnlyAccountProvider(ADDRESS) });
+  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, ...hooks, manifest, provider: readOnlyAccountProvider(ADDRESS) });
   expect(restored.status).toBe("restored");
   markReadOnlySession(restored.tcw!);
   return trackRevokes(restored.tcw!);
 }
 
 /** The session a sign-in made: its wallet signs. */
-export async function signedInSession(): Promise<TinyCloudWeb> {
-  const tcw = createTinyCloudWeb(signingWallet, { ...config, manifest });
+export async function signedInSession(hooks: RegistryHooks = {}, wallet: EIP1193Provider = signingWallet): Promise<TinyCloudWeb> {
+  const tcw = createTinyCloudWeb(wallet, { ...config, ...hooks, manifest });
   await tcw.signIn();
   return trackRevokes(tcw);
 }

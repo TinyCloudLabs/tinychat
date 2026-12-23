@@ -5,6 +5,7 @@ import type { SessionStore } from "@tinyboilerplate/client";
 import { privateKeyToAccount } from "viem/accounts";
 import { registryOwnerKeyV2, registryOwnerSubjectV1 } from "@tinycloud/sdk-core";
 import { installDom } from "@/test/dom";
+import { reportRegistryPublishError } from "@/lib/registryConsent/adapter";
 import type { RegistryClearOutcome } from "@/lib/registryConsent/clear";
 
 // TC-4488: once the server reports the erase complete, the owner's public registry record is emptied from the owner's tap (a
@@ -69,6 +70,8 @@ afterEach(() => {
 
 /** Set by a test to keep the SDK's clear pending until it resolves. */
 let holdClear: Promise<void> | undefined;
+/** Set by a test: the owner closes OpenKey's approval on the next clear. */
+let closeApproval = false;
 
 /** `outcomes` are the SDK's answers to successive clears; `null` is an SDK without the method. */
 async function mount(outcomes: RegistryClearOutcome[] | null) {
@@ -82,6 +85,12 @@ async function mount(outcomes: RegistryClearOutcome[] | null) {
       clearOwnerRegistryRecord: async (): Promise<RegistryClearOutcome> => {
         calls.push("clear");
         await holdClear;
+        if (closeApproval) {
+          closeApproval = false;
+          // The SDK gives the signer's error to its error hook and answers "unavailable".
+          reportRegistryPublishError(Object.assign(new Error("closed"), { code: "USER_CANCELLED" }));
+          return "unavailable";
+        }
         const outcome = outcomes[Math.min(clears, outcomes.length - 1)]!;
         clears += 1;
         return outcome;
@@ -176,6 +185,20 @@ test("a clear that fails with a retry to offer says the record is not emptied, a
   expect(page.clears()).toBe(2);
   expect(page.status()).toBe(ERASED);
   expect(page.buttons()).toEqual(["Continue to OpenKey"]);
+  await page.unmount();
+});
+
+test("closing OpenKey's approval offers the step again as it was, with no error, and the next tap empties the record", async () => {
+  answers[ERASE] = [COMPLETE];
+  const page = await mount(["cleared"]);
+  await confirmed(page);
+  closeApproval = true;
+  await page.click(FINISH);
+  expect(page.alert()).toBeNull();
+  expect(page.status()).toBe(STEP);
+  expect(page.buttons()).toEqual([FINISH, "Skip"]);
+  await page.click(FINISH);
+  expect(page.status()).toBe(ERASED);
   await page.unmount();
 });
 
