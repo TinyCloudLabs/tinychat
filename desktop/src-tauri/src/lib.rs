@@ -3,6 +3,8 @@
     any(debug_assertions, feature = "ipc-selftest")
 ))]
 mod ipc_selftest;
+#[cfg(target_os = "macos")]
+mod app_icon;
 mod app_menu;
 #[cfg(feature = "transcription")]
 mod ptx_upload;
@@ -118,6 +120,8 @@ pub fn run() {
     ]);
     #[cfg(not(feature = "transcription"))]
     let builder = builder.setup(|app| {
+        #[cfg(target_os = "macos")]
+        app_icon::install();
         app_menu::install(app)?;
         desktop_update::install(app);
         Ok(())
@@ -343,6 +347,8 @@ pub fn run() {
         ]);
 
         builder.setup(|app| {
+            #[cfg(target_os = "macos")]
+            app_icon::install();
             install_recorder_runtime(app);
             desktop_update::install(app);
             if let Err(error) = recorder::refresh_finishing_quit(app.handle()) {

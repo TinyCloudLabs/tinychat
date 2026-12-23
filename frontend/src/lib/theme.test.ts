@@ -69,9 +69,19 @@ function fakeBrowser(options: { systemDark: boolean; width: number; height: numb
     removeAttribute: (name: string) => void attributes.delete(name),
     getAttribute: (name: string) => attributes.get(name) ?? null,
   };
+  const favicon = { href: "/icons/favicon.svg" };
   const document = Object.assign(new EventTarget(), {
     documentElement,
     activeElement: null as unknown,
+    querySelector: (selector: string) => {
+      if (selector !== 'link[rel="icon"]') throw new Error(`unexpected selector ${selector}`);
+      return {
+        getAttribute: (name: string) => (name === "href" ? favicon.href : null),
+        setAttribute: (name: string, value: string) => {
+          if (name === "href") favicon.href = value;
+        },
+      };
+    },
     querySelectorAll: (selector: string) => {
       if (selector !== 'meta[name="theme-color"]') throw new Error(`unexpected selector ${selector}`);
       return metas.map((meta) => ({
@@ -105,7 +115,7 @@ function fakeBrowser(options: { systemDark: boolean; width: number; height: numb
     options.systemDark = dark;
     for (const listener of mediaListeners) listener({ matches: dark });
   };
-  return { window, document, state, setSystemDark };
+  return { window, document, state, favicon, setSystemDark };
 }
 
 // The inline script in index.html's <head>.
@@ -191,11 +201,16 @@ describe("nothing is written on mount", () => {
     expect(storage.writes).toEqual([[THEME_CHOICE_KEY, "dark"]]);
     expect(browser.state().dark).toBe(true);
     expect(browser.state().metas).toEqual(shippedMetas.map((meta) => `${meta.media} ${THEME_COLOR.dark}`));
+    expect(browser.favicon.href).toBe("/icons/favicon-dark.svg");
     browser.setSystemDark(false);
     expect(browser.state().dark).toBe(true);
+    setThemeChoice("light");
+    expect(browser.state().dark).toBe(false);
+    expect(browser.favicon.href).toBe("/icons/favicon-light.svg");
     setThemeChoice("system");
     expect(browser.state().dark).toBe(false);
     expect(browser.state().metas).toEqual(shippedMetas.map((meta) => `${meta.media} ${meta.content}`));
+    expect(browser.favicon.href).toBe("/icons/favicon.svg");
     stop();
   });
 
@@ -259,6 +274,24 @@ describe("the phone app's system bars", () => {
       applyTheme("light", false, doc, bars.target);
       expect(bars.styles).toEqual([]);
     }
+  });
+
+  test("applyTheme tolerates minimal document mocks without querySelector", () => {
+    const classes = new Set<string>();
+    const minimalDoc = {
+      documentElement: {
+        classList: {
+          toggle: (name: string, force?: boolean) => {
+            if (force) classes.add(name);
+            else classes.delete(name);
+            return Boolean(force);
+          },
+        },
+      },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    expect(applyTheme("dark", false, minimalDoc, recorder("web").target)).toBe("dark");
+    expect(classes.has("dark")).toBe(true);
   });
 });
 

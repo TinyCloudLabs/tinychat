@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Obsidian Mark brand surface, shared with night launcher icon and splash images (scripts/gen-brand-icons.mjs). -->
+    <color name="exo_brand">#15161B</color>
     <color name="app_surface">#09090B</color>
 </resources>
