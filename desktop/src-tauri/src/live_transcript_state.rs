@@ -9,7 +9,94 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 pub const LIVE_TRANSCRIPT_EVENT: &str = "exo://recorder-live-transcript";
+pub const PAUSE_BREAK_GAP_MS: u64 = 900;
 const MAX_SEGMENTS: usize = 2000;
+
+pub const LIVE_APPLE_SPEECH_MODEL_ID: &str = "apple-speech";
+pub const LIVE_COHERE_2B_MODEL_ID: &str = "cohere-transcribe-2.0";
+pub const LIVE_COHERE_NANO_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
+pub const LIVE_PARAKEET_110M_MODEL_ID: &str = "parakeet-tdt-110m-en";
+pub const LIVE_UNAVAILABLE_DOWNLOAD_REASON: &str =
+    "Select Download live transcript to see words as you talk. Your recording still transcribes when you stop.";
+pub const LIVE_UNAVAILABLE_REASON: &str =
+    "Live transcripts are unavailable on this device. Your recording still transcribes when you stop.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LiveDriver {
+    #[default]
+    None,
+    Anarlog,
+    Tstt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LiveModelAvailability {
+    pub selected_model: Option<String>,
+    /// This device can run at least one `tstt` model.
+    pub tstt_supported: bool,
+    pub downloaded_tstt_models: Vec<String>,
+    pub apple_speech_ready: bool,
+    pub apple_speech_supported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveBackendChoice {
+    Tstt {
+        model_id: String,
+        gentle_partials: bool,
+    },
+    AppleSpeech,
+    Unavailable {
+        reason: String,
+    },
+}
+
+/// Chooses the live transcription backend without modifying the user's post-stop model choice.
+/// Downloaded in-process `tstt` models always take precedence over Apple Speech so real-time
+/// output matches our local model stack and pause-based line breaking.
+pub fn choose_live_backend(availability: &LiveModelAvailability) -> LiveBackendChoice {
+    let has = |id: &str| availability.downloaded_tstt_models.iter().any(|m| m == id);
+
+    if let Some(selected) = availability.selected_model.as_deref() {
+        if (selected == LIVE_COHERE_NANO_MODEL_ID || selected == LIVE_PARAKEET_110M_MODEL_ID)
+            && has(selected)
+        {
+            return LiveBackendChoice::Tstt {
+                model_id: selected.to_string(),
+                gentle_partials: false,
+            };
+        }
+    }
+    if has(LIVE_COHERE_NANO_MODEL_ID) {
+        return LiveBackendChoice::Tstt {
+            model_id: LIVE_COHERE_NANO_MODEL_ID.to_string(),
+            gentle_partials: false,
+        };
+    }
+    if has(LIVE_PARAKEET_110M_MODEL_ID) {
+        return LiveBackendChoice::Tstt {
+            model_id: LIVE_PARAKEET_110M_MODEL_ID.to_string(),
+            gentle_partials: false,
+        };
+    }
+    if has(LIVE_COHERE_2B_MODEL_ID) {
+        return LiveBackendChoice::Tstt {
+            model_id: LIVE_COHERE_2B_MODEL_ID.to_string(),
+            gentle_partials: true,
+        };
+    }
+    if availability.apple_speech_ready {
+        return LiveBackendChoice::AppleSpeech;
+    }
+    let reason = if availability.tstt_supported || availability.apple_speech_supported {
+        LIVE_UNAVAILABLE_DOWNLOAD_REASON
+    } else {
+        LIVE_UNAVAILABLE_REASON
+    };
+    LiveBackendChoice::Unavailable {
+        reason: reason.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,6 +141,8 @@ pub enum LiveStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LiveSegment {
     pub id: String,
+    /// Counts up with every Resume. Lines never continue from one take into the next.
+    pub take: u32,
     pub channel: LiveChannel,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -63,6 +152,7 @@ pub struct LiveSegment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LivePartial {
+    pub take: u32,
     pub channel: LiveChannel,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -156,11 +246,12 @@ fn join_finalized_words<'a>(words: impl Iterator<Item = &'a str>) -> String {
     out
 }
 
-fn resolve_segment_from_upsert(
+fn resolve_segments_from_upsert(
     session_id: &str,
+    take: u32,
     segment_offset_ms: u64,
     upsert: &RawSegmentUpsert,
-) -> Option<LiveSegment> {
+) -> Vec<LiveSegment> {
     let channel = LiveChannel::from_raw(upsert.channel);
     if !upsert.words.is_empty() {
         let final_words: Vec<&RawSegmentWord> = upsert
@@ -168,54 +259,82 @@ fn resolve_segment_from_upsert(
             .iter()
             .filter(|w| w.is_final && !w.text.trim().is_empty())
             .collect();
-        let text = join_finalized_words(final_words.iter().map(|w| w.text.as_str()));
-        if text.is_empty() {
-            return None;
+        if final_words.is_empty() {
+            return Vec::new();
         }
-        let raw_start = final_words
-            .iter()
-            .map(|w| u64::try_from(w.start_ms.max(0)).unwrap_or(0))
-            .min()
-            .unwrap_or(0);
-        let raw_end = final_words
-            .iter()
-            .map(|w| u64::try_from(w.end_ms.max(0)).unwrap_or(0))
-            .max()
-            .unwrap_or(raw_start)
-            .max(raw_start);
-        let live_id = match final_words
-            .first()
-            .and_then(|w| w.id.as_deref())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            Some(word_id) => format!("{session_id}:{}:w:{word_id}", channel.sort_rank()),
-            None => format!("{session_id}:{}:s:{raw_start}", channel.sort_rank()),
-        };
-        return Some(LiveSegment {
-            id: live_id,
-            channel,
-            start_ms: segment_offset_ms.saturating_add(raw_start),
-            end_ms: segment_offset_ms.saturating_add(raw_end),
-            text,
-        });
+        let mut chunks: Vec<Vec<&RawSegmentWord>> = Vec::new();
+        for word in final_words {
+            let word_start = u64::try_from(word.start_ms.max(0)).unwrap_or(0);
+            let should_split = chunks
+                .last()
+                .and_then(|chunk| chunk.last())
+                .is_some_and(|prev| {
+                    let prev_start = u64::try_from(prev.start_ms.max(0)).unwrap_or(0);
+                    let prev_end = u64::try_from(prev.end_ms.max(0))
+                        .unwrap_or(0)
+                        .max(prev_start);
+                    word_start.saturating_sub(prev_end) >= PAUSE_BREAK_GAP_MS
+                });
+            if should_split || chunks.is_empty() {
+                chunks.push(vec![word]);
+            } else {
+                chunks.last_mut().unwrap().push(word);
+            }
+        }
+        let mut resolved = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let text = join_finalized_words(chunk.iter().map(|w| w.text.as_str()));
+            if text.is_empty() {
+                continue;
+            }
+            let raw_start = chunk
+                .iter()
+                .map(|w| u64::try_from(w.start_ms.max(0)).unwrap_or(0))
+                .min()
+                .unwrap_or(0);
+            let raw_end = chunk
+                .iter()
+                .map(|w| u64::try_from(w.end_ms.max(0)).unwrap_or(0))
+                .max()
+                .unwrap_or(raw_start)
+                .max(raw_start);
+            let live_id = match chunk
+                .first()
+                .and_then(|w| w.id.as_deref())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                Some(word_id) => format!("{session_id}:{}:w:{word_id}", channel.sort_rank()),
+                None => format!("{session_id}:{}:s:{raw_start}", channel.sort_rank()),
+            };
+            resolved.push(LiveSegment {
+                id: live_id,
+                take,
+                channel,
+                start_ms: segment_offset_ms.saturating_add(raw_start),
+                end_ms: segment_offset_ms.saturating_add(raw_end),
+                text,
+            });
+        }
+        return resolved;
     }
 
     let text = upsert.text.trim().to_string();
     if text.is_empty() {
-        return None;
+        return Vec::new();
     }
     let raw_start = u64::try_from(upsert.start_ms.max(0)).unwrap_or(0);
     let raw_end = u64::try_from(upsert.end_ms.max(0))
         .unwrap_or(0)
         .max(raw_start);
-    Some(LiveSegment {
+    vec![LiveSegment {
         id: format!("{session_id}:{}", upsert.id),
+        take,
         channel,
         start_ms: segment_offset_ms.saturating_add(raw_start),
         end_ms: segment_offset_ms.saturating_add(raw_end),
         text,
-    })
+    }]
 }
 
 #[derive(Debug, Default)]
@@ -223,16 +342,22 @@ pub struct LiveTranscriptState {
     seq: u64,
     recording_id: Option<String>,
     active_segment_id: Option<String>,
+    take: u32,
     segment_offset_ms: u64,
+    driver: LiveDriver,
     status: LiveStatus,
     provider: Option<String>,
     reason: Option<String>,
     segments: Vec<LiveSegment>,
     partials: Vec<LivePartial>,
-    upstream_to_live_id: HashMap<String, String>,
+    upstream_to_live_ids: HashMap<String, Vec<String>>,
 }
 
 impl LiveTranscriptState {
+    pub fn driver(&self) -> LiveDriver {
+        self.driver
+    }
+
     fn next_seq(&mut self) -> u64 {
         self.seq = self.seq.saturating_add(1);
         self.seq
@@ -253,6 +378,7 @@ impl LiveTranscriptState {
         &mut self,
         recording_id: String,
         segment_id: String,
+        driver: LiveDriver,
         provider: Option<String>,
         status: LiveStatus,
         reason: Option<String>,
@@ -260,13 +386,15 @@ impl LiveTranscriptState {
         self.next_seq();
         self.recording_id = Some(recording_id);
         self.active_segment_id = Some(segment_id);
+        self.take = 0;
         self.segment_offset_ms = 0;
+        self.driver = driver;
         self.status = status;
         self.provider = provider;
         self.reason = reason;
         self.segments.clear();
         self.partials.clear();
-        self.upstream_to_live_id.clear();
+        self.upstream_to_live_ids.clear();
         LiveTranscriptEvent::Snapshot(self.snapshot())
     }
 
@@ -274,26 +402,30 @@ impl LiveTranscriptState {
         &mut self,
         segment_id: String,
         offset_ms: u64,
+        driver: LiveDriver,
         provider: Option<String>,
         status: LiveStatus,
         reason: Option<String>,
     ) -> LiveTranscriptEvent {
         self.next_seq();
         self.active_segment_id = Some(segment_id);
+        self.take = self.take.saturating_add(1);
         self.segment_offset_ms = offset_ms;
+        self.driver = driver;
         self.status = status;
         self.provider = provider;
         self.reason = reason;
         self.partials.clear();
-        self.upstream_to_live_id.clear();
+        self.upstream_to_live_ids.clear();
         LiveTranscriptEvent::Snapshot(self.snapshot())
     }
 
     pub fn pause_segment(&mut self) -> LiveTranscriptEvent {
         self.next_seq();
         self.active_segment_id = None;
+        self.driver = LiveDriver::None;
         self.partials.clear();
-        self.upstream_to_live_id.clear();
+        self.upstream_to_live_ids.clear();
         if matches!(
             self.status,
             LiveStatus::Starting | LiveStatus::Live | LiveStatus::Degraded
@@ -306,8 +438,9 @@ impl LiveTranscriptState {
     pub fn finish_recording(&mut self) -> LiveTranscriptEvent {
         self.next_seq();
         self.active_segment_id = None;
+        self.driver = LiveDriver::None;
         self.partials.clear();
-        self.upstream_to_live_id.clear();
+        self.upstream_to_live_ids.clear();
         self.status = LiveStatus::Stopped;
         self.partials_event()
     }
@@ -321,6 +454,44 @@ impl LiveTranscriptState {
         LiveTranscriptEvent::Snapshot(self.snapshot())
     }
 
+    pub fn mark_tstt_live(&mut self, session_id: &str) -> Option<LiveTranscriptEvent> {
+        if self.active_segment_id.as_deref() != Some(session_id)
+            || self.driver != LiveDriver::Tstt
+        {
+            return None;
+        }
+        if self.status == LiveStatus::Live && self.reason.is_none() {
+            return None;
+        }
+        self.status = LiveStatus::Live;
+        self.reason = None;
+        self.next_seq();
+        Some(self.partials_event())
+    }
+
+    pub fn mark_tstt_degraded(
+        &mut self,
+        session_id: &str,
+        reason: String,
+    ) -> Option<LiveTranscriptEvent> {
+        if self.active_segment_id.as_deref() != Some(session_id)
+            || self.driver != LiveDriver::Tstt
+        {
+            return None;
+        }
+        let changed = self.status != LiveStatus::Degraded
+            || self.reason.as_deref() != Some(reason.as_str())
+            || !self.partials.is_empty();
+        if !changed {
+            return None;
+        }
+        self.status = LiveStatus::Degraded;
+        self.reason = Some(reason);
+        self.partials.clear();
+        self.next_seq();
+        Some(self.partials_event())
+    }
+
     pub fn apply_lifecycle_started(
         &mut self,
         session_id: &str,
@@ -328,7 +499,9 @@ impl LiveTranscriptState {
         live_active: bool,
         degraded: Option<String>,
     ) -> Option<LiveTranscriptEvent> {
-        if self.active_segment_id.as_deref() != Some(session_id) {
+        if self.active_segment_id.as_deref() != Some(session_id)
+            || self.driver == LiveDriver::Tstt
+        {
             return None;
         }
         let prev_status = self.status;
@@ -373,8 +546,8 @@ impl LiveTranscriptState {
         let mut promoted = false;
 
         for removed_id in removed_ids {
-            if let Some(old_live_id) = self.upstream_to_live_id.remove(&removed_id) {
-                orphaned_candidates.push(old_live_id);
+            if let Some(old_live_ids) = self.upstream_to_live_ids.remove(&removed_id) {
+                orphaned_candidates.extend(old_live_ids);
             } else {
                 let namespaced = format!("{session_id}:{removed_id}");
                 if self.segments.iter().any(|seg| seg.id == namespaced) {
@@ -384,31 +557,42 @@ impl LiveTranscriptState {
         }
 
         for upsert in upserts {
-            if let Some(seg) =
-                resolve_segment_from_upsert(session_id, self.segment_offset_ms, &upsert)
-            {
+            let resolved = resolve_segments_from_upsert(
+                session_id,
+                self.take,
+                self.segment_offset_ms,
+                &upsert,
+            );
+            if !resolved.is_empty() {
                 promoted = true;
-                let live_id = seg.id.clone();
-                if let Some(prev_live_id) =
-                    self.upstream_to_live_id.insert(upsert.id, live_id.clone())
+                let new_live_ids: Vec<String> = resolved.iter().map(|seg| seg.id.clone()).collect();
+                let new_id_set: HashSet<&str> = new_live_ids.iter().map(String::as_str).collect();
+                if let Some(prev_live_ids) =
+                    self.upstream_to_live_ids.insert(upsert.id, new_live_ids.clone())
                 {
-                    if prev_live_id != live_id {
-                        orphaned_candidates.push(prev_live_id);
+                    for prev_live_id in prev_live_ids {
+                        if !new_id_set.contains(prev_live_id.as_str()) {
+                            orphaned_candidates.push(prev_live_id);
+                        }
                     }
                 }
-                if let Some(existing) = self.segments.iter_mut().find(|item| item.id == live_id) {
-                    if *existing != seg {
-                        *existing = seg;
+                for seg in resolved {
+                    let live_id = seg.id.clone();
+                    if let Some(existing) = self.segments.iter_mut().find(|item| item.id == live_id)
+                    {
+                        if *existing != seg {
+                            *existing = seg;
+                            changed_ids.insert(live_id);
+                            segments_changed = true;
+                        }
+                    } else {
+                        self.segments.push(seg);
                         changed_ids.insert(live_id);
                         segments_changed = true;
                     }
-                } else {
-                    self.segments.push(seg);
-                    changed_ids.insert(live_id);
-                    segments_changed = true;
                 }
-            } else if let Some(old_live_id) = self.upstream_to_live_id.remove(&upsert.id) {
-                orphaned_candidates.push(old_live_id);
+            } else if let Some(old_live_ids) = self.upstream_to_live_ids.remove(&upsert.id) {
+                orphaned_candidates.extend(old_live_ids);
             } else {
                 let namespaced = format!("{session_id}:{}", upsert.id);
                 if self.segments.iter().any(|seg| seg.id == namespaced) {
@@ -423,7 +607,12 @@ impl LiveTranscriptState {
                 if !seen_candidates.insert(candidate.clone()) {
                     continue;
                 }
-                if !self.upstream_to_live_id.values().any(|id| id == &candidate) {
+                if !self
+                    .upstream_to_live_ids
+                    .values()
+                    .flat_map(|ids| ids.iter())
+                    .any(|id| id == &candidate)
+                {
                     let before_len = self.segments.len();
                     self.segments.retain(|seg| seg.id != candidate);
                     if self.segments.len() != before_len {
@@ -452,8 +641,10 @@ impl LiveTranscriptState {
                     drained_ids.insert(seg.id.clone());
                     removed_live_ids.push(seg.id);
                 }
-                self.upstream_to_live_id
-                    .retain(|_, live_id| !drained_ids.contains(live_id));
+                self.upstream_to_live_ids.retain(|_, live_ids| {
+                    live_ids.retain(|id| !drained_ids.contains(id));
+                    !live_ids.is_empty()
+                });
             }
         }
 
@@ -533,6 +724,7 @@ impl LiveTranscriptState {
         let mut next: Vec<LivePartial> = grouped
             .into_iter()
             .map(|(channel, start_ms, end_ms, tokens)| LivePartial {
+                take: self.take,
                 channel,
                 start_ms,
                 end_ms,
@@ -558,6 +750,23 @@ impl LiveTranscriptState {
             Some(self.partials_event())
         } else {
             None
+        }
+    }
+
+    /// Adds a finished piece of a sentence that goes on, together with the live words after it.
+    /// Both reach the page in one event, so no word leaves the screen in between.
+    pub fn apply_split(
+        &mut self,
+        session_id: &str,
+        piece: RawSegmentUpsert,
+        live_words: Vec<RawPartialWord>,
+    ) -> Option<LiveTranscriptEvent> {
+        let delta = self.apply_segment_delta(session_id, vec![piece], Vec::new());
+        let partials = self.apply_partials(session_id, live_words);
+        if delta.is_some() && partials.is_some() {
+            Some(LiveTranscriptEvent::Snapshot(self.snapshot()))
+        } else {
+            delta.or(partials)
         }
     }
 
@@ -601,6 +810,7 @@ mod tests {
         state.begin_recording(
             "note-1".into(),
             "seg-1".into(),
+            LiveDriver::Anarlog,
             Some("Apple Speech".into()),
             LiveStatus::Starting,
             None,
@@ -660,6 +870,7 @@ mod tests {
         state.begin_recording(
             "note-1".into(),
             "seg-1".into(),
+            LiveDriver::Anarlog,
             Some("Whisper Tiny".into()),
             LiveStatus::Starting,
             None,
@@ -695,6 +906,7 @@ mod tests {
         state.resume_segment(
             "seg-2".into(),
             60_000,
+            LiveDriver::Anarlog,
             Some("Whisper Tiny".into()),
             LiveStatus::Starting,
             None,
@@ -714,6 +926,17 @@ mod tests {
         assert_eq!(snap.segments[1].id, "seg-2:u1");
         assert_eq!(snap.segments[1].start_ms, 61_200);
         assert_eq!(snap.segments[1].end_ms, 62_400);
+        assert_eq!((snap.segments[0].take, snap.segments[1].take), (0, 1));
+        state.apply_partials(
+            "seg-2",
+            vec![RawPartialWord {
+                channel: 1,
+                start_ms: 2_400,
+                end_ms: 2_600,
+                text: "more".into(),
+            }],
+        );
+        assert_eq!(state.snapshot().partials[0].take, 1);
     }
 
     #[test]
@@ -722,6 +945,7 @@ mod tests {
         state.begin_recording(
             "note-1".into(),
             "seg-1".into(),
+            LiveDriver::Anarlog,
             None,
             LiveStatus::Starting,
             None,
@@ -793,6 +1017,7 @@ mod tests {
         state.begin_recording(
             "note-1".into(),
             "seg-1".into(),
+            LiveDriver::Anarlog,
             Some("Apple Speech".into()),
             LiveStatus::Starting,
             None,
@@ -840,6 +1065,7 @@ mod tests {
         state.begin_recording(
             "note-1".into(),
             "seg-1".into(),
+            LiveDriver::Anarlog,
             Some("Apple Speech".into()),
             LiveStatus::Starting,
             None,
@@ -1060,11 +1286,52 @@ mod tests {
     }
 
     #[test]
+    fn a_split_reaches_the_page_with_its_live_words_in_one_event() {
+        let mut state = LiveTranscriptState::default();
+        state.begin_recording(
+            "note-1".into(),
+            "seg-1".into(),
+            LiveDriver::Tstt,
+            Some("Cohere Transcribe 2.0 Nano".into()),
+            LiveStatus::Live,
+            None,
+        );
+        let live = |start_ms, end_ms, text: &str| RawPartialWord {
+            channel: 0,
+            start_ms,
+            end_ms,
+            text: text.into(),
+        };
+        state.apply_partials("seg-1", vec![live(0, 15_800, "the main reason why I think")]);
+
+        let piece = synthetic_upsert("a", 0, 0, 15_000, "The main reason why");
+        let event = state
+            .apply_split("seg-1", piece.clone(), vec![live(15_000, 15_800, "I think")])
+            .expect("one event");
+        let LiveTranscriptEvent::Snapshot(page) = event else {
+            panic!("finished and live words come together: {event:?}");
+        };
+        assert_eq!(page.segments.len(), 1);
+        assert_eq!(page.segments[0].text, "The main reason why");
+        assert_eq!(page.partials.len(), 1);
+        assert_eq!(page.partials[0].text, "I think");
+        assert_eq!(page.partials[0].start_ms, page.segments[0].end_ms);
+        assert_eq!(page, state.snapshot());
+
+        // Nothing new, or another segment: no event.
+        assert!(state
+            .apply_split("seg-1", piece.clone(), vec![live(15_000, 15_800, "I think")])
+            .is_none());
+        assert!(state.apply_split("seg-0", piece, vec![]).is_none());
+    }
+
+    #[test]
     fn delta_and_partial_events_omit_unchanged_segments() {
         let mut state = LiveTranscriptState::default();
         let begin_ev = state.begin_recording(
             "note-1".into(),
             "seg-1".into(),
+            LiveDriver::Anarlog,
             Some("Apple Speech".into()),
             LiveStatus::Starting,
             None,
@@ -1138,5 +1405,377 @@ mod tests {
             .find("resolve_live_capture(")
             .expect("resolve_live_capture in recorder_resume");
         assert!(resume_claim < resume_resolve);
+    }
+
+    #[test]
+    fn finalized_words_split_on_pause_gap_and_clean_up_on_update_or_removal() {
+        let mut state = LiveTranscriptState::default();
+        state.begin_recording(
+            "note-1".into(),
+            "seg-1".into(),
+            LiveDriver::Anarlog,
+            Some("Apple Speech".into()),
+            LiveStatus::Starting,
+            None,
+        );
+
+        // 899 ms gap stays on one line.
+        let ev = state
+            .apply_segment_delta(
+                "seg-1",
+                vec![RawSegmentUpsert {
+                    id: "u-short".into(),
+                    channel: 0,
+                    start_ms: 100,
+                    end_ms: 2_000,
+                    text: "Still together".into(),
+                    words: vec![
+                        RawSegmentWord {
+                            id: Some("w1".into()),
+                            text: "Still".into(),
+                            start_ms: 100,
+                            end_ms: 400,
+                            is_final: true,
+                        },
+                        RawSegmentWord {
+                            id: Some("w2".into()),
+                            text: " together".into(),
+                            start_ms: 1_299,
+                            end_ms: 2_000,
+                            is_final: true,
+                        },
+                    ],
+                }],
+                vec![],
+            )
+            .expect("should emit single merged segment");
+        match ev {
+            LiveTranscriptEvent::SegmentDelta { upserts, .. } => {
+                assert_eq!(upserts.len(), 1);
+                assert_eq!(upserts[0].id, "seg-1:0:w:w1");
+                assert_eq!(upserts[0].text, "Still together");
+            }
+            other => panic!("expected SegmentDelta, got {other:?}"),
+        }
+
+        // 900 ms gap splits into separate lines with deterministic IDs.
+        let split_ev = state
+            .apply_segment_delta(
+                "seg-1",
+                vec![RawSegmentUpsert {
+                    id: "u-split".into(),
+                    channel: 1,
+                    start_ms: 3_000,
+                    end_ms: 7_000,
+                    text: "First line Second line Third line".into(),
+                    words: vec![
+                        RawSegmentWord {
+                            id: Some("a1".into()),
+                            text: "First".into(),
+                            start_ms: 3_000,
+                            end_ms: 3_300,
+                            is_final: true,
+                        },
+                        RawSegmentWord {
+                            id: Some("a2".into()),
+                            text: " line".into(),
+                            start_ms: 3_350,
+                            end_ms: 3_700,
+                            is_final: true,
+                        },
+                        RawSegmentWord {
+                            id: Some("b1".into()),
+                            text: "Second".into(),
+                            start_ms: 4_600,
+                            end_ms: 4_900,
+                            is_final: true,
+                        },
+                        RawSegmentWord {
+                            id: None,
+                            text: "Third".into(),
+                            start_ms: 6_200,
+                            end_ms: 6_600,
+                            is_final: true,
+                        },
+                    ],
+                }],
+                vec![],
+            )
+            .expect("should split into three segments");
+        match split_ev {
+            LiveTranscriptEvent::SegmentDelta { upserts, .. } => {
+                assert_eq!(upserts.len(), 3);
+                assert_eq!(upserts[0].id, "seg-1:1:w:a1");
+                assert_eq!(upserts[0].text, "First line");
+                assert_eq!(upserts[1].id, "seg-1:1:w:b1");
+                assert_eq!(upserts[1].text, "Second");
+                assert_eq!(upserts[2].id, "seg-1:1:s:6200");
+                assert_eq!(upserts[2].text, "Third");
+            }
+            other => panic!("expected SegmentDelta, got {other:?}"),
+        }
+
+        // Updating upstream upsert so the third line disappears removes only the orphaned line.
+        let update_ev = state
+            .apply_segment_delta(
+                "seg-1",
+                vec![RawSegmentUpsert {
+                    id: "u-split".into(),
+                    channel: 1,
+                    start_ms: 3_000,
+                    end_ms: 5_100,
+                    text: "First line Second updated".into(),
+                    words: vec![
+                        RawSegmentWord {
+                            id: Some("a1".into()),
+                            text: "First".into(),
+                            start_ms: 3_000,
+                            end_ms: 3_300,
+                            is_final: true,
+                        },
+                        RawSegmentWord {
+                            id: Some("a2".into()),
+                            text: " line".into(),
+                            start_ms: 3_350,
+                            end_ms: 3_700,
+                            is_final: true,
+                        },
+                        RawSegmentWord {
+                            id: Some("b1".into()),
+                            text: "Second".into(),
+                            start_ms: 4_600,
+                            end_ms: 4_900,
+                            is_final: true,
+                        },
+                        RawSegmentWord {
+                            id: Some("b2".into()),
+                            text: " updated".into(),
+                            start_ms: 4_950,
+                            end_ms: 5_100,
+                            is_final: true,
+                        },
+                    ],
+                }],
+                vec![],
+            )
+            .expect("should update b1 and remove orphaned s:6200");
+        match update_ev {
+            LiveTranscriptEvent::SegmentDelta {
+                upserts,
+                removed_ids,
+                ..
+            } => {
+                assert_eq!(upserts.len(), 1);
+                assert_eq!(upserts[0].id, "seg-1:1:w:b1");
+                assert_eq!(upserts[0].text, "Second updated");
+                assert_eq!(removed_ids, vec!["seg-1:1:s:6200"]);
+            }
+            other => panic!("expected SegmentDelta, got {other:?}"),
+        }
+
+        // Removing the upstream id removes all remaining split segments cleanly.
+        let remove_ev = state
+            .apply_segment_delta("seg-1", vec![], vec!["u-split".into()])
+            .expect("removal should drop both split lines");
+        match remove_ev {
+            LiveTranscriptEvent::SegmentDelta { removed_ids, .. } => {
+                let mut sorted = removed_ids;
+                sorted.sort();
+                assert_eq!(sorted, vec!["seg-1:1:w:a1", "seg-1:1:w:b1"]);
+            }
+            other => panic!("expected SegmentDelta, got {other:?}"),
+        }
+        assert_eq!(state.snapshot().segments.len(), 1);
+    }
+
+    #[test]
+    fn tstt_driver_ignores_anarlog_batch_lifecycle_and_supports_mark_helpers() {
+        let mut state = LiveTranscriptState::default();
+        state.begin_recording(
+            "note-1".into(),
+            "seg-1".into(),
+            LiveDriver::Tstt,
+            Some("Cohere Transcribe 2.0 Nano".into()),
+            LiveStatus::Starting,
+            None,
+        );
+
+        // Anarlog runs in Batch mode and reports live_active=false; must be ignored.
+        assert!(state
+            .apply_lifecycle_started("seg-1", false, false, Some("batch".into()))
+            .is_none());
+        assert_eq!(state.snapshot().status, LiveStatus::Starting);
+        assert_eq!(state.snapshot().reason, None);
+
+        // mark_tstt_live ignores wrong session and transitions matching session to Live.
+        assert!(state.mark_tstt_live("other-seg").is_none());
+        assert!(state.mark_tstt_live("seg-1").is_some());
+        assert_eq!(state.snapshot().status, LiveStatus::Live);
+        assert!(state.mark_tstt_live("seg-1").is_none());
+
+        // Still ignores anarlog lifecycle while Live.
+        assert!(state
+            .apply_lifecycle_started("seg-1", false, false, None)
+            .is_none());
+        assert_eq!(state.snapshot().status, LiveStatus::Live);
+
+        // Active partial clears when degraded.
+        state.apply_partials(
+            "seg-1",
+            vec![RawPartialWord {
+                channel: 0,
+                start_ms: 100,
+                end_ms: 400,
+                text: "draft".into(),
+            }],
+        );
+        assert!(state
+            .mark_tstt_degraded("seg-1", "Live transcript could not start.".into())
+            .is_some());
+        let snap = state.snapshot();
+        assert_eq!(snap.status, LiveStatus::Degraded);
+        assert_eq!(
+            snap.reason.as_deref(),
+            Some("Live transcript could not start.")
+        );
+        assert!(snap.partials.is_empty());
+
+        // Pause resets driver to None.
+        state.pause_segment();
+        assert_eq!(state.driver(), LiveDriver::None);
+        assert!(state.mark_tstt_live("seg-1").is_none());
+    }
+
+    #[test]
+    fn choose_live_backend_prioritizes_tstt_over_apple_speech() {
+        // 1. Selected nano or parakeet when downloaded wins.
+        let selected_parakeet = LiveModelAvailability {
+            selected_model: Some(LIVE_PARAKEET_110M_MODEL_ID.into()),
+            tstt_supported: true,
+            downloaded_tstt_models: vec![
+                LIVE_COHERE_NANO_MODEL_ID.into(),
+                LIVE_PARAKEET_110M_MODEL_ID.into(),
+            ],
+            apple_speech_ready: true,
+            apple_speech_supported: true,
+        };
+        assert_eq!(
+            choose_live_backend(&selected_parakeet),
+            LiveBackendChoice::Tstt {
+                model_id: LIVE_PARAKEET_110M_MODEL_ID.into(),
+                gentle_partials: false,
+            }
+        );
+
+        // 2. Otherwise nano beats parakeet, 2B, and Apple Speech.
+        let all_downloaded = LiveModelAvailability {
+            selected_model: Some(LIVE_COHERE_2B_MODEL_ID.into()),
+            tstt_supported: true,
+            downloaded_tstt_models: vec![
+                LIVE_COHERE_2B_MODEL_ID.into(),
+                LIVE_COHERE_NANO_MODEL_ID.into(),
+                LIVE_PARAKEET_110M_MODEL_ID.into(),
+            ],
+            apple_speech_ready: true,
+            apple_speech_supported: true,
+        };
+        assert_eq!(
+            choose_live_backend(&all_downloaded),
+            LiveBackendChoice::Tstt {
+                model_id: LIVE_COHERE_NANO_MODEL_ID.into(),
+                gentle_partials: false,
+            }
+        );
+
+        // 3. Parakeet beats 2B and Apple Speech when Nano is absent.
+        let parakeet_and_2b = LiveModelAvailability {
+            selected_model: None,
+            tstt_supported: true,
+            downloaded_tstt_models: vec![
+                LIVE_COHERE_2B_MODEL_ID.into(),
+                LIVE_PARAKEET_110M_MODEL_ID.into(),
+            ],
+            apple_speech_ready: true,
+            apple_speech_supported: true,
+        };
+        assert_eq!(
+            choose_live_backend(&parakeet_and_2b),
+            LiveBackendChoice::Tstt {
+                model_id: LIVE_PARAKEET_110M_MODEL_ID.into(),
+                gentle_partials: false,
+            }
+        );
+
+        // 4. 2B beats Apple Speech and enables gentle partials.
+        let only_2b = LiveModelAvailability {
+            selected_model: None,
+            tstt_supported: true,
+            downloaded_tstt_models: vec![LIVE_COHERE_2B_MODEL_ID.into()],
+            apple_speech_ready: true,
+            apple_speech_supported: true,
+        };
+        assert_eq!(
+            choose_live_backend(&only_2b),
+            LiveBackendChoice::Tstt {
+                model_id: LIVE_COHERE_2B_MODEL_ID.into(),
+                gentle_partials: true,
+            }
+        );
+
+        // 5. Apple Speech is used only when no tstt model is downloaded.
+        let only_apple = LiveModelAvailability {
+            selected_model: Some(LIVE_APPLE_SPEECH_MODEL_ID.into()),
+            tstt_supported: true,
+            downloaded_tstt_models: vec![],
+            apple_speech_ready: true,
+            apple_speech_supported: true,
+        };
+        assert_eq!(
+            choose_live_backend(&only_apple),
+            LiveBackendChoice::AppleSpeech
+        );
+
+        // 6. Nothing downloaded: guide to the download only when this device can run a model.
+        for (tstt_supported, apple_speech_supported, reason) in [
+            (true, false, LIVE_UNAVAILABLE_DOWNLOAD_REASON),
+            (false, true, LIVE_UNAVAILABLE_DOWNLOAD_REASON),
+            (false, false, LIVE_UNAVAILABLE_REASON),
+        ] {
+            let nothing_ready = LiveModelAvailability {
+                tstt_supported,
+                apple_speech_supported,
+                ..LiveModelAvailability::default()
+            };
+            assert_eq!(
+                choose_live_backend(&nothing_ready),
+                LiveBackendChoice::Unavailable {
+                    reason: reason.into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn live_transcript_ends_before_the_recorder_is_free_again() {
+        let engine = include_str!("recorder/engine.rs");
+        for (name, end, flush) in [
+            ("recorder_stop", "finish_recording", true),
+            ("recorder_stop_durable", "finish_recording", true),
+            ("recorder_discard_durable", "clear", false),
+        ] {
+            let body = engine
+                .split(&format!("pub async fn {name}("))
+                .nth(1)
+                .and_then(|s| s.split("#[tauri::command]").next())
+                .unwrap_or_else(|| panic!("{name} body"));
+            let at = |needle: &str| {
+                body.find(needle)
+                    .unwrap_or_else(|| panic!("{needle} in {name}"))
+            };
+            let worker = at(&format!("tstt_live::finish_recording(&app, {flush})"));
+            let transcript = at(&format!("live_transcript::{end}(&app)"));
+            let free = body.rfind("state.busy = false;").expect("busy is cleared");
+            assert!(worker < transcript && transcript < free, "{name}");
+        }
     }
 }

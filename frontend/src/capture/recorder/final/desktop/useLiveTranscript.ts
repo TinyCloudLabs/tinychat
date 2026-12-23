@@ -13,6 +13,8 @@ export type LiveStatus =
 
 export interface LiveSegment {
   id: string;
+  /** Counts up with every Resume; the first part of a recording may leave it out. */
+  take?: number;
   channel: LiveChannel;
   startMs: number;
   endMs: number;
@@ -20,6 +22,7 @@ export interface LiveSegment {
 }
 
 export interface LivePartial {
+  take?: number;
   channel: LiveChannel;
   startMs: number;
   endMs: number;
@@ -121,25 +124,6 @@ export function speakerLabelForChannel(channel: LiveChannel): string {
   return "Transcript";
 }
 
-export function formatLiveTranscriptCopy(snapshot: LiveTranscriptSnapshot): string {
-  const lines: string[] = [];
-  for (const seg of snapshot.segments) {
-    const text = seg.text.trim();
-    if (!text) continue;
-    lines.push(
-      `${formatTranscriptTimestamp(seg.startMs)}  ${speakerLabelForChannel(seg.channel)}: ${text}`,
-    );
-  }
-  for (const partial of snapshot.partials) {
-    const text = partial.text.trim();
-    if (!text) continue;
-    lines.push(
-      `${formatTranscriptTimestamp(partial.startMs)}  ${speakerLabelForChannel(partial.channel)}: ${text}`,
-    );
-  }
-  return lines.join("\n");
-}
-
 function channelRank(channel: LiveChannel): number {
   if (channel === "mic") return 0;
   if (channel === "remote") return 1;
@@ -152,6 +136,106 @@ function compareSegments(a: LiveSegment, b: LiveSegment): number {
   const rankDiff = channelRank(a.channel) - channelRank(b.channel);
   if (rankDiff !== 0) return rankDiff;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** The local models cut a long sentence without a gap; a real pause is at least 450 ms. */
+const SAME_LINE_GAP_MS = 100;
+
+/** One line of the transcript: speech without a pause, finished and still live. */
+export interface LiveTranscriptRow {
+  key: string;
+  channel: LiveChannel;
+  startMs: number;
+  endMs: number;
+  /** Finished pieces in the order they were spoken. */
+  parts: { id: string; text: string }[];
+  /** Words still being heard at the end of the line. */
+  liveText: string | null;
+}
+
+const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef]/u;
+
+/** The space between two pieces of one line; Chinese and Japanese have none. */
+export function pieceSeparator(before: string, after: string): string {
+  const last = Array.from(before).at(-1) ?? "";
+  const first = Array.from(after)[0] ?? "";
+  return UNSPACED_SCRIPT.test(last) && UNSPACED_SCRIPT.test(first) ? "" : " ";
+}
+
+function joinPieces(pieces: string[]): string {
+  return pieces.reduce((line, piece) =>
+    line ? `${line}${pieceSeparator(line, piece)}${piece}` : piece, "");
+}
+
+/** Finished text of a line. */
+export function finishedRowText(row: LiveTranscriptRow): string {
+  return joinPieces(row.parts.map((part) => part.text));
+}
+
+/** Lines in the order they started. Only a pause, a new speaker or Resume starts a new one. */
+export function liveTranscriptRows(
+  snapshot: Pick<LiveTranscriptSnapshot, "segments" | "partials">,
+): LiveTranscriptRow[] {
+  const rows: LiveTranscriptRow[] = [];
+  const latest = new Map<string, LiveTranscriptRow>();
+  const lane = (item: { channel: LiveChannel; take?: number }) => `${item.channel}:${item.take ?? 0}`;
+  const rowFor = (item: { channel: LiveChannel; take?: number; startMs: number; endMs: number }, key: string) => {
+    const previous = latest.get(lane(item));
+    if (previous && item.startMs - previous.endMs < SAME_LINE_GAP_MS) {
+      previous.endMs = Math.max(previous.endMs, item.endMs);
+      return previous;
+    }
+    const row: LiveTranscriptRow = {
+      key,
+      channel: item.channel,
+      startMs: item.startMs,
+      endMs: item.endMs,
+      parts: [],
+      liveText: null,
+    };
+    latest.set(lane(item), row);
+    rows.push(row);
+    return row;
+  };
+
+  const segments = snapshot.segments
+    .filter((seg) => seg.text.trim().length > 0)
+    .sort(compareSegments);
+  for (const seg of segments) {
+    rowFor(seg, seg.id).parts.push({ id: seg.id, text: seg.text.trim() });
+  }
+  for (const partial of snapshot.partials) {
+    const text = partial.text.trim();
+    if (!text) continue;
+    // The finished text arrives just before its live words are cleared.
+    const finished = segments.some(
+      (seg) =>
+        lane(seg) === lane(partial) &&
+        (seg.startMs === partial.startMs ||
+          (seg.startMs < partial.startMs && partial.endMs <= seg.endMs)),
+    );
+    if (finished) continue;
+    const row = rowFor(partial, `live:${lane(partial)}:${partial.startMs}`);
+    row.liveText = row.liveText ? joinPieces([row.liveText, text]) : text;
+  }
+  return rows.sort(
+    (a, b) =>
+      a.startMs - b.startMs ||
+      a.endMs - b.endMs ||
+      channelRank(a.channel) - channelRank(b.channel),
+  );
+}
+
+export function formatLiveTranscriptCopy(snapshot: LiveTranscriptSnapshot): string {
+  return liveTranscriptRows(snapshot)
+    .map((row) => {
+      const text = joinPieces([
+        ...row.parts.map((part) => part.text),
+        ...(row.liveText ? [row.liveText] : []),
+      ]);
+      return `${formatTranscriptTimestamp(row.startMs)}  ${speakerLabelForChannel(row.channel)}: ${text}`;
+    })
+    .join("\n");
 }
 
 export function applyLiveTranscriptEvent(

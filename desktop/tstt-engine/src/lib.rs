@@ -13,6 +13,15 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+pub mod live;
+pub use live::{
+    clean_live_transcript, FinalizedUtterance, LiveModel, LiveSegmenter, LiveSegmenterParams,
+    PartialStabilizer,
+};
+
+/// Lets the model detect the spoken language. English-only models ignore it.
+pub const AUTO_LANGUAGE: &str = "auto";
+
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const CHUNK_FRAME_SAMPLES: usize = 320; // 20 ms at 16 kHz
 const MAX_CHUNK_SEC: usize = 20;
@@ -90,6 +99,13 @@ fn file_label(path: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+fn language_code(language: Option<&str>) -> &str {
+    language
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .unwrap_or(AUTO_LANGUAGE)
+}
+
 impl TsttModel {
     fn load(path: &Path) -> Result<Self, TsttError> {
         let path_str = path
@@ -97,8 +113,14 @@ impl TsttModel {
             .ok_or_else(|| TsttError::InvalidInput("model path is not valid UTF-8".into()))?;
         let c_path = CString::new(path_str)
             .map_err(|_| TsttError::InvalidInput("model path contains NUL byte".into()))?;
-        // SAFETY: `c_path` is a valid NUL-terminated string; tstt_load validates the file cleanly.
-        let ptr = unsafe { tstt_load(c_path.as_ptr()) };
+        // Loading fills the audio frontend's shared tables once per process, so live and post-stop
+        // transcription load one at a time.
+        static LOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let ptr = {
+            let _one_at_a_time = LOAD.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: `c_path` is a valid NUL-terminated string; tstt_load validates the file cleanly.
+            unsafe { tstt_load(c_path.as_ptr()) }
+        };
         if ptr.is_null() {
             return Err(TsttError::ModelLoad(format!(
                 "Could not load tstt model {}",
@@ -115,7 +137,7 @@ impl TsttModel {
     }
 
     fn set_language(&mut self, language: Option<&str>) -> Result<(), TsttError> {
-        let code = language.unwrap_or("en");
+        let code = language_code(language);
         let c_lang = CString::new(code)
             .map_err(|_| TsttError::InvalidInput("language contains NUL byte".into()))?;
         // SAFETY: `self.ptr` is live and `c_lang` is NUL-terminated.
@@ -438,7 +460,7 @@ fn resample_to_16k(samples: &[f32], src_rate: u32) -> Result<Vec<f32>, TsttError
     Ok(out)
 }
 
-fn default_threads() -> usize {
+pub fn default_threads() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 4))
         .unwrap_or(2)
@@ -566,6 +588,15 @@ fn build_batch_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_is_detected_unless_one_is_named() {
+        assert_eq!(AUTO_LANGUAGE, "auto");
+        assert_eq!(language_code(None), "auto");
+        assert_eq!(language_code(Some("  ")), "auto");
+        assert_eq!(language_code(Some(AUTO_LANGUAGE)), "auto");
+        assert_eq!(language_code(Some("fr")), "fr");
+    }
     use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);

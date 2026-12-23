@@ -1,4 +1,8 @@
-import { COHERE_2B_MODEL_ID, COHERE_NANO_MODEL_ID } from "@/lib/localTranscriber";
+import {
+  APPLE_SPEECH_MODEL_ID,
+  COHERE_2B_MODEL_ID,
+  COHERE_NANO_MODEL_ID,
+} from "@/lib/localTranscriber";
 import type { WhisperModelInfo } from "@/lib/voiceNotes/desktopCaptureExtras";
 import {
   isOnDeviceReady,
@@ -89,10 +93,15 @@ function androidModelLabel(id: string): string {
 }
 
 export function selectDesktopOfferModel(models: readonly WhisperModelInfo[]): LocalModelOfferTarget | null {
-  if (models.length === 0 || models.some((model) => model.downloaded)) return null;
+  if (
+    models.length === 0 ||
+    models.some((model) => model.id !== APPLE_SPEECH_MODEL_ID && model.downloaded)
+  ) {
+    return null;
+  }
   const chosen =
-    models.find((model) => model.id === COHERE_2B_MODEL_ID) ??
-    models.find((model) => model.id === COHERE_NANO_MODEL_ID);
+    models.find((model) => model.id === COHERE_NANO_MODEL_ID) ??
+    models.find((model) => model.id === COHERE_2B_MODEL_ID);
   if (!chosen) return null;
   return {
     id: chosen.id,

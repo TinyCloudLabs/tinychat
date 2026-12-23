@@ -1,13 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useCopyFeedback } from "@/lib/useCopyFeedback";
 import { endLiveStart, type LiveStartStage } from "./liveStart";
 import { LiveTranscriptSetup } from "./LiveTranscriptSetup";
 import {
+  finishedRowText,
   formatLiveTranscriptCopy,
   formatTranscriptTimestamp,
+  liveTranscriptRows,
+  pieceSeparator,
   speakerLabelForChannel,
+  type LiveChannel,
   type LiveTranscriptSnapshot,
 } from "./useLiveTranscript";
+
+const CONTINUATION_GAP_MS = 30_000;
+
+export function isContinuationLine(
+  prevChannel: LiveChannel,
+  prevEndMs: number,
+  nextChannel: LiveChannel,
+  nextStartMs: number,
+): boolean {
+  return prevChannel === nextChannel && nextStartMs - prevEndMs < CONTINUATION_GAP_MS;
+}
 
 function SearchIcon() {
   return (
@@ -95,17 +110,14 @@ export function LiveTranscriptPane({
   const atBottomRef = useRef(true);
 
   const trimmedQuery = query.trim().toLowerCase();
-  const filteredSegments = useMemo(() => {
-    if (!trimmedQuery) return snapshot.segments;
-    return snapshot.segments.filter((seg) =>
-      seg.text.toLowerCase().includes(trimmedQuery),
-    );
-  }, [snapshot.segments, trimmedQuery]);
-
-  const activePartials = useMemo(
-    () => (trimmedQuery ? [] : snapshot.partials.filter((p) => p.text.trim().length > 0)),
-    [snapshot.partials, trimmedQuery],
-  );
+  const rows = useMemo(() => {
+    const all = liveTranscriptRows(snapshot);
+    if (!trimmedQuery) return all;
+    // Search the finished text; live words still change.
+    return all
+      .filter((row) => finishedRowText(row).toLowerCase().includes(trimmedQuery))
+      .map((row) => ({ ...row, liveText: null }));
+  }, [snapshot, trimmedQuery]);
 
   const copyableText = useMemo(
     () => formatLiveTranscriptCopy(snapshot),
@@ -133,7 +145,7 @@ export function LiveTranscriptPane({
   const badge = statusLabel(snapshot, paused);
   const showUnavailable =
     snapshot.status === "unavailable" && snapshot.segments.length === 0;
-  const hasEntries = filteredSegments.length > 0 || activePartials.length > 0;
+  const hasEntries = rows.length > 0;
 
   return (
     <section
@@ -147,9 +159,6 @@ export function LiveTranscriptPane({
             <span className="nv-tr-dot" aria-hidden="true" />
             <span>{badge.label}</span>
           </span>
-          {snapshot.provider && (
-            <span className="nv-tr-provider">{snapshot.provider}</span>
-          )}
         </div>
 
         <div className="nv-tr-actions">
@@ -233,45 +242,53 @@ export function LiveTranscriptPane({
               </div>
             ) : (
               <div className="nv-tr-feed">
-                {filteredSegments.map((seg) => (
-                  <article
-                    key={seg.id}
-                    className="nv-tr-row"
-                    data-channel={seg.channel}
-                  >
-                    <div className="nv-tr-meta">
-                      <span className="nv-tr-speaker">
-                        {speakerLabelForChannel(seg.channel)}
-                      </span>
-                      <time className="nv-tr-time">
-                        {formatTranscriptTimestamp(seg.startMs)}
-                      </time>
-                    </div>
-                    <div className="nv-tr-bubble">{seg.text}</div>
-                  </article>
-                ))}
-
-                {activePartials.map((partial, idx) => (
-                  <article
-                    key={`partial-${partial.channel}-${idx}`}
-                    className="nv-tr-row"
-                    data-channel={partial.channel}
-                    data-partial="true"
-                  >
-                    <div className="nv-tr-meta">
-                      <span className="nv-tr-speaker">
-                        {speakerLabelForChannel(partial.channel)}
-                      </span>
-                      <time className="nv-tr-time">
-                        {formatTranscriptTimestamp(partial.startMs)}
-                      </time>
-                      <span className="nv-tr-dots" aria-hidden="true">
-                        •••
-                      </span>
-                    </div>
-                    <div className="nv-tr-bubble">{partial.text}</div>
-                  </article>
-                ))}
+                {rows.map((row, idx) => {
+                  const prev = rows[idx - 1];
+                  const continuation =
+                    prev !== undefined &&
+                    isContinuationLine(prev.channel, prev.endMs, row.channel, row.startMs);
+                  const liveOnly = row.parts.length === 0;
+                  return (
+                    // A screen reader hears a line once it is finished, not every live word.
+                    <article
+                      key={row.key}
+                      className="nv-tr-row"
+                      data-channel={row.channel}
+                      data-partial={liveOnly ? "true" : undefined}
+                      data-continuation={continuation ? "true" : undefined}
+                      aria-live={liveOnly ? "off" : undefined}
+                    >
+                      <div className="nv-tr-meta">
+                        {!continuation && (
+                          <span className="nv-tr-speaker">
+                            {speakerLabelForChannel(row.channel)}
+                          </span>
+                        )}
+                        <time className="nv-tr-time">
+                          {formatTranscriptTimestamp(row.startMs)}
+                        </time>
+                      </div>
+                      <div className="nv-tr-bubble">
+                        {row.parts.map((part, partIdx) => {
+                          const before = row.parts[partIdx - 1];
+                          return (
+                            <Fragment key={part.id}>
+                              {before && pieceSeparator(before.text, part.text)}
+                              <span>{part.text}</span>
+                            </Fragment>
+                          );
+                        })}
+                        {row.liveText !== null && (
+                          <span className="nv-tr-live" aria-live="off">
+                            {!liveOnly && pieceSeparator(row.parts.at(-1)?.text ?? "", row.liveText)}
+                            {row.liveText}
+                            <span className="nv-tr-caret" aria-hidden="true" />
+                          </span>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>

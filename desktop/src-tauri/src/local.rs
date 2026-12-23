@@ -441,6 +441,15 @@ fn tstt_failure(error: impl Into<String>) -> TsttOutcome {
     }
 }
 
+/// The request of a local `tstt` model after Stop. Like the live transcript, it follows the
+/// language that is spoken.
+fn tstt_request(spec: &ModelSpec) -> RequestSpec {
+    RequestSpec {
+        languages: vec![tstt_engine::AUTO_LANGUAGE.into()],
+        ..RequestSpec::production(spec.id)
+    }
+}
+
 async fn run_tstt_in_process(
     app: &AppHandle,
     job: &Arc<ActiveJob>,
@@ -451,10 +460,9 @@ async fn run_tstt_in_process(
 ) -> TsttOutcome {
     let model_dir = model_dir.to_path_buf();
     let audio_path = audio.to_path_buf();
-    let language = RequestSpec::production(spec.id)
-        .languages
-        .into_iter()
-        .next();
+    let RequestSpec {
+        languages, model, ..
+    } = tstt_request(spec);
     let app_for_blocking = app.clone();
     let job_for_blocking = job.clone();
     let session_for_blocking = session_id.to_string();
@@ -487,8 +495,8 @@ async fn run_tstt_in_process(
         tstt_engine::transcribe_file(
             &model_file,
             &canonical_audio,
-            spec.id,
-            language.as_deref(),
+            &model,
+            languages.first().map(String::as_str),
             &job_for_blocking.cancel,
             |fraction| {
                 if (fraction - last_fraction).abs() >= 0.01 || fraction >= 1.0 {
@@ -671,6 +679,28 @@ mod tests {
         assert!(params.num_speakers.is_none());
         assert!(params.min_speakers.is_none());
         assert!(params.max_speakers.is_none());
+    }
+
+    #[test]
+    fn tstt_models_follow_the_spoken_language_after_stop() {
+        for spec in [&tstt_models::NANO, &tstt_models::TWO_B, &tstt_models::PARAKEET_110M] {
+            let request = tstt_request(spec);
+            assert_eq!(request.languages, [tstt_engine::AUTO_LANGUAGE], "{}", spec.id);
+            assert_eq!(request.model, spec.id);
+            assert!(request.keywords.is_empty());
+        }
+        // Apple Speech needs a language to choose its model.
+        assert_eq!(RequestSpec::production(APPLE_SPEECH_MODEL_ID).languages, ["en"]);
+
+        // The transcription itself takes its language from that request and from nowhere else.
+        let run = include_str!("local.rs")
+            .split("async fn run_tstt_in_process(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("run_tstt_in_process body");
+        assert!(run.contains("= tstt_request(spec);"));
+        assert!(run.contains("languages.first().map(String::as_str),"));
+        assert!(!run.contains("RequestSpec::production"));
     }
 
     #[test]

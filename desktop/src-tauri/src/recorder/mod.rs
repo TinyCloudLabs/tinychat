@@ -5,6 +5,7 @@ pub mod files;
 pub mod journal;
 pub mod live_transcript;
 mod silence_sender;
+pub mod tstt_live;
 
 // Serialize imports and deletion of the same note's audio and failed-segment
 // manifests. The command handlers run on separate blocking workers.
@@ -43,6 +44,7 @@ pub fn ensure(app: &tauri::AppHandle) {
         app.manage(engine::Engine::default());
         app.manage(extras::ExtrasState::default());
         app.manage(live_transcript::LiveTranscriptStore::default());
+        app.manage(tstt_live::TsttLiveController::default());
         engine::install(app);
         extras::install(app);
         live_transcript::install(app);

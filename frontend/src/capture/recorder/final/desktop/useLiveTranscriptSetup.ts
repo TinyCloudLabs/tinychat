@@ -1,21 +1,32 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { withDeadline } from "@/lib/abortTimeout";
-import { LOCAL_APPLE_SPEECH_MODEL } from "@/lib/localTranscriber";
+import {
+  APPLE_SPEECH_MODEL_ID,
+  COHERE_2B_MODEL_ID,
+  COHERE_NANO_MODEL_ID,
+  PARAKEET_110M_MODEL_ID,
+} from "@/lib/localTranscriber";
 import {
   getDesktopCaptureExtras,
   type DesktopCaptureExtras,
+  type WhisperModelId,
   type WhisperModelInfo,
 } from "@/lib/voiceNotes/desktopCaptureExtras";
 import { downloadsReducer } from "./captureSettingsModel";
 
-/** The one model live transcripts run on. A Mac that cannot run it does not list it. */
-const LIVE_MODEL = LOCAL_APPLE_SPEECH_MODEL.id;
+/** Preferred downloadable `tstt` live models before OS-native Apple Speech fallback. */
+const TSTT_LIVE_PRIORITY: readonly WhisperModelId[] = [
+  COHERE_NANO_MODEL_ID,
+  PARAKEET_110M_MODEL_ID,
+  COHERE_2B_MODEL_ID,
+];
+const LIVE_MODEL_IDS = new Set<string>([...TSTT_LIVE_PRIORITY, APPLE_SPEECH_MODEL_ID]);
 const LIST_DEADLINE_MS = 15_000;
 /** With no progress event for this long, ask the list: the last event may have been missed. */
 const QUIET_MS = 15_000;
 
 export type LiveTranscriptSetupState =
-  /** Not a Mac that can do it, or not the desktop app. */
+  /** No live model eligible on this device, or not the desktop app. */
   | { kind: "unsupported" }
   | { kind: "loading" }
   | { kind: "list-failed" }
@@ -26,15 +37,32 @@ export type LiveTranscriptSetupState =
 
 /** The download this app last asked for. It outlives the view, so coming back never starts a second one. */
 interface Attempt {
+  id: WhisperModelId;
   pending: boolean;
   failed: boolean;
   settled: Promise<void>;
 }
 const attempts = new WeakMap<DesktopCaptureExtras, Attempt>();
 
-function startDownload(extras: DesktopCaptureExtras): Attempt {
-  const attempt: Attempt = { pending: true, failed: false, settled: Promise.resolve() };
-  attempt.settled = new Promise<void>((resolve) => resolve(extras.models.download(LIVE_MODEL))).then(
+function pickLiveSetupRow(rows: readonly WhisperModelInfo[]): {
+  row: WhisperModelInfo | null;
+  ready: boolean;
+} {
+  const tsttRows = TSTT_LIVE_PRIORITY.map((id) => rows.find((model) => model.id === id)).filter(
+    (model): model is WhisperModelInfo => model !== undefined,
+  );
+  if (tsttRows.length > 0) {
+    const downloaded = tsttRows.find((model) => model.downloaded);
+    if (downloaded) return { row: downloaded, ready: true };
+    return { row: tsttRows[0] ?? null, ready: false };
+  }
+  const apple = rows.find((model) => model.id === APPLE_SPEECH_MODEL_ID) ?? null;
+  return { row: apple, ready: apple?.downloaded === true };
+}
+
+function startDownload(extras: DesktopCaptureExtras, id: WhisperModelId): Attempt {
+  const attempt: Attempt = { id, pending: true, failed: false, settled: Promise.resolve() };
+  attempt.settled = new Promise<void>((resolve) => resolve(extras.models.download(id))).then(
     () => {
       attempt.pending = false;
     },
@@ -51,12 +79,15 @@ function startDownload(extras: DesktopCaptureExtras): Attempt {
 interface List {
   status: "loading" | "ready" | "error";
   row: WhisperModelInfo | null;
+  ready: boolean;
 }
-const LOADING: List = { status: "loading", row: null };
+const LOADING: List = { status: "loading", row: null, ready: false };
 
 /**
- * Whether live transcripts can run on this Mac, and the download that makes them run. `models.list()` is the truth;
- * progress events only move the bar.
+ * Whether live transcripts can run on this device, and the download that makes them run.
+ * Prefers local `tstt` models (`Cohere Transcribe 2.0 Nano`, `Parakeet TDT 110M (English)`,
+ * `Cohere Transcribe 2.0`) and falls back to `Apple Speech` only when no `tstt` model is listed.
+ * `models.list()` is the truth; progress events only move the bar.
  */
 export function useLiveTranscriptSetup(): {
   state: LiveTranscriptSetupState;
@@ -71,6 +102,7 @@ export function useLiveTranscriptSetup(): {
   const [reads, countRead] = useReducer((count: number) => count + 1, 0);
   // The newest read; an older answer is dropped. Unmounting and starting a download also make reads stale.
   const request = useRef(0);
+  const targetIdRef = useRef<WhisperModelId | null>(null);
 
   const read = useCallback(
     async (quiet = false) => {
@@ -79,14 +111,21 @@ export function useLiveTranscriptSetup(): {
       try {
         const rows = await withDeadline(LIST_DEADLINE_MS, () => extras.models.list());
         if (mine !== request.current) return;
-        const row = rows.find((model) => model.id === LIVE_MODEL) ?? null;
+        const { row, ready } = pickLiveSetupRow(rows);
+        targetIdRef.current = row?.id ?? null;
         const attempt = attempts.get(extras);
+        const targetId = row?.id ?? null;
+        const matchingAttempt = attempt && targetId === attempt.id ? attempt : null;
         const idle = row !== null && !row.downloaded && !row.downloading;
-        if (idle && attempt?.failed) dispatch({ type: "fail", id: LIVE_MODEL, message: "" });
-        // Our own download has not answered yet: it, not the list, says how it ends.
-        else if (idle && attempt?.pending) dispatch({ type: "sync", models: [{ ...row, downloading: true }] });
-        else if (row) dispatch({ type: "sync", models: [row] });
-        setList({ status: "ready", row });
+        if (idle && matchingAttempt?.failed) {
+          dispatch({ type: "fail", id: row.id, message: "" });
+        } else if (idle && matchingAttempt?.pending) {
+          // Our own download has not answered yet: it, not the list, says how it ends.
+          dispatch({ type: "sync", models: [{ ...row, downloading: true }] });
+        } else if (row) {
+          dispatch({ type: "sync", models: [row] });
+        }
+        setList({ status: "ready", row, ready });
       } catch (error) {
         if (mine !== request.current) return;
         console.error("[LiveTranscript] Could not read what is downloaded", error);
@@ -115,11 +154,18 @@ export function useLiveTranscriptSetup(): {
     const attempt = attempts.get(extras);
     if (attempt?.pending) follow(attempt, () => here);
     const stop = extras.models.onProgress(({ id, fraction, status }) => {
-      if (id !== LIVE_MODEL) return;
+      if (status === "done" && LIVE_MODEL_IDS.has(id)) {
+        if (id === targetIdRef.current) {
+          setList((now) => (now.status === "error" ? LOADING : now));
+          dispatch({ type: "progress", id, fraction });
+        }
+        void read();
+        return;
+      }
+      if (id !== targetIdRef.current) return;
       if (status !== "error") {
         setList((now) => (now.status === "error" ? LOADING : now));
         dispatch({ type: "progress", id, fraction });
-        if (status === "done") void read();
       } else if (!attempts.get(extras)?.pending) {
         dispatch({ type: "fail", id, message: "" });
         void read();
@@ -133,7 +179,8 @@ export function useLiveTranscriptSetup(): {
     };
   }, [extras, read, follow]);
 
-  const row = downloads[LIVE_MODEL];
+  const activeId = list.row?.id ?? null;
+  const row = activeId ? downloads[activeId] : undefined;
   useEffect(() => {
     if (row?.status !== "downloading") return;
     const timer = setTimeout(() => void read(true), QUIET_MS);
@@ -141,10 +188,13 @@ export function useLiveTranscriptSetup(): {
   }, [row, reads, read]);
 
   const download = () => {
-    if (!extras || attempts.get(extras)?.pending) return;
+    if (!extras) return;
+    const id = list.row?.id ?? attempts.get(extras)?.id;
+    if (!id || attempts.get(extras)?.pending) return;
     request.current++;
-    dispatch({ type: "start", id: LIVE_MODEL });
-    follow(startDownload(extras), () => mounted.current);
+    targetIdRef.current = id;
+    dispatch({ type: "start", id });
+    follow(startDownload(extras, id), () => mounted.current);
   };
   const recheck = () => {
     setList(LOADING);
@@ -155,6 +205,7 @@ export function useLiveTranscriptSetup(): {
     if (!extras) return { kind: "unsupported" };
     if (list.status === "error") return { kind: "list-failed" };
     if (list.status === "ready" && !list.row && !attempts.get(extras)?.pending) return { kind: "unsupported" };
+    if (list.ready) return { kind: "ready" };
     if (row?.status === "downloading") return { kind: "downloading", fraction: row.fraction };
     if (row?.status === "error") return { kind: "failed" };
     if (!list.row) return { kind: "loading" };

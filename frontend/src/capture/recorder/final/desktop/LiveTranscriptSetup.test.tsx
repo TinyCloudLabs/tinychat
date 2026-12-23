@@ -6,7 +6,12 @@ import {
   createFakeDesktopCaptureExtras,
   type FakeDesktopCaptureExtrasOptions,
 } from "@/lib/voiceNotes/fakeDesktopCaptureExtras";
-import { APPLE_SPEECH_MODEL_ID as MODEL, PARAKEET_110M_MODEL_ID } from "@/lib/localTranscriber";
+import {
+  APPLE_SPEECH_MODEL_ID,
+  COHERE_2B_MODEL_ID,
+  COHERE_NANO_MODEL_ID,
+  PARAKEET_110M_MODEL_ID,
+} from "@/lib/localTranscriber";
 import { installDom } from "@/test/dom";
 import { LiveTranscriptSetup, type LiveTranscriptSetupProps } from "./LiveTranscriptSetup";
 
@@ -51,7 +56,8 @@ const button = () => host.querySelector("button");
 const press = () => act(async () => button()!.click());
 const bar = () => host.querySelector('[role="progressbar"]');
 const count = (calls: string[], call: string) => calls.filter((c) => c === call).length;
-const DOWNLOAD = `models.download:${MODEL}`;
+const DOWNLOAD = `models.download:${COHERE_NANO_MODEL_ID}`;
+const MODEL = COHERE_NANO_MODEL_ID;
 
 describe("LiveTranscriptSetup", () => {
   test("not downloaded: one big button, no model names, and the recording goes on", async () => {
@@ -218,7 +224,7 @@ describe("LiveTranscriptSetup", () => {
   });
 
   test("a Mac that cannot do it, and the web, keep the plain reason with nothing to press", async () => {
-    mac({ appleSpeech: false });
+    mac({ appleSpeech: false, cohere2B: false, cohereNano: false, parakeet: false });
     await open();
     expect(state()).toBe("unsupported");
     expect(text()).toContain(REASON);
@@ -228,6 +234,38 @@ describe("LiveTranscriptSetup", () => {
     await open();
     expect(text()).toContain(REASON);
     expect(button()).toBeNull();
+  });
+
+  test("prefers Nano, falls back through Parakeet and 2B, and uses Apple Speech only when no tstt model is listed", async () => {
+    const parakeetFake = mac({ cohereNano: false, parakeet: true, cohere2B: true, appleSpeech: true });
+    await open();
+    await press();
+    expect(count(parakeetFake.calls, `models.download:${PARAKEET_110M_MODEL_ID}`)).toBe(1);
+    await act(async () => parakeetFake.finishDownload(PARAKEET_110M_MODEL_ID));
+    expect(state()).toBe("ready");
+    await leave();
+
+    const twoBFake = mac({ cohereNano: false, parakeet: false, cohere2B: true, appleSpeech: true });
+    await open();
+    await press();
+    expect(count(twoBFake.calls, `models.download:${COHERE_2B_MODEL_ID}`)).toBe(1);
+    await act(async () => twoBFake.finishDownload(COHERE_2B_MODEL_ID));
+    expect(state()).toBe("ready");
+    await leave();
+
+    const appleFake = mac({ cohereNano: false, parakeet: false, cohere2B: false, appleSpeech: true });
+    await open();
+    await press();
+    expect(count(appleFake.calls, `models.download:${APPLE_SPEECH_MODEL_ID}`)).toBe(1);
+    await act(async () => appleFake.finishDownload(APPLE_SPEECH_MODEL_ID));
+    expect(state()).toBe("ready");
+  });
+
+  test("any downloaded eligible tstt model marks live transcript ready", async () => {
+    mac({ downloaded: [PARAKEET_110M_MODEL_ID], appleSpeech: false });
+    await open({ onStart: () => {} });
+    expect(state()).toBe("ready");
+    expect(button()!.textContent).toBe("Start live transcript");
   });
 
   test("a list that cannot be read says so, and Try again reads it", async () => {
