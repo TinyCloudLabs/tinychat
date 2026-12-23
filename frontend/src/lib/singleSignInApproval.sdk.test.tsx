@@ -5,9 +5,9 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import { atOrigin } from "@/test/productOrigin";
 import { authorizeBotHistory, botHistoryOwnerPermissions, clearHistoryDecline } from "@/bots/historyAuthorization";
-import { BOT_HISTORY_KEY_PATH } from "@/bots/botHistoryKey";
 import { readAreaPermissions } from "@/bots/trustbotReadAreas";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState } from "@/shell/homeFeatureAccess";
 import { connectorSecretsGrantMissing, resetVaultSecretCacheForTests, saveConnectorKey } from "./connectors/connectorSecrets";
@@ -185,19 +185,9 @@ describe("TinyCloud One single sign-in approval", () => {
       let botConnectCalls = 0;
       let botRequestCalls = 0;
       let publishedCount = 0;
-      const descriptor = {
-        v: 1 as const,
-        owner: `did:pkh:eip155:1:${ADDRESS}`,
-        networkId: connectorNetworkSetupPermission(ADDRESS).path,
-        keyPath: BOT_HISTORY_KEY_PATH,
-        alg: "X25519" as const,
-        keyVersion: 1,
+      const descriptor = makeTestBotHistoryKeyDescriptor(connectorNetworkSetupPermission(ADDRESS).path, {
         publicEncryptionKey: "pub",
-        kind: "deletable" as const,
-        state: "active" as const,
-        iat: Math.floor(Date.now() / 1000),
-        exp: Math.floor(Date.now() / 1000) + 3600,
-      };
+      });
       const botTcw = {
         session: () => tcw.session(),
         permissionsReady: () => tcw.permissionsReady(),
