@@ -6,12 +6,14 @@ import { privateKeyToAccount } from "viem/accounts";
 import { assertKvResult, isKvMissingKeyResult, withSessionRefresh, type SessionRenewal } from "@tinyboilerplate/server";
 import { projectBotHistoryGrant, type HistoryGrant } from "./bot-history-grant.js";
 import {
+  assertBaseDescriptorMatches,
   assertDescriptorPinCompatible,
   BOT_HISTORY_KEY_PATH,
   botHistoryNetworkId,
   HistoryKeyDescriptorRejected,
   type SignedBotHistoryKeyEnvelope,
   type VerifiedBotHistoryKeyDescriptor,
+  verifyBaseKeyDescriptor,
   verifyBotHistoryKeyDescriptor,
 } from "./bot-history-key.js";
 import { bindBotHistoryContext, openBotHistoryBatch } from "./bot-history-context.js";
@@ -354,6 +356,17 @@ export class BotHistory {
       }
       assertKvResult(written);
     });
+    return verified.expiresAtMs;
+  }
+  /**
+   * Verifies a base key descriptor and compares it with the stored descriptor, when there is one. Reads only: nothing
+   * is written, and what is stored stays the descriptor that batches are sealed to. Returns the expiry (ms).
+   */
+  async checkBaseKeyDescriptor(address: string, envelope: unknown, renewal?: SessionRenewal): Promise<number> {
+    const verified = await verifyBaseKeyDescriptor(address, envelope, undefined, renewal);
+    const key = this.#descriptorKeyFor(address);
+    const stored = await this.#storedGrant(key);
+    if (stored) assertBaseDescriptorMatches((this.#open(stored.data, key) as SignedBotHistoryKeyEnvelope).descriptor, verified);
     return verified.expiresAtMs;
   }
   async #keyDescriptor(address: string): Promise<VerifiedBotHistoryKeyDescriptor> {
