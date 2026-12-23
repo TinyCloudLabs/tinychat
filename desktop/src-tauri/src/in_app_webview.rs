@@ -10,7 +10,9 @@ use tauri_plugin_opener::OpenerExt;
 
 pub const IN_APP_WEBVIEW_LABEL: &str = "in-app-link";
 
-const PASSKEY_DOMAINS: &[&str] = &["openkey.so", "account.tinycloud.xyz"];
+/// Domains that open in the system browser, not the child WebView: passkey and account flows, and TinyCloud Secrets
+/// (TC-4817). Subdomains are included. Kept equal to `PASSKEY_DOMAINS` in frontend/src/feed/inAppLink.ts.
+const PASSKEY_DOMAINS: &[&str] = &["openkey.so", "account.tinycloud.xyz", "secrets.tinycloud.xyz"];
 const BLOCKED_HOSTNAMES: &[&str] = &[
     "localhost",
     "localhost.localdomain",
@@ -174,7 +176,7 @@ fn is_tinycloud_site_launch_url(parsed: &url::Url) -> bool {
 }
 
 /// Validates an external URL before loading or navigating inside the child WebView.
-/// Passkey/account hosts are rejected here so they stay in the system browser for WebAuthn.
+/// Passkey, account and TinyCloud Secrets hosts are rejected here so they open in the system browser.
 pub fn validate_in_app_url(raw: &str) -> Result<url::Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_TINYCLOUD_SITE_LAUNCH_URL_LEN {
@@ -187,7 +189,7 @@ pub fn validate_in_app_url(raw: &str) -> Result<url::Url, String> {
     }
     if let Some(host) = parsed.host_str() {
         if is_passkey_host(host) {
-            return Err("Passkey and account hosts must open in the system browser.".to_owned());
+            return Err("Passkey, account and TinyCloud Secrets hosts must open in the system browser.".to_owned());
         }
     }
     Ok(parsed)
@@ -517,6 +519,29 @@ mod tests {
         assert!(allow_main_frame_page_load(&url::Url::parse("https://example.com/doc").unwrap()));
         assert!(!allow_main_frame_page_load(&url::Url::parse("about:srcdoc").unwrap()));
         assert!(!allow_main_frame_page_load(&url::Url::parse("https://openkey.so/login").unwrap()));
+    }
+
+    /// TC-4817: TinyCloud Secrets opens in the system browser, not in the child WebView.
+    #[test]
+    fn tinycloud_secrets_links_open_in_the_system_browser() {
+        for raw in [
+            "https://secrets.tinycloud.xyz/request?name=FOO",
+            "https://sub.secrets.tinycloud.xyz/request?name=FOO",
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert!(validate_in_app_url(raw).is_err(), "validate_in_app_url: {raw}");
+            assert!(!allow_child_navigation(&url), "allow_child_navigation: {raw}");
+            assert!(!allow_main_frame_page_load(&url), "allow_main_frame_page_load: {raw}");
+        }
+        for raw in [
+            "https://notsecrets.tinycloud.xyz/request",
+            "https://secrets.tinycloud.xyz.evil.example/request",
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert!(validate_in_app_url(raw).is_ok(), "validate_in_app_url: {raw}");
+            assert!(allow_child_navigation(&url), "allow_child_navigation: {raw}");
+            assert!(allow_main_frame_page_load(&url), "allow_main_frame_page_load: {raw}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { installDom } from "@/test/dom";
-import { inAppTarget, nativeBrowser, openExternalInTauri, openLinkInApp, useLinkSheet, useLinkSheetHost, type LinkClick } from "./inAppLink";
+import { inAppTarget, isPasskeyDomain, nativeBrowser, openExternalInTauri, openLinkInApp, useLinkSheet, useLinkSheetHost, type LinkClick } from "./inAppLink";
 import { refusesFraming } from "./refusesFraming";
 
 type TauriWindow = { __TAURI_INTERNALS__?: unknown };
@@ -196,5 +196,58 @@ describe("openLinkInApp", () => {
       expect(local.preventDefault).not.toHaveBeenCalled();
     }
     expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  // TC-4817: TinyCloud Secrets opens in a new tab on the web, in the system browser on desktop.
+  const secretsLinks = ["https://secrets.tinycloud.xyz/request?name=FOO", "https://sub.secrets.tinycloud.xyz/request?name=FOO"];
+
+  test("TinyCloud Secrets and its subdomains match; other hosts with a similar name do not", () => {
+    for (const href of [...secretsLinks, "https://www.secrets.tinycloud.xyz/app", "https://SECRETS.tinycloud.xyz/app"]) {
+      expect(isPasskeyDomain(href)).toBe(true);
+    }
+    for (const href of ["https://notsecrets.tinycloud.xyz/request", "https://secrets.tinycloud.xyz.evil.example/request", "https://tinycloud.xyz/", "https://example.com/?u=secrets.tinycloud.xyz"]) {
+      expect(isPasskeyDomain(href)).toBe(false);
+    }
+  });
+
+  test("on the web a TinyCloud Secrets link stays a new-tab link while the sheet is mounted", async () => {
+    await mountSheet();
+    for (const href of secretsLinks) {
+      const event = click();
+      expect(openLinkInApp(href, event)).toBe("browser");
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(shown.open).toBe(false);
+    for (const href of ["https://notsecrets.tinycloud.xyz/request", "https://secrets.tinycloud.xyz.evil.example/request"]) {
+      const event = click();
+      await act(async () => { expect(openLinkInApp(href, event)).toBe("sheet"); });
+      expect(shown).toEqual({ url: href, open: true });
+    }
+  });
+
+  test("in the desktop app a TinyCloud Secrets link opens in the system browser", async () => {
+    await mountSheet();
+    const invoke = mock((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve());
+    (window as TauriWindow).__TAURI_INTERNALS__ = { invoke };
+    for (const href of secretsLinks) {
+      const event = click();
+      await act(async () => { expect(openLinkInApp(href, event)).toBe("native"); });
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    }
+    expect(invoke.mock.calls).toEqual(secretsLinks.map((url) => ["plugin:opener|open_url", { url }]));
+    expect(shown.open).toBe(false);
+  });
+
+  test("in the phone app a TinyCloud Secrets link opens in the system's in-app browser", async () => {
+    await mountSheet();
+    Capacitor.isNativePlatform = () => true;
+    const open = spyOn(nativeBrowser, "open").mockImplementation(async () => {});
+    for (const href of secretsLinks) {
+      const event = click();
+      expect(openLinkInApp(href, event)).toBe("native");
+      expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    }
+    expect(open.mock.calls).toEqual(secretsLinks.map((url) => [url]));
+    expect(shown.open).toBe(false);
   });
 });

@@ -1,5 +1,17 @@
 # exo-desktop
 
+## 0.36.2
+
+### Patch Changes
+
+- b78b619: TinyCloud Secrets links open in a new browser tab on the web and in the system browser in the desktop app.
+
+## 0.36.2-beta.0
+
+### Patch Changes
+
+- b78b619: TinyCloud Secrets links open in a new browser tab on the web and in the system browser in the desktop app.
+
 ## 0.36.1
 
 ### Patch Changes
