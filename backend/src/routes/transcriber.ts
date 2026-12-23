@@ -18,7 +18,7 @@ import {
   type PurgeState,
   type TranscriberIndexStore,
 } from "../services/transcriber-index.js";
-import { createRecordingsEraser, purgePrivateCloud, type RemoveAllResult } from "../services/recordings-erase.js";
+import { createRecordingsEraser, purgePrivateCloud, type RecordingsEraserOptions, type RemoveAllResult } from "../services/recordings-erase.js";
 import type { PrivateCloudPurger } from "../services/private-cloud-purge.js";
 import { redactedErrorMessage } from "../services/webhook-tokens.js";
 
@@ -53,7 +53,7 @@ export interface TranscriberRouterOptions {
   webhookUrl?: string;
   onObservedCompletion?: (address: string, meetingId: string) => Promise<void>;
   /** TC-3136: told about addresses with an unconfirmed purge so the sweeper retries them. */
-  purger?: { track(address: string): void };
+  purger?: RecordingsEraserOptions["purger"];
   /** Delays between the in-request purge attempts (default: first at once, then 0.4 s and 1.5 s). */
   purgeDelaysMs?: number[];
   purgeSleep?: (ms: number) => Promise<void>;

@@ -18,8 +18,8 @@ export type RemoveEntryOutcome = "gone" | "shared" | "not_ours" | "deleting";
 export interface RecordingsEraserOptions {
   api: TranscriptionApiClient;
   index: TranscriberIndexStore;
-  /** Told about addresses with an unconfirmed purge so the sweeper retries them. */
-  purger?: { track(address: string): void };
+  /** Told about addresses with an unconfirmed purge so the sweeper retries them, and how each try ended for its summary. */
+  purger?: { track(address: string): void; tried?(address: string, id: string, result: string): void };
   /** Delays between the in-request purge attempts. */
   purgeDelaysMs?: number[];
   purgeSleep?: (ms: number) => Promise<void>;
@@ -72,7 +72,9 @@ export function createRecordingsEraser(options: RecordingsEraserOptions): Record
   const { api, index } = options;
 
   async function removeEntry(address: string, id: string, shared: boolean): Promise<RemoveEntryOutcome> {
-    const outcome = shared ? "shared" : await purgeMeeting(api, address, id, { delaysMs: options.purgeDelaysMs, sleep: options.purgeSleep });
+    const outcome = shared ? "shared" : await purgeMeeting(api, address, id, {
+      delaysMs: options.purgeDelaysMs, sleep: options.purgeSleep, onResult: (result) => options.purger?.tried?.(address, id, result),
+    });
     if (outcome === "failed") {
       await index.markPurging(address, id);
       options.purger?.track(address);
