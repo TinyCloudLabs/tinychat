@@ -16,6 +16,12 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.36.0-beta.1
+
+### Minor Changes
+
+- 9842cd8: Faster app reopen and session restore across web, desktop, and mobile, streamlined TrustBot access, 90-day chat history grant and key lifetimes, a bottom syncing status indicator while conversations refresh from TinyCloud, and updated `@tinycloud` SDK dependencies (`web-sdk`/`node-sdk` 3.36.2, `sdk-core` 3.36.0, `sdk-services` 3.34.0, `replica` 0.6.4).
+
 ## 0.35.1-beta.0
 
 ### Patch Changes
