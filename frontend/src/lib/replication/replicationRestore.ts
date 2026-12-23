@@ -10,7 +10,8 @@ import type { EIP1193Provider } from "@tinyboilerplate/client";
 export async function replicationRestorePatch(
   storedAddress: string,
   loader?: ReplicationPluginLoader,
+  deadlineMs?: number,
 ): Promise<{ replication?: ReplicationClientConfig; provider?: EIP1193Provider }> {
-  const patch = await replicationConfigPatch(replicationPrincipalFor(storedAddress), loader);
+  const patch = await replicationConfigPatch(replicationPrincipalFor(storedAddress), loader, deadlineMs);
   return patch.replication ? { ...patch, provider: readOnlyAccountProvider(storedAddress) } : patch;
 }

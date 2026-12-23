@@ -54,7 +54,9 @@ import {
   type ReceiptEntry,
 } from "@/lib/billingApi";
 import { copyText } from "@/lib/copyText";
-import { isLocalThreadStorage } from "@/lib/threadStore";
+import { isThreadRefreshing, subscribePrefetchSync } from "@/lib/historyPrefetch";
+import { isIndexSyncing, isLocalThreadStorage, subscribeIndexSyncing } from "@/lib/threadStore";
+import { SyncingConversationsIndicator } from "@/components/SyncingConversationsIndicator";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
 import {
   createTinychatShareLink,
@@ -448,6 +450,16 @@ const ThreadBody: FC = () => {
   const isEmpty = useAuiState((s) => s.thread.isEmpty);
   const status = useAuiState((s) => s.threadListItem.status);
   const threadId = useAuiState((s) => s.threadListItem.remoteId ?? s.threadListItem.id) as string | undefined;
+  const threadRefreshing = useSyncExternalStore(
+    subscribePrefetchSync,
+    () => isThreadRefreshing(threadId),
+    () => false,
+  );
+  const indexSyncing = useSyncExternalStore(
+    subscribeIndexSyncing,
+    isIndexSyncing,
+    () => false,
+  );
 
   // A switched-to existing thread reports `status: "regular"` and `isEmpty`
   // for ~1 frame before its history `load()` flips `isLoading` on. Treat that
@@ -471,6 +483,10 @@ const ThreadBody: FC = () => {
           AssistantMessage,
         }}
       />
+
+      {!isEmpty && (threadRefreshing || indexSyncing) ? (
+        <SyncingConversationsIndicator className="py-1" />
+      ) : null}
 
       <ThreadPrimitive.If empty={false}>
         <div className="min-h-6 flex-shrink-0" />

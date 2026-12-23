@@ -89,6 +89,14 @@ describe("DesktopRecorder", () => {
     expect(html).not.toContain("View notes");
   });
 
+  test("View transcript sits beside the notes button, and only with a handler", () => {
+    const both = render({}, { ...withNotes, onOpenTranscript: () => {} });
+    const row = both.slice(both.indexOf('class="dr-pages"'), both.indexOf('class="pr-stage"'));
+    expect(row.indexOf("Write notes")).toBeGreaterThan(-1);
+    expect(row.indexOf("View transcript")).toBeGreaterThan(row.indexOf("Write notes"));
+    expect(render({}, withNotes)).not.toContain("View transcript");
+  });
+
   test("a revoked permission while recording keeps Discard and Done, with Open Settings above them", () => {
     const html = render({
       mic: { state: "needs_user", reason: "permission_revoked" },

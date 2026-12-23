@@ -10,6 +10,7 @@ export interface SealBotHistoryInput {
   plaintext: Uint8Array;
   aad: Uint8Array;
   descriptor: BotHistoryKeyDescriptorPayload;
+  trustedNodeIds?: readonly string[];
 }
 
 /**
@@ -26,6 +27,9 @@ export async function sealBotHistoryBatch(
     alg: input.descriptor.alg,
     keyVersion: input.descriptor.keyVersion,
     publicEncryptionKey: input.descriptor.publicEncryptionKey,
+    publicKemKey: input.descriptor.publicKemKey,
+    publicKemKeyHash: input.descriptor.publicKemKeyHash,
+    keyAttestation: input.descriptor.keyAttestation,
     kind: input.descriptor.kind,
     state: input.descriptor.state,
   };
@@ -35,6 +39,7 @@ export async function sealBotHistoryBatch(
       networkId: input.networkId,
       aad: input.aad,
       descriptor: sdkDescriptor,
+      ...(input.trustedNodeIds ? { trustedNodeIds: input.trustedNodeIds } : {}),
     });
   } catch {
     throw new Error("history_encryption_failed");

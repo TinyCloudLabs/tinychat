@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { makePkhSpaceId } from "@tinycloud/sdk-core";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { connectWallet } from "@tinyboilerplate/client";
 import { authorizeBotHistory, refreshBotHistoryKeyDescriptor } from "./historyAuthorization";
@@ -18,15 +19,12 @@ const session = {
   address, chainId: 1, sessionKey: "fixture", signature: "fixture",
   siwe: `URI: did:key:fixture\nExpiration Time: ${new Date(now + 30 * 86_400_000).toISOString()}`,
 };
-const descriptor = {
-  networkId, keyPath: BOT_HISTORY_KEY_PATH, alg: "x25519-aes256gcm/v1", keyVersion: 1,
-  publicEncryptionKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=", kind: "deletable", state: "active",
-} as const;
+const descriptor = makeTestBotHistoryKeyDescriptor(networkId);
 
-test("all-v2 history requests only the exact key, for one hour by default (TC-4601)", async () => {
+test("all-v2 history requests only the exact key, bounded by the session end (up to 90 days)", async () => {
   const prefix = await botHistoryDirectory(address, "main");
   const key = `${prefix}${generation}/1-${challenge}`;
-  const requests: unknown[] = [];
+  const requests: Array<[unknown, { expiryMs: number }]> = [];
   const posted: unknown[] = [];
   const tcw = {
     session: () => session,
@@ -39,7 +37,7 @@ test("all-v2 history requests only the exact key, for one hour by default (TC-46
     getEncryptionNetwork: async () => ({}),
     ensureEncryptionNetwork: async () => {},
     setRuntimePermissionSigner() {},
-    requestPermissions: async (permissions: unknown, options: unknown) => {
+    requestPermissions: async (permissions: unknown, options: { expiryMs: number }) => {
       requests.push([permissions, options]);
       return { approved: true };
     },
@@ -50,9 +48,12 @@ test("all-v2 history requests only the exact key, for one hour by default (TC-46
   await authorizeBotHistory(tcw, connect, async () => ({ enabled: true }), {
     postDescriptor: async envelope => { posted.push(envelope.descriptor); },
   });
-  expect(requests).toEqual([[[expect.objectContaining({
+  expect(requests).toHaveLength(1);
+  expect(requests[0]![0]).toEqual([expect.objectContaining({
     path: `${networkId}/${BOT_HISTORY_KEY_PATH}`, actions: ["key.create", "decrypt"],
-  })], { expiryMs: 60 * 60_000 }]]);
+  })]);
+  expect(requests[0]![1].expiryMs).toBeGreaterThan(29 * 86_400_000);
+  expect(requests[0]![1].expiryMs).toBeLessThanOrEqual(30 * 86_400_000);
   expect(posted).toEqual([expect.objectContaining({ keyPath: BOT_HISTORY_KEY_PATH })]);
 });
 

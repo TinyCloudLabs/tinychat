@@ -63,6 +63,26 @@ function PencilIcon() {
   );
 }
 
+function TranscriptIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9.5A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 5 4.5z" />
+      <path d="M8 9h8M8 12.5h5" />
+    </svg>
+  );
+}
+
 /** The ring size and timer size for the room this view has: the main area's height, not the window's. */
 function useSizing(root: React.RefObject<HTMLElement | null>) {
   // The layout effect below measures the real height before the first paint.
@@ -92,6 +112,8 @@ export interface DesktopRecorderProps {
   layout: Exclude<RecorderLayout, "phone">;
   /** Opens the note view; without it there is no Write notes button. */
   onOpenNotes?: () => void;
+  /** Opens the note view on its Transcript tab; without it there is no View transcript button. */
+  onOpenTranscript?: () => void;
   /** The last write of the note failed: the notes button says so, and so does an alert. */
   noteSaveFailed?: boolean;
   /** Done: the owner saves the note first, then calls `stop`. Without it Done stops at once. */
@@ -115,6 +137,7 @@ export const DesktopRecorderSeedContext = createContext<DesktopRecorderSeed>({})
 export function DesktopRecorder({
   layout,
   onOpenNotes,
+  onOpenTranscript,
   noteSaveFailed = false,
   onDone,
 }: DesktopRecorderProps) {
@@ -269,20 +292,30 @@ export function DesktopRecorder({
         >
           {view.statusLine}
         </div>
-        {onOpenNotes && (
-          <button
-            type="button"
-            className="dr-notes"
-            data-failed={noteSaveFailed || undefined}
-            onClick={onOpenNotes}
-          >
-            <PencilIcon />
-            {noteSaveFailed
-              ? NOTES_COPY.noteNotSaved
-              : hasNotes
-                ? "View notes"
-                : "Write notes"}
-          </button>
+        {(onOpenNotes || onOpenTranscript) && (
+          <div className="dr-pages">
+            {onOpenNotes && (
+              <button
+                type="button"
+                className="dr-notes"
+                data-failed={noteSaveFailed || undefined}
+                onClick={onOpenNotes}
+              >
+                <PencilIcon />
+                {noteSaveFailed
+                  ? NOTES_COPY.noteNotSaved
+                  : hasNotes
+                    ? "View notes"
+                    : "Write notes"}
+              </button>
+            )}
+            {onOpenTranscript && (
+              <button type="button" className="dr-notes" onClick={onOpenTranscript}>
+                <TranscriptIcon />
+                View transcript
+              </button>
+            )}
+          </div>
         )}
 
         <div className="pr-stage">

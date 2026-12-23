@@ -24,7 +24,11 @@ import type { VoiceNoteTranscriptionProps } from "@/capture/recorder/transcripti
 import { PlatformContext } from "@/lib/platform";
 import { __setInstalledEngineForTests } from "@/lib/voiceNotes/captureEngine";
 import { registerDesktopCaptureExtras, type DesktopCaptureExtras } from "@/lib/voiceNotes/desktopCaptureExtras";
-import { createFakeDesktopCaptureExtras } from "@/lib/voiceNotes/fakeDesktopCaptureExtras";
+import {
+  createFakeDesktopCaptureExtras,
+  type FakeDesktopCaptureExtras,
+  type FakeDesktopCaptureExtrasOptions,
+} from "@/lib/voiceNotes/fakeDesktopCaptureExtras";
 import { createFakeVoiceNotes } from "@/lib/voiceNotes/fakeVoiceNotes";
 import {
   __setVoiceNotesForTests,
@@ -254,6 +258,59 @@ function whisperScreen(
   return { ...base, render: () => { setUp(); return base.render(); } };
 }
 
+/** `base` in the desktop app, which has live transcripts to offer; `after` runs once the view follows the downloads. */
+function transcriptScreen(
+  base: HarnessScreen,
+  options: FakeDesktopCaptureExtrasOptions,
+  after?: (fake: FakeDesktopCaptureExtras) => void,
+): HarnessScreen {
+  return {
+    ...base,
+    render: () => {
+      const fake = createFakeDesktopCaptureExtras({ appleSpeech: true, ...options });
+      const { models } = fake.extras;
+      let ran = false;
+      registerDesktopCaptureExtras({
+        ...fake.extras,
+        models: {
+          ...models,
+          onProgress: (listener) => {
+            const stop = models.onProgress(listener);
+            if (after && !ran) {
+              ran = true;
+              setTimeout(() => after(fake), 0);
+            }
+            return stop;
+          },
+        },
+      });
+      return base.render();
+    },
+  };
+}
+
+/** The Transcript tab with no live transcript running, in setup state `state`. */
+function setupScreen(
+  id: string,
+  state: string,
+  options: FakeDesktopCaptureExtrasOptions,
+  after?: (fake: FakeDesktopCaptureExtras) => void,
+  value: Partial<RecorderValue> = {},
+): HarnessScreen {
+  return transcriptScreen(
+    {
+      ...screen(id, { ...NOTED, ...value }, {}, "tauri", { open: true, view: "write", tab: "transcript" }, {
+        inputs: INPUTS,
+        liveTranscript: NO_LIVE_TRANSCRIPT,
+      }),
+      viewports: NOTE_VIEWPORTS,
+      readyWhen: `[data-testid="live-transcript-setup"][data-state="${state}"]`,
+    },
+    options,
+    after,
+  );
+}
+
 // The real recorder over the fake native plugin, with each control call recorded for the test.
 export function installNativePlugin(): VoiceNotesPlugin {
   registerDesktopCaptureExtras(createFakeDesktopCaptureExtras({ systemAudio: false, systemAudioConsent: true }).extras);
@@ -361,17 +418,56 @@ const SAMPLE_LIVE_TRANSCRIPT: LiveTranscriptSnapshot = {
   ],
 };
 
+const NO_LIVE_TRANSCRIPT: LiveTranscriptSnapshot = {
+  recordingId: "rec-harness",
+  status: "unavailable",
+  provider: null,
+  reason: "Live transcripts are unavailable on this device. Your recording still transcribes when you stop.",
+  segments: [],
+  partials: [],
+};
+
 // The note view is drawn at desktop layouts only; the phone viewports show the phone recorder's notes sheet instead.
 const NOTE_VIEWPORTS = ["tablet", "tablet-land", "desktop-min", "desktop", "text200-desktop"];
 
+// The same recorder on a Mac that can download the live transcript: the download ends as soon as it is asked for.
+const interactiveTranscriptScreen: HarnessScreen = {
+  ...interactiveScreen,
+  id: "recorder-final-desktop-interactive-transcript",
+  render: () => {
+    const rendered = interactiveScreen.render();
+    const fake = createFakeDesktopCaptureExtras({ appleSpeech: true, systemAudioConsent: true });
+    const { models } = fake.extras;
+    registerDesktopCaptureExtras({
+      ...fake.extras,
+      models: {
+        ...models,
+        download: (id) => {
+          const done = models.download(id);
+          setTimeout(() => fake.finishDownload(id), 200);
+          return done;
+        },
+      },
+    });
+    return rendered;
+  },
+};
+
 export const recorderFinalDesktopScreens: HarnessScreen[] = [
   interactiveScreen,
+  interactiveTranscriptScreen,
   screen("recording", {}),
   { ...whisperScreen("recording-system-audio", "ready", {}, {}, true), readyWhen: '[data-testid="desktop-system-audio-label"]', viewports: ["phone-land", "tablet", "tablet-land", "desktop-min", "desktop", "text200-desktop"] },
   screen("recording-web", {}, {}, "web"),
   screen("recording-notes", {
     note: { md: "Ask Dana about the launch date.", moments: [] },
   }),
+  {
+    ...transcriptScreen(screen("recording-transcript", {
+      note: { md: "Ask Dana about the launch date.", moments: [] },
+    }), {}),
+    viewports: NOTE_VIEWPORTS,
+  },
   screen("paused", { mic: { state: "paused", reason: "user" } }),
   screen("interrupted", {
     mic: { state: "needs_user", reason: "resume_not_allowed" },
@@ -423,6 +519,13 @@ export const recorderFinalDesktopScreens: HarnessScreen[] = [
     viewports: NOTE_VIEWPORTS,
     readyWhen: '[data-testid="desktop-live-transcript"]',
   },
+  setupScreen("transcript-download", "available", {}),
+  setupScreen("transcript-downloading", "downloading", { downloading: { "apple-speech": 0.42 } }),
+  setupScreen("transcript-failed", "failed", { downloading: { "apple-speech": 0.42 } },
+    (fake) => fake.failDownload("apple-speech", "offline")),
+  setupScreen("transcript-ready", "ready", { downloaded: ["apple-speech"] }),
+  setupScreen("transcript-ready-paused", "ready", { downloaded: ["apple-speech"] }, undefined,
+    { mic: { state: "paused", reason: "user" } }),
   {
     ...screen("note-preview", NOTED, {}, "tauri", { open: true, view: "preview" }),
     viewports: NOTE_VIEWPORTS,

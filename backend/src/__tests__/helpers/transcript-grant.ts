@@ -1,6 +1,7 @@
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { APP_ID } from "@tinyboilerplate/core";
 import { canonicalizeEncryptionJson, makePkhSpaceId, SiweMessage } from "@tinycloud/sdk-core";
+import { KEY_WRAP_V3_ALG, NETWORK_KEY_ATTESTATION_TYPE, type NetworkKeyAttestation } from "@tinycloud/sdk-services/encryption";
 import type { Manifest } from "@tinycloud/node-sdk";
 import { computeCid, siweToDelegationHeaders } from "@tinycloud/node-sdk-wasm";
 import { getAddress } from "viem";
@@ -86,6 +87,41 @@ export function computeDelegationCid(authorization: string): string {
   return computeCid(new TextEncoder().encode(authorization.replace(/^Bearer /i, "")), 0x55n);
 }
 
+const TEST_NODE_KEYS = generateKeyPairSync("ed25519");
+const TEST_NODE_RAW_PUB = Buffer.from(TEST_NODE_KEYS.publicKey.export({ format: "jwk" }).x!, "base64url");
+export const TEST_ATTESTATION_NODE_ID = `did:key:z${base58(Buffer.concat([Buffer.from([0xed, 0x01]), TEST_NODE_RAW_PUB]))}`;
+
+export function makeTestKemKey(fill = 1): { publicKemKey: string; publicKemKeyHash: string } {
+  const bytes = Buffer.alloc(1184, fill);
+  return {
+    publicKemKey: bytes.toString("base64"),
+    publicKemKeyHash: createHash("sha256").update(bytes).digest("hex"),
+  };
+}
+
+export function makeTestKeyAttestation(input: {
+  networkId: string;
+  keyPath: string;
+  keyVersion: number;
+  publicEncryptionKey: string;
+  publicKemKeyHash: string;
+  nodeId?: string;
+}): NetworkKeyAttestation {
+  const encBytes = Buffer.from(input.publicEncryptionKey, "base64");
+  const unsigned = {
+    type: NETWORK_KEY_ATTESTATION_TYPE,
+    networkId: input.networkId,
+    keyPath: input.keyPath,
+    keyVersion: input.keyVersion,
+    alg: KEY_WRAP_V3_ALG,
+    publicEncryptionKeyHash: createHash("sha256").update(encBytes).digest("hex"),
+    publicKemKeyHash: input.publicKemKeyHash,
+    nodeId: input.nodeId ?? TEST_ATTESTATION_NODE_ID,
+  };
+  const nodeSignature = sign(null, Buffer.from(canonicalizeEncryptionJson(unsigned), "utf8"), TEST_NODE_KEYS.privateKey).toString("base64");
+  return { ...unsigned, nodeSignature };
+}
+
 /** An offline, cryptographically signed equivalent of the V1 browser-captured grant. */
 export async function makeSignedTranscriptGrant(overrides: SignedGrantOverrides = {}): Promise<SignedTranscriptGrant> {
   const now = overrides.now ?? Date.now();
@@ -163,22 +199,39 @@ export async function makeSignedTranscriptGrant(overrides: SignedGrantOverrides 
     const siweExpMs = expirationTime ? Date.parse(expirationTime) : now + 30 * 86_400_000;
     const exp = Math.floor(Math.min(siweExpMs, now + BOT_HISTORY_KEY_MAX_MS) / 1000);
     const ownerDid = `did:pkh:eip155:1:${checksumAddress}`;
+    const networkId = descriptorOverrides.networkId ?? `urn:tinycloud:encryption:${ownerDid}:default`;
+    const keyPath = descriptorOverrides.keyPath ?? BOT_HISTORY_KEY_PATH;
+    const keyVersion = descriptorOverrides.keyVersion ?? 1;
+    const publicEncryptionKey = descriptorOverrides.publicEncryptionKey ?? Buffer.alloc(32, 7).toString("base64");
+    const defaultKem = makeTestKemKey(1);
+    const publicKemKey = descriptorOverrides.publicKemKey ?? defaultKem.publicKemKey;
+    const publicKemKeyHash = descriptorOverrides.publicKemKeyHash ?? (
+      descriptorOverrides.publicKemKey !== undefined
+        ? createHash("sha256").update(Buffer.from(publicKemKey, "base64")).digest("hex")
+        : defaultKem.publicKemKeyHash
+    );
+    const keyAttestation = descriptorOverrides.keyAttestation ?? makeTestKeyAttestation({
+      networkId, keyPath, keyVersion, publicEncryptionKey, publicKemKeyHash,
+    });
     const descriptor: BotHistoryKeyDescriptorPayload = {
       v: 1,
       type: "tinychat.bot-history.key-descriptor/v1",
       owner: ownerDid,
-      networkId: `urn:tinycloud:encryption:${ownerDid}:default`,
-      keyPath: BOT_HISTORY_KEY_PATH,
+      networkId,
+      keyPath,
       alg: "x25519-aes256gcm/v1",
-      keyVersion: 1,
-      publicEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+      keyVersion,
+      publicEncryptionKey,
+      publicKemKey,
+      publicKemKeyHash,
+      keyAttestation,
       kind: "deletable",
       state: "active",
       iat,
       exp,
       ...descriptorOverrides,
     };
-    const canonical = canonicalizeEncryptionJson({ ...descriptor });
+    const canonical = canonicalizeEncryptionJson(JSON.parse(JSON.stringify(descriptor)));
     const descriptorSignature = sign(null, Buffer.from(canonical, "utf8"), privateKey).toString("base64");
     return { descriptor, descriptorSignature, signerDid: sessionDid, siwe, signature };
   };

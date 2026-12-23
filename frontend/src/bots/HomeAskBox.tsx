@@ -5,8 +5,9 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
 import { BOT_HISTORY_KEY_MAX_MS } from "./botHistoryKey";
-import { authorizeBotHistory } from "./historyAuthorization";
+import { authorizeBotHistory, botHistoryOwnerPermissions } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
+import { isNativeOpenKeySession } from "@/lib/openkeyNative";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { subscribeStorageScopeRetired } from "@/lib/storageStatus";
 import { startVisiblePoll } from "@/lib/visiblePoll";
@@ -494,13 +495,20 @@ function MainAsk({
   const face = useMainFace(roster);
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
     const canReadArchive = await botHistoryEnabled();
-    if (canReadArchive) {
+    const session = tcw.session?.();
+    const canDecryptArchive = canReadArchive && (
+      !isNativeOpenKeySession()
+      || Boolean(session && tcw.hasPermissions?.(botHistoryOwnerPermissions(session.address, session.chainId ?? 1)))
+    );
+    if (canDecryptArchive) {
       await authorizeBotHistory(tcw, undefined, undefined, { expiryMs: BOT_HISTORY_KEY_MAX_MS });
+      await ensureBotHistoryGrant(tcw);
+    } else if (canReadArchive) {
       await ensureBotHistoryGrant(tcw);
     }
     signal?.throwIfAborted();
     const local = await api.listMainMessages(signal);
-    if (!canReadArchive) return local;
+    if (!canDecryptArchive) return local;
     const archived = await readBotHistory(tcw, signal, { reseal: true });
     return [...new Map([...archived, ...local].map(message => [message.id, message])).values()];
   } }, [api, tcw]);

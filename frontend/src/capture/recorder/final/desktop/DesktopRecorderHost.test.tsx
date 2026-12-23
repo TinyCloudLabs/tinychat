@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { act } from "react";
+import { registerDesktopCaptureExtras } from "@/lib/voiceNotes/desktopCaptureExtras";
+import { createFakeDesktopCaptureExtras } from "@/lib/voiceNotes/fakeDesktopCaptureExtras";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRoot, type Root } from "react-dom/client";
 import { StaticRecorderProvider, type RecorderValue } from "../../RecorderProvider";
@@ -122,6 +124,36 @@ describe("DesktopRecorderHost", () => {
     });
     expect(noteView?.md).toBe("saved text");
     expect(noteView?.view).toBe("write");
+  });
+
+  describe("the ring view's two buttons", () => {
+    beforeEach(() => registerDesktopCaptureExtras(createFakeDesktopCaptureExtras().extras));
+    afterEach(() => registerDesktopCaptureExtras(null));
+
+    test("View transcript opens the Transcript tab, Write notes opens My notes, whichever was open last", async () => {
+      await mount();
+      await act(async () => ring!.onOpenTranscript!());
+      expect(noteView?.tab).toBe("transcript");
+      expect(noteView?.view).toBe("write");
+      await act(async () => noteView!.onExpand());
+      await act(async () => ring!.onOpenNotes!());
+      expect(noteView?.tab).toBe("notes");
+      await act(async () => noteView!.onTabChange("transcript"));
+      expect(noteView?.tab).toBe("transcript");
+      await act(async () => noteView!.onMinimise());
+      await act(async () => ring!.onOpenNotes!());
+      expect(noteView?.tab).toBe("notes");
+      await act(async () => noteView!.onTabChange("notes"));
+      await act(async () => noteView!.onExpand());
+      await act(async () => ring!.onOpenTranscript!());
+      expect(noteView?.tab).toBe("transcript");
+    });
+  });
+
+  test("without the desktop app's extras there is no View transcript", async () => {
+    await mount();
+    expect(ring!.onOpenNotes).toBeDefined();
+    expect(ring!.onOpenTranscript).toBeUndefined();
   });
 
   test("the phone sheet's Preview, widened to desktop, opens the note view in Write and keeps the draft", async () => {

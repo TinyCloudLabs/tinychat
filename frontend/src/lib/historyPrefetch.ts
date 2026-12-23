@@ -70,6 +70,10 @@ export interface PrefetchQueue {
    * until resumed (e.g. when the user opens Chat).
    */
   setDrainEnabled(enabled: boolean): void;
+  /** Subscribe to changes in active in-flight thread refreshes. */
+  subscribePrefetchSync(cb: () => void): () => void;
+  /** True while a fetch/refresh for `id` is currently in flight. */
+  isThreadRefreshing(id: string | undefined): boolean;
 }
 
 /**
@@ -97,6 +101,11 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
   // Bumped by clear() so an in-flight fetch from a prior session never writes
   // its result into the post-clear cache.
   let generation = 0;
+  const syncListeners = new Set<() => void>();
+
+  function notifySync(): void {
+    for (const cb of syncListeners) cb();
+  }
 
   function fresh(id: string): ThreadDoc | undefined {
     const doc = cache.get(id);
@@ -133,11 +142,13 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
           inFlight.delete(id);
           staleInFlight.delete(id);
           sent.delete(id);
+          notifySync();
         }
       }
     })();
     self.p = p;
     inFlight.set(id, p);
+    notifySync();
     if (lane === "foreground") {
       foreground.add(p);
       void p.catch(() => undefined).finally(() => foreground.delete(p));
@@ -220,6 +231,7 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
     },
 
     clear(): void {
+      const hadInFlight = inFlight.size > 0;
       generation++;
       queue = [];
       cache.clear();
@@ -229,6 +241,7 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
       listed.clear();
       invalidated.clear();
       staleInFlight.clear();
+      if (hadInFlight) notifySync();
       // Any in-flight fetch still settles, but its generation no longer matches
       // so it won't repopulate the cache. The drain loop sees an empty queue
       // and exits; a later enqueue/promote restarts it.
@@ -237,6 +250,15 @@ export function createPrefetchQueue(fetcher: ThreadFetcher, copy?: () => ThreadC
     setDrainEnabled(enabled: boolean): void {
       drainEnabled = enabled;
       if (enabled) ensureDraining();
+    },
+
+    subscribePrefetchSync(cb: () => void): () => void {
+      syncListeners.add(cb);
+      return () => { syncListeners.delete(cb); };
+    },
+
+    isThreadRefreshing(id: string | undefined): boolean {
+      return Boolean(id && inFlight.has(id));
     },
   };
 }
@@ -260,3 +282,11 @@ export const historyPrefetch: PrefetchQueue = createPrefetchQueue(
   (id, lane) => boundFetcher(id, lane),
   () => boundCopy,
 );
+
+export function subscribePrefetchSync(cb: () => void): () => void {
+  return historyPrefetch.subscribePrefetchSync(cb);
+}
+
+export function isThreadRefreshing(id: string | undefined): boolean {
+  return historyPrefetch.isThreadRefreshing(id);
+}

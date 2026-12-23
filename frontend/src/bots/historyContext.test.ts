@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makePkhSpaceId } from "@tinycloud/sdk-core";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
+import { makeTestBotHistoryKeyDescriptor } from "@/test/botHistoryDescriptor";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { botHistoryDirectory } from "./botHistoryPath";
 import { publishBotHistoryKeyDescriptor } from "./botHistoryKey";
@@ -179,10 +180,7 @@ describe("every record needs the exact version and field types", () => {
   }
 });
 
-const keyDescriptor = {
-  networkId, keyPath: BOT_HISTORY_KEY_PATH, alg: "x25519-aes256gcm/v1", keyVersion: 1,
-  publicEncryptionKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=", kind: "deletable", state: "active",
-} as const;
+const keyDescriptor = makeTestBotHistoryKeyDescriptor(networkId);
 const session = {
   address, chainId: 1, sessionKey: "fixture", signature: "fixture",
   siwe: `URI: did:key:fixture\nExpiration Time: ${new Date(Date.now() + 30 * 86_400_000).toISOString()}`,

@@ -4,10 +4,16 @@
 // An account this device saw admitted opens as admitted at once while both reads run side by side to confirm it.
 import { useEffect, useState } from "react";
 
-import type { BotsApi } from "./botsApi";
+import { BotsError, type BotsApi } from "./botsApi";
 
 const RETRY_MS = 60_000;
 const ADMITTED_PREFIX = "tinychat:bots-admitted:v1:";
+
+function isAuthFailure(error: unknown): boolean {
+  if (error instanceof BotsError && error.code === "signed_out") return true;
+  if (typeof error === "object" && error !== null && (error as { status?: unknown }).status === 401) return true;
+  return false;
+}
 
 function rememberedAdmitted(account: string | undefined): boolean {
   if (!account) return false;
@@ -49,9 +55,12 @@ export function useBotsAdmitted(api: BotsApi | null, account?: string | null): b
         }
         await (early ?? api.listMainMessages(controller.signal));
         settle(true);
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted) return;
-        settle(false);
+        // Keep previously admitted accounts open during transient errors; only explicit disabled/401/signed_out flips false.
+        if (isAuthFailure(error) || !rememberedAdmitted(owner)) {
+          settle(false);
+        }
         timer = setTimeout(() => void check(), RETRY_MS);
       }
     };

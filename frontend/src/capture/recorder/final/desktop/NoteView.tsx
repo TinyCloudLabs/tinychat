@@ -5,6 +5,7 @@ import { useRecorder, type RecorderValue } from "../../RecorderProvider";
 import { useRecordedElapsed } from "../../useRecordedElapsed";
 import { LevelBars } from "../halo";
 import { NoteRenderer, NoteWriter } from "../notes";
+import type { NotesTab } from "../notes/notesUiState";
 import { recordingKey } from "../notes/recordingKey";
 import { NOTES_COPY } from "../notesCopy";
 import type { NotesView } from "../notesViewPreference";
@@ -13,6 +14,7 @@ import type { RecorderLayout } from "../shellCapabilities";
 import { CheckIcon, ChevronDownIcon, PauseIcon, PlayIcon } from "../softIcons";
 import { useAudioInputs } from "../useAudioInputs";
 import { recorderState } from "../useFinalRecorderControls";
+import { beginLiveStart, useLiveStartStage } from "./liveStart";
 import { LiveTranscriptPane } from "./LiveTranscriptPane";
 import { NoteViewSeedContext } from "./noteViewSeed";
 import { GET_WHISPER_NO_SETTINGS, openCaptureSettings } from "./openCaptureSettings";
@@ -24,16 +26,15 @@ import "../phoneNotes.css";
 import "./desktop.css";
 import "./noteView.css";
 
-type NoteTab = "notes" | "transcript";
-
-const tabMemory = new Map<string, NoteTab>();
-
 export interface NoteViewProps {
   layout: Exclude<RecorderLayout, "phone">;
   /** The note as typed so far: the unsaved draft if there is one, else the saved note. Kept above the view. */
   md: string;
   /** Every keystroke; the owner above the view saves it. */
   onChange: (md: string) => void;
+  /** My notes or Transcript. Kept above the view, so the ring view's buttons choose it. */
+  tab: NotesTab;
+  onTabChange: (tab: NotesTab) => void;
   view: NotesView;
   onViewChange: (view: NotesView) => void;
   /** Mirrors `recorder.noteStatus`: nothing is typed until the note is ready. */
@@ -55,6 +56,8 @@ export function NoteView({
   layout,
   md,
   onChange,
+  tab: shownTab,
+  onTabChange,
   view,
   onViewChange,
   noteStatus,
@@ -77,24 +80,14 @@ export function NoteView({
     device: "mac",
   });
 
-  const [tab, setTab] = useState<NoteTab>(() =>
-    seed.defaultTab ?? (recordingId ? tabMemory.get(recordingId) ?? "notes" : "notes"),
-  );
-  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (seed.defaultTab) {
-      setTab(seed.defaultTab);
-      return;
-    }
-    if (!recordingId) return;
-    setTab(tabMemory.get(recordingId) ?? "notes");
-  }, [recordingId, seed.defaultTab]);
-
-  const selectTab = (next: NoteTab) => {
-    if (recordingId) tabMemory.set(recordingId, next);
-    setTab(next);
+  // The harness may open on a tab of its own; the first tab the user picks ends that.
+  const [seededTab, setSeededTab] = useState(seed.defaultTab ?? null);
+  const tab = seededTab ?? shownTab;
+  const selectTab = (next: NotesTab) => {
+    setSeededTab(null);
+    onTabChange(next);
   };
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
 
   const audioInputs = useAudioInputs(seed.inputs === undefined ? undefined : seed.inputs);
   const liveTranscript = useLiveTranscript({
@@ -111,10 +104,17 @@ export function NoteView({
       root.current?.focus({ preventScroll: true });
     }
   }, [tab, view]);
+  // Opened on the transcript, focus moves into the view; a later press on a tab keeps its own focus.
+  const openedOn = useRef(tab);
+  useEffect(() => {
+    if (openedOn.current === "transcript") root.current?.focus({ preventScroll: true });
+  }, []);
 
   const resume = state.controls.resume;
   const paused = state.ring === "paused";
   const canTogglePause = Boolean(resume || state.controls.pause);
+
+  const startStage = useLiveStartStage(recordingId);
 
   const togglePause = () => {
     if (!canTogglePause) return;
@@ -254,7 +254,9 @@ export function NoteView({
             <LiveTranscriptPane
               snapshot={liveTranscript}
               paused={paused}
-              onOpenSettings={handleOpenSettings}
+              resumable={paused || resume}
+              startStage={startStage}
+              onStart={canTogglePause ? () => beginLiveStart(recorder) : undefined}
             />
           ) : view === "write" ? (
             ready ? (

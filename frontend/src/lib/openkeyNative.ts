@@ -581,9 +581,12 @@ function withNativeDeadline<T>(run: Promise<T>, ms = NATIVE_SIGN_OUT_DEADLINE_MS
   });
 }
 
+let defaultDepsPromise: Promise<NativeSignInDeps> | null = null;
+
 /** Tests only: isolate the module-level SDK client between mocked flows. */
 export function resetNativeOpenKeyClientForTests(): void {
   defaultOpenKeyNative = null;
+  defaultDepsPromise = null;
   manifests.clear();
 }
 
@@ -601,42 +604,55 @@ function cachedManifest(url: string, load: (url: string) => Promise<Manifest>): 
   return pending;
 }
 
-async function defaultDeps(): Promise<NativeSignInDeps> {
-  const [{ OpenKeyNative }, { activateSessionWithHost }, client] = await Promise.all([
-    import("@openkey/sdk-capacitor"),
-    import("@tinycloud/sdk-core"),
-    import("@tinyboilerplate/client"),
-  ]);
-  return {
-    createOpenKeyNative: (options) => new OpenKeyNative({ ...options, ephemeralSession: true,
-      browserTheme: NATIVE_BROWSER_THEME,
-      fetchFn: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) =>
-        withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => fetch(url, { ...init, signal })),
-    }),
-    requestNonce: (backendUrl, address) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => client.requestNonce(backendUrl, address, { signal })),
-    loadManifest: client.loadAppManifest,
-    activateSession: (host, header) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS,
-      (signal) => activateSessionWithHost(host, header, signal)),
-    restoreSession: client.restoreTinyCloudWebSession,
-    checkAccount: checkAccountSetup,
-    verifySession: (backendUrl, siwe, signature) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => client.verifySession(backendUrl, siwe, signature, { signal })),
-    admitLease: async (input) => (await import("./renewalReceipt")).admitSignInRenewal(input),
-    admittedLease: async (address, storage) => {
-      const record = await storage.load(address);
-      if (!record) return null;
-      return (await import("./renewalReceipt")).verifiedRenewalLease(client.loadRenewalReceipt(address), record);
-    },
-    forgetLease: (address) => client.saveRenewalReceipt(address, null),
-    verifyRenewed: (backendUrl, tcw, address, leaseAuthorization) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, async (signal) => {
-      const nonce = await client.requestNonce(backendUrl, address, { signal });
-      const proof = await client.renewalVerifyProof({ tcw, backendOrigin: new URL(backendUrl).origin, address, nonce });
-      const verified = await client.verifyRenewedSession(backendUrl, { ...proof, address, nonce, leaseAuthorization }, { signal });
+function defaultDeps(): Promise<NativeSignInDeps> {
+  if (!defaultDepsPromise) {
+    defaultDepsPromise = (async (): Promise<NativeSignInDeps> => {
+      const [{ OpenKeyNative }, { activateSessionWithHost }, client] = await Promise.all([
+        import("@openkey/sdk-capacitor"),
+        import("@tinycloud/sdk-core"),
+        import("@tinyboilerplate/client"),
+      ]);
       return {
-        verified: { token: verified.token, expiresIn: verified.expiresIn, address: verified.address },
-        effectiveEndMs: verified.renewal.effectiveEnd * 1000,
+        createOpenKeyNative: (options) => new OpenKeyNative({ ...options, ephemeralSession: true,
+          browserTheme: NATIVE_BROWSER_THEME,
+          fetchFn: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) =>
+            withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => fetch(url, { ...init, signal })),
+        }),
+        requestNonce: (backendUrl, address) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => client.requestNonce(backendUrl, address, { signal })),
+        loadManifest: client.loadAppManifest,
+        activateSession: (host, header) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS,
+          (signal) => activateSessionWithHost(host, header, signal)),
+        restoreSession: client.restoreTinyCloudWebSession,
+        checkAccount: checkAccountSetup,
+        verifySession: (backendUrl, siwe, signature) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => client.verifySession(backendUrl, siwe, signature, { signal })),
+        admitLease: async (input) => (await import("./renewalReceipt")).admitSignInRenewal(input),
+        admittedLease: async (address, storage) => {
+          const record = await storage.load(address);
+          if (!record) return null;
+          return (await import("./renewalReceipt")).verifiedRenewalLease(client.loadRenewalReceipt(address), record);
+        },
+        forgetLease: (address) => client.saveRenewalReceipt(address, null),
+        verifyRenewed: (backendUrl, tcw, address, leaseAuthorization) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, async (signal) => {
+          const nonce = await client.requestNonce(backendUrl, address, { signal });
+          const proof = await client.renewalVerifyProof({ tcw, backendOrigin: new URL(backendUrl).origin, address, nonce });
+          const verified = await client.verifyRenewedSession(backendUrl, { ...proof, address, nonce, leaseAuthorization }, { signal });
+          return {
+            verified: { token: verified.token, expiresIn: verified.expiresIn, address: verified.address },
+            effectiveEndMs: verified.renewal.effectiveEnd * 1000,
+          };
+        }),
       };
-    }),
-  };
+    })().catch((error: unknown) => {
+      defaultDepsPromise = null;
+      throw error;
+    });
+  }
+  return defaultDepsPromise;
+}
+
+/** Prewarm native OpenKey/TinyCloud dynamic chunks on iOS/Android boot. Never throws. */
+export function preloadNativeOpenKeyDeps(): Promise<void> {
+  return defaultDeps().then(() => undefined, () => undefined);
 }
 
 function delegationExpiryIso(expiresAt: string | number): string {
@@ -719,9 +735,9 @@ export async function restoreNativeAtBoot(
 ): Promise<NativeBootOutcome> {
   let openkey: OpenKeyNative | null = null;
   try {
-    const d = deps ?? await defaultDeps();
+    const fencePromise = deps?.readSignOutFence ? Promise.resolve(deps.readSignOutFence()) : settledNativeSignOutPending();
+    const [signOutPending, d] = await Promise.all([fencePromise, deps ? Promise.resolve(deps) : defaultDeps()]);
     openkey = nativeClient(nativeClientOptions(config.env ?? import.meta.env, config.tinycloudHost), d.createOpenKeyNative);
-    const signOutPending = d.readSignOutFence ? d.readSignOutFence() : await settledNativeSignOutPending();
     if (signOutPending === null) return { kind: "signOutPending" };
     if (signOutPending) {
       void disconnectVoiceprints();
@@ -803,11 +819,28 @@ async function restoreLeasedAtBoot(
 ): Promise<NativeBootOutcome> {
   const address = session.delegation.address;
   const storage = openkey.sessionStorageAdapter();
-  const lease = address && d.admittedLease ? await d.admittedLease(address, storage) : null;
+  let cachedLoad: { address: string; record: Awaited<ReturnType<typeof storage.load>> } | undefined;
+  const memoStorage = new Proxy(storage, {
+    get(target, key) {
+      if (key === "load") {
+        return async (requested: string) => {
+          const normalized = requested.toLowerCase();
+          if (cachedLoad && cachedLoad.address === normalized) return cachedLoad.record;
+          const loaded = await target.load(requested);
+          cachedLoad = { address: normalized, record: loaded };
+          return loaded;
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const lease = address && d.admittedLease ? await d.admittedLease(address, memoStorage) : null;
   if (!address || !lease || !d.verifyRenewed) throw leaseEnded("This device holds no admitted renewal for its OpenKey grant.");
+  const preloadedRecord = cachedLoad?.address === address.toLowerCase() ? cachedLoad.record : undefined;
   let installed: Awaited<ReturnType<typeof installNativeSession>>;
   try {
-    installed = await installNativeSession(openkey, session, config, d, undefined, true, true, undefined, lease);
+    installed = await installNativeSession(openkey, session, config, d, undefined, true, true, undefined, lease, preloadedRecord);
   } catch (error) {
     if (terminalRenewalError(error)) d.forgetLease?.(address);
     throw error;
@@ -954,6 +987,8 @@ export async function installNativeSession(
   isCurrent: () => boolean = () => true,
   /** TC-4601: restore a leased grant past its signed window through this admitted lease. */
   renewalLeaseAuthorization?: string,
+  /** Reuse a record already read from secure storage during leased boot restore. */
+  preloadedRecord?: Awaited<ReturnType<ReturnType<OpenKeyNative["sessionStorageAdapter"]>["load"]>>,
 ): Promise<{ address: string; tcw: TinyCloudWeb; activate?: NativeActivation }> {
   if (!isCurrent()) throw new NativeHandoffRetryError("TinyCloud session install was cancelled");
   const { delegation, sessionKey } = session;
@@ -974,7 +1009,9 @@ export async function installNativeSession(
   }
 
   const storage = openkey.sessionStorageAdapter();
-  const stored = alreadyStored ? await storage.load(address) : null;
+  const stored = alreadyStored
+    ? (preloadedRecord !== undefined ? preloadedRecord : await storage.load(address))
+    : null;
   const matches = stored?.tinycloudSession?.delegationCid === delegation.delegationCid;
   const record = matches ? stored : {
     address,

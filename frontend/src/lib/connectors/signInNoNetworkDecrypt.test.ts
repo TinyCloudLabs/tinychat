@@ -3,6 +3,7 @@ import { composeManifestRequest } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { WEB_SIGN_IN_WINDOW_MS } from "@tinyboilerplate/core";
+import { BOT_HISTORY_KEY_PATH } from "../../bots/botHistoryKey";
 import { baseSignInManifest, homeFeatureCoverageEntries, sessionCoversHomeFeature, webSignInManifest } from "../homeFeatures";
 import { LEGACY_KEYS_APPROVAL_DESCRIPTION } from "../homeStrings";
 import { webSignInGrantWindow } from "../renewalReceipt";
@@ -36,14 +37,16 @@ describe("the web and desktop sign-in carries no secret and no decrypt (TC-4601 
     ["a served manifest that still has a secrets block", () => baseSignInManifest({ ...WEB_APP_MANIFEST, secrets: { FIREFLIES_API_KEY: { actions: ["read"] } } } as never, ADDRESS)],
   ] as const;
 
-  test.each(flags)("flag %s: nothing on the secrets space, and the only encryption entry is network.create on the bare network", (flag) => {
+  test.each(flags)("flag %s: nothing on the secrets space, no whole-network decrypt, only network.create and exact Bot History key", (flag) => {
     setFlag(flag);
     for (const [, manifest] of signIns) {
       const resources = composeManifestRequest([manifest()], { includeAccountRegistryPermissions: false }).resources;
       expect(resources.filter((entry) => entry.space === "secrets" || String(entry.space).endsWith(":secrets"))).toEqual([]);
-      // OpenKey treats any decrypt (or key use) outside default/share/ as sensitive: none may be in the sign-in.
       const encryption = resources.filter((entry) => entry.service === "tinycloud.encryption");
-      expect(encryption.map((entry) => [entry.path, entry.actions])).toEqual([[NETWORK, ["tinycloud.encryption/network.create"]]]);
+      expect(encryption.map((entry) => [entry.path, entry.actions])).toEqual([
+        [NETWORK, ["tinycloud.encryption/network.create"]],
+        [`${NETWORK}/${BOT_HISTORY_KEY_PATH}`, ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"]],
+      ]);
     }
   });
 
