@@ -1,6 +1,5 @@
-import { TranscriptionApiError, type TranscriptionApiClient } from "./transcription-api.js";
+import { isTransientTransportError, MEETING_FAILURE_CODES, TranscriptionApiError, type TranscriptionApiClient } from "./transcription-api.js";
 import type { TranscriberIndexEntries, TranscriberIndexStore } from "./transcriber-index.js";
-import { redactedErrorMessage } from "./webhook-tokens.js";
 
 /**
  * TC-3136: removing a notetaker recording (or deleting the account) must delete the copy the capture
@@ -39,6 +38,37 @@ class PurgeUnconfirmed extends Error {
   }
 }
 
+/** The reasons the transcription service puts in brackets when it could not confirm a removal. */
+const UNCONFIRMED_REASONS = [
+  "row_not_purged", "recordings_remain", "transcript_remains", "objects_remain", "object_store_unavailable",
+  "object_store_unconfigured", "provider_row_unlinked", "provider_row_mismatch",
+];
+
+/** The service's exact refusal messages and the reason logged for each. Any other message is logged as `other`. */
+const REFUSAL_REASONS = new Map([
+  ...UNCONFIRMED_REASONS.map((reason) => [`Could not confirm the capture provider deleted the recording (${reason})`, reason] as const),
+  ["Could not delete the meeting from the capture provider", "provider_delete_failed"],
+  ["Another request for the same meeting code is in progress; try again", "meeting_code_busy"],
+]);
+
+/** Every code that can be logged; anything else is `other`. */
+const REFUSAL_CODES = [...MEETING_FAILURE_CODES, "unauthorized", "insufficient_scope", "invalid_request"];
+
+function noAnswerReason(error: unknown): string {
+  if (error instanceof PurgeUnconfirmed) return "still_readable";
+  if (!(error instanceof Error)) return "other";
+  if (error.name === "TimeoutError") return "timeout";
+  // Bun gives every failed connection (refused, DNS, TLS) a string code.
+  return isTransientTransportError(error) || typeof (error as { code?: unknown }).code === "string" ? "connection_failed" : "other";
+}
+
+/** `key=value` fields log-shipper/vector.yaml keeps. Values come from the lists above, never from the service's text. */
+function failureFields(error: unknown): string {
+  if (!(error instanceof TranscriptionApiError)) return `code=other reason=${noAnswerReason(error)}`;
+  const code = REFUSAL_CODES.find((known) => known === error.code) ?? "other";
+  return `code=${code} reason=${REFUSAL_REASONS.get(error.message) ?? "other"} upstream_status=${error.status}`;
+}
+
 /** One pass: positive ownership, delete (404 = already gone), then read back. Throws when unconfirmed. */
 async function purgeOnce(api: PurgeApi, address: string, id: string): Promise<"gone" | "not_ours"> {
   try {
@@ -66,7 +96,7 @@ export async function purgeMeeting(
   api: PurgeApi,
   address: string,
   id: string,
-  options: { delaysMs?: number[]; sleep?: (ms: number) => Promise<void> } = {},
+  options: { delaysMs?: number[]; sleep?: (ms: number) => Promise<void>; retry?: { attempts: number; pendingMs: number } } = {},
 ): Promise<PurgeOutcome> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const delays = options.delaysMs ?? REQUEST_PURGE_DELAYS_MS;
@@ -79,8 +109,11 @@ export async function purgeMeeting(
       last = error;
     }
   }
-  // No meeting id or address in logs.
-  console.warn(`[transcriber] purge_unconfirmed err=${last instanceof PurgeUnconfirmed ? "still_readable" : redactedErrorMessage(last)}`);
+  // One line per failed try, with no meeting id or address.
+  const { retry } = options;
+  const line = `[transcriber] purge_unconfirmed ${failureFields(last)}${retry ? ` attempts=${retry.attempts} pending_since_ms=${retry.pendingMs}` : ""}`;
+  if (retry && retry.attempts >= ESCALATE_AFTER_ATTEMPTS) console.error(line);
+  else console.warn(line);
   return "failed";
 }
 
@@ -145,20 +178,17 @@ export class PurgeSweeper {
         for (const [id, state] of Object.entries(purging)) {
           if (state.nextAt > now) continue;
           attempted++;
-          const outcome = await purgeMeeting(this.api, address, id, { delaysMs: [0] });
+          const attempts = state.attempts + 1;
+          const outcome = await purgeMeeting(this.api, address, id, { delaysMs: [0], retry: { attempts, pendingMs: now - state.since } });
           try {
             if (outcome === "failed") {
-              const attempts = state.attempts + 1;
               await this.index.notePurgeAttempt(address, id, now + purgeBackoffMs(attempts));
-              const line = `[transcriber] purge_retry attempts=${attempts} pending_since_ms=${now - state.since}`;
-              if (attempts >= ESCALATE_AFTER_ATTEMPTS) console.error(line);
-              else console.warn(line);
               continue;
             }
             await this.index.remove(address, id);
             gone++;
           } catch {
-            console.warn("[transcriber] purge_index_write_failed");
+            console.warn("[transcriber] purge_index_write_failed reason=index_write_failed");
           }
         }
         try {
