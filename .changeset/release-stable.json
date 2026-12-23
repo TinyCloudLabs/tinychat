@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "@tinychat/backend": "0.19.1"
+  },
+  "changesets": [
+    ".changeset/pre/backend-bot-poller-remediation.md",
+    ".changeset/pre/keep-sending-installed-apps.md"
+  ]
+}
