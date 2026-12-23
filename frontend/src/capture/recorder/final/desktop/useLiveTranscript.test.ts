@@ -168,6 +168,27 @@ describe("useLiveTranscript helpers", () => {
     ).toBe("0:00  Me: We looked at the numbers from the");
   });
 
+  test("no word leaves the line when a long sentence is cut", () => {
+    const page = { recordingId: "rec-1", status: "live", provider: null, reason: null } as const;
+    const before: LiveTranscriptSnapshot = {
+      ...page,
+      segments: [],
+      partials: [{ channel: "mic", startMs: 0, endMs: 15_800, text: "the main reason why I think" }],
+    };
+    const after = applyLiveTranscriptEvent(before, {
+      kind: "snapshot",
+      ...page,
+      segments: [seg("a", 0, 15_000, "The main reason why")],
+      partials: [{ channel: "mic", startMs: 15_000, endMs: 15_800, text: "I think" }],
+    });
+    expect(shape(before.segments, before.partials)).toEqual([
+      ["mic", 0, "", "the main reason why I think"],
+    ]);
+    expect(shape(after.segments, after.partials)).toEqual([
+      ["mic", 0, "The main reason why", "I think"],
+    ]);
+  });
+
   test("a gap of 100 ms, another speaker and Resume start a new line", () => {
     expect(shape([seg("a", 0, 1_000), seg("b", 1_099, 2_000), seg("c", 2_100, 3_000)])).toEqual([
       ["mic", 0, "a b", null],

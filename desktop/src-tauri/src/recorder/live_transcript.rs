@@ -169,31 +169,29 @@ pub fn mark_tstt_degraded(app: &tauri::AppHandle, session_id: &str, reason: Stri
     }
 }
 
-pub fn push_tstt_segment(
+pub fn push_tstt_segment(app: &tauri::AppHandle, session_id: &str, piece: RawSegmentUpsert) {
+    let maybe_event = app
+        .state::<LiveTranscriptStore>()
+        .state
+        .lock()
+        .apply_segment_delta(session_id, vec![piece], Vec::new());
+    if let Some(event) = maybe_event {
+        emit_event(app, event);
+    }
+}
+
+/// Pushes a finished piece of a sentence that goes on, with the live words after it.
+pub fn push_tstt_split(
     app: &tauri::AppHandle,
     session_id: &str,
-    id: String,
-    channel: i32,
-    start_ms: i64,
-    end_ms: i64,
-    text: String,
+    piece: RawSegmentUpsert,
+    live_words: Vec<RawPartialWord>,
 ) {
     let maybe_event = app
         .state::<LiveTranscriptStore>()
         .state
         .lock()
-        .apply_segment_delta(
-            session_id,
-            vec![RawSegmentUpsert {
-                id,
-                channel,
-                start_ms,
-                end_ms,
-                text,
-                words: Vec::new(),
-            }],
-            Vec::new(),
-        );
+        .apply_split(session_id, piece, live_words);
     if let Some(event) = maybe_event {
         emit_event(app, event);
     }

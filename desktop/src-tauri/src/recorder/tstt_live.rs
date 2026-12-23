@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::Manager;
 
 use super::audio_provider::{LiveAudioFrame, LiveAudioTap};
-use crate::live_transcript_state::RawPartialWord;
+use crate::live_transcript_state::{RawPartialWord, RawSegmentUpsert};
 use crate::live_worker::{partial_interval, StopSignal, WarmModel};
 use crate::tstt_models::{self, ModelFingerprint, ModelSpec};
 
@@ -107,13 +107,26 @@ fn build_partial_words(active: &[Option<(i64, i64, String)>; 2]) -> Vec<RawParti
     words
 }
 
-fn emit_finalized(
-    app: &tauri::AppHandle,
-    session_id: &str,
+/// The live words of a channel after a forced split, or `None` when none were heard past it.
+fn live_words_after_split(
+    live: Option<(i64, i64, String)>,
+    stabilizer: &mut tstt_engine::PartialStabilizer,
+    piece: &RawSegmentUpsert,
+) -> Option<(i64, i64, String)> {
+    let Some((_, end_ms, _)) = live.filter(|(_, end_ms, _)| *end_ms > piece.end_ms) else {
+        stabilizer.reset();
+        return None;
+    };
+    let words = stabilizer.carry_over(&piece.text);
+    (!words.is_empty()).then(|| (piece.end_ms, end_ms, words.to_string()))
+}
+
+/// Writes the final text of an utterance, or `None` when it has no words.
+fn transcribe_finalized(
     model: &mut tstt_engine::LiveModel,
     channel: i32,
-    utt: tstt_engine::FinalizedUtterance,
-) {
+    utt: &tstt_engine::FinalizedUtterance,
+) -> Option<RawSegmentUpsert> {
     let start_ms = samples_to_ms(utt.start_sample);
     let end_ms = samples_to_ms(utt.end_sample).max(start_ms);
     let raw = match model.transcribe_16k(&utt.samples) {
@@ -128,15 +141,18 @@ fn emit_finalized(
                 error = %error,
                 "live tstt utterance decode failed"
             );
-            return;
+            return None;
         }
     };
     let text = tstt_engine::clean_live_transcript(&raw);
-    if text.is_empty() {
-        return;
-    }
-    let id = format!("tstt:{channel}:{}:{}", utt.start_sample, utt.end_sample);
-    super::live_transcript::push_tstt_segment(app, session_id, id, channel, start_ms, end_ms, text);
+    (!text.is_empty()).then(|| RawSegmentUpsert {
+        id: format!("tstt:{channel}:{}:{}", utt.start_sample, utt.end_sample),
+        channel,
+        start_ms,
+        end_ms,
+        text,
+        words: Vec::new(),
+    })
 }
 
 /// Verifies and loads the model, stopping early once the worker is cancelled.
@@ -281,11 +297,30 @@ fn run_worker(
 
         // Priority 1: drain finalized utterances before decoding any partial hypotheses.
         if let Some((channel, utt)) = queue.pop_front() {
-            emit_finalized(&app, &session_id, model, channel, utt);
+            let piece = transcribe_finalized(model, channel, &utt);
             let idx = channel as usize;
-            stabilizers[idx].reset();
+            let live = active_partials[idx].take();
+            let was_live = live.is_some();
             last_partial_version[idx] = None;
-            if active_partials[idx].take().is_some() {
+            match piece {
+                Some(piece) if utt.is_split() => {
+                    active_partials[idx] =
+                        live_words_after_split(live, &mut stabilizers[idx], &piece);
+                    super::live_transcript::push_tstt_split(
+                        &app,
+                        &session_id,
+                        piece,
+                        build_partial_words(&active_partials),
+                    );
+                    continue;
+                }
+                Some(piece) => {
+                    super::live_transcript::push_tstt_segment(&app, &session_id, piece);
+                }
+                None => {}
+            }
+            stabilizers[idx].reset();
+            if was_live {
                 super::live_transcript::push_tstt_partials(
                     &app,
                     &session_id,
@@ -305,6 +340,10 @@ fn run_worker(
                 let Some((samples, start_sample, end_sample, version)) =
                     seg.current_speech(MIN_PARTIAL_SAMPLES)
                 else {
+                    // Right after a split the rest is too short to decode, and its words stay.
+                    if seg.current_speech(1).is_some() {
+                        continue;
+                    }
                     if active_partials[idx].take().is_some() {
                         stabilizers[idx].reset();
                         last_partial_version[idx] = None;
@@ -387,7 +426,9 @@ fn run_worker(
             if stop.is_cancelled() {
                 break;
             }
-            emit_finalized(&app, &session_id, model, channel, utt);
+            if let Some(piece) = transcribe_finalized(model, channel, &utt) {
+                super::live_transcript::push_tstt_segment(&app, &session_id, piece);
+            }
         }
     }
 
@@ -523,5 +564,40 @@ pub fn stop_on_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     stop_worker(app, false);
     if let Some(controller) = app.try_state::<TsttLiveController>() {
         controller.model.release_if_free();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(end_ms: i64, text: &str) -> RawSegmentUpsert {
+        RawSegmentUpsert {
+            id: "tstt:0:0:1".into(),
+            channel: 0,
+            start_ms: 0,
+            end_ms,
+            text: text.into(),
+            words: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn live_words_after_a_forced_split_stay_on_screen() {
+        let mut stabilizer = tstt_engine::PartialStabilizer::default();
+        stabilizer.update("the main reason why I think");
+        let shown = stabilizer.update("the main reason why I think").to_string();
+        let live = Some((0, 15_800, shown.clone()));
+        assert_eq!(
+            live_words_after_split(live, &mut stabilizer, &piece(15_000, "The main reason why")),
+            Some((15_000, 15_800, "I think".into()))
+        );
+
+        // The live words were all heard before the split, so the finished piece has them.
+        let live = Some((0, 14_900, shown));
+        let finished = piece(15_000, "The main reason why I think");
+        assert_eq!(live_words_after_split(live, &mut stabilizer, &finished), None);
+        assert_eq!(stabilizer.update("so"), "", "the next words start afresh");
+        assert_eq!(live_words_after_split(None, &mut stabilizer, &finished), None);
     }
 }

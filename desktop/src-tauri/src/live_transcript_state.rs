@@ -753,6 +753,23 @@ impl LiveTranscriptState {
         }
     }
 
+    /// Adds a finished piece of a sentence that goes on, together with the live words after it.
+    /// Both reach the page in one event, so no word leaves the screen in between.
+    pub fn apply_split(
+        &mut self,
+        session_id: &str,
+        piece: RawSegmentUpsert,
+        live_words: Vec<RawPartialWord>,
+    ) -> Option<LiveTranscriptEvent> {
+        let delta = self.apply_segment_delta(session_id, vec![piece], Vec::new());
+        let partials = self.apply_partials(session_id, live_words);
+        if delta.is_some() && partials.is_some() {
+            Some(LiveTranscriptEvent::Snapshot(self.snapshot()))
+        } else {
+            delta.or(partials)
+        }
+    }
+
     pub fn snapshot(&self) -> LiveTranscriptSnapshot {
         LiveTranscriptSnapshot {
             seq: self.seq,
@@ -1266,6 +1283,46 @@ mod tests {
             }
             other => panic!("expected SegmentDelta, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_split_reaches_the_page_with_its_live_words_in_one_event() {
+        let mut state = LiveTranscriptState::default();
+        state.begin_recording(
+            "note-1".into(),
+            "seg-1".into(),
+            LiveDriver::Tstt,
+            Some("Cohere Transcribe 2.0 Nano".into()),
+            LiveStatus::Live,
+            None,
+        );
+        let live = |start_ms, end_ms, text: &str| RawPartialWord {
+            channel: 0,
+            start_ms,
+            end_ms,
+            text: text.into(),
+        };
+        state.apply_partials("seg-1", vec![live(0, 15_800, "the main reason why I think")]);
+
+        let piece = synthetic_upsert("a", 0, 0, 15_000, "The main reason why");
+        let event = state
+            .apply_split("seg-1", piece.clone(), vec![live(15_000, 15_800, "I think")])
+            .expect("one event");
+        let LiveTranscriptEvent::Snapshot(page) = event else {
+            panic!("finished and live words come together: {event:?}");
+        };
+        assert_eq!(page.segments.len(), 1);
+        assert_eq!(page.segments[0].text, "The main reason why");
+        assert_eq!(page.partials.len(), 1);
+        assert_eq!(page.partials[0].text, "I think");
+        assert_eq!(page.partials[0].start_ms, page.segments[0].end_ms);
+        assert_eq!(page, state.snapshot());
+
+        // Nothing new, or another segment: no event.
+        assert!(state
+            .apply_split("seg-1", piece.clone(), vec![live(15_000, 15_800, "I think")])
+            .is_none());
+        assert!(state.apply_split("seg-0", piece, vec![]).is_none());
     }
 
     #[test]

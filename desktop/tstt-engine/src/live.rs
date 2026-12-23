@@ -9,6 +9,8 @@ use crate::{TsttError, TsttModel, TARGET_SAMPLE_RATE};
 pub const LIVE_SAMPLE_RATE: u32 = TARGET_SAMPLE_RATE;
 const MIN_UTTERANCE_SAMPLES: usize = 9_600; // 0.6 s at 16 kHz
 const PAD_TARGET_SAMPLES: usize = 10_400; // 0.65 s at 16 kHz
+const FRAME_SAMPLES: usize = 320; // SEG_FRAME in segmenter.h, 20 ms at 16 kHz
+const FRAME_MS: f64 = 20.0;
 
 #[repr(C)]
 struct seg_params {
@@ -52,6 +54,7 @@ extern "C" {
     fn seg_flush(s: *mut segmenter, cb: SegCallback, ud: *mut c_void) -> c_int;
     fn seg_has_speech(s: *const segmenter) -> c_int;
     fn seg_version(s: *const segmenter) -> c_long;
+    fn seg_floor_db(s: *const segmenter) -> c_double;
     fn seg_current(
         s: *const segmenter,
         n: *mut c_longlong,
@@ -124,6 +127,20 @@ pub struct FinalizedUtterance {
     pub reason: String,
 }
 
+impl FinalizedUtterance {
+    /// Whether the speaker was still talking when this piece reached the longest length.
+    pub fn is_split(&self) -> bool {
+        self.reason == "max_len"
+    }
+
+    /// Appends the samples that directly follow this piece.
+    fn extend(&mut self, rest: FinalizedUtterance) {
+        self.samples.extend(rest.samples);
+        self.end_sample = rest.end_sample;
+        self.reason = rest.reason;
+    }
+}
+
 extern "C" fn collect_segment(
     ud: *mut c_void,
     audio: *const f32,
@@ -170,6 +187,23 @@ pub struct LiveSegmenter {
     next: u64,
     /// Longest stretch of missing audio that is filled with silence instead of ending the utterance.
     silence_samples: u64,
+    /// Samples of the unfinished 20 ms frame inside the C segmenter.
+    frame_fill: usize,
+    /// Frames without speech since the last one with speech.
+    quiet_frames: usize,
+    /// Quiet frames that make a pause, and how many of them stay with the finished utterance.
+    pause_frames: usize,
+    tail_frames: usize,
+    margin_db: f64,
+    min_speech_db: f64,
+    /// A piece that reached the longest length while the speaker was quiet. It waits until the
+    /// speaker goes on, or until the quiet is long enough to be a pause.
+    held: Option<FinalizedUtterance>,
+}
+
+/// The C segmenter's rounding of a duration to frames.
+fn frames_for(ms: f64) -> usize {
+    (ms / FRAME_MS).round_ties_even().max(0.0) as usize
 }
 
 // SAFETY: `segmenter` holds only heap buffers owned exclusively by this instance with no global
@@ -190,6 +224,13 @@ impl LiveSegmenter {
             next: 0,
             silence_samples: (params.silence_ms.max(0.0) / 1_000.0 * f64::from(LIVE_SAMPLE_RATE))
                 as u64,
+            frame_fill: 0,
+            quiet_frames: 0,
+            pause_frames: frames_for(params.silence_ms).max(1),
+            tail_frames: frames_for(params.tail_ms),
+            margin_db: params.margin_db,
+            min_speech_db: params.min_speech_db,
+            held: None,
         })
     }
 
@@ -238,9 +279,9 @@ impl LiveSegmenter {
         utterance
     }
 
+    /// Feeds the C segmenter one 20 ms frame at a time, so a split that lands in a pause can wait
+    /// for the end of the quiet. The C segmenter starts counting quiet from zero after a split.
     fn push(&mut self, samples_16k: &[f32]) -> Result<Vec<FinalizedUtterance>, TsttError> {
-        let n = c_longlong::try_from(samples_16k.len())
-            .map_err(|_| TsttError::InvalidInput("audio chunk too large".into()))?;
         let sanitized;
         let input = if samples_16k
             .iter()
@@ -251,14 +292,50 @@ impl LiveSegmenter {
             sanitized = sanitize_samples(samples_16k);
             sanitized.as_slice()
         };
+        let mut finished = Vec::new();
+        let mut rest = input;
+        while !rest.is_empty() {
+            let (part, later) = rest.split_at(rest.len().min(FRAME_SAMPLES - self.frame_fill));
+            rest = later;
+            let emitted = self.feed_part(part)?;
+            self.next += part.len() as u64;
+            self.frame_fill = (self.frame_fill + part.len()) % FRAME_SAMPLES;
+            if self.frame_fill > 0 {
+                continue;
+            }
+            self.quiet_frames = if self.last_frame_has_speech() {
+                0
+            } else {
+                self.quiet_frames + 1
+            };
+            if self.quiet_frames == 0 {
+                finished.extend(self.held.take());
+            }
+            for utterance in emitted {
+                if utterance.is_split() && self.quiet_frames > 0 {
+                    self.held = Some(utterance);
+                } else {
+                    finished.extend(self.held.take());
+                    finished.push(utterance);
+                }
+            }
+            if self.held.is_some() && self.quiet_frames >= self.pause_frames {
+                finished.extend(self.end_at_pause());
+            }
+        }
+        Ok(finished)
+    }
+
+    /// Feeds samples that end no later than the current frame.
+    fn feed_part(&mut self, samples: &[f32]) -> Result<Vec<FinalizedUtterance>, TsttError> {
         let mut emitted = Vec::<FinalizedUtterance>::new();
-        // SAFETY: `self.ptr` is live, `input` contains `n` finite clamped floats, and `emitted`
-        // stays alive for the synchronous callback invocation inside `seg_feed`.
+        // SAFETY: `self.ptr` is live, `samples` holds finite clamped floats, and `emitted` stays
+        // alive for the synchronous callback invocation inside `seg_feed`.
         let rc = unsafe {
             seg_feed(
                 self.ptr,
-                input.as_ptr(),
-                n,
+                samples.as_ptr(),
+                samples.len() as c_longlong,
                 Some(collect_segment),
                 (&mut emitted as *mut Vec<FinalizedUtterance>).cast(),
             )
@@ -266,11 +343,40 @@ impl LiveSegmenter {
         if rc != 0 {
             return Err(TsttError::Transcribe("live segmenter ran out of memory".into()));
         }
-        self.next += samples_16k.len() as u64;
         Ok(emitted
             .into_iter()
             .map(|utterance| self.to_stream_position(utterance))
             .collect())
+    }
+
+    /// The C segmenter's own speech test, for the frame it took last.
+    fn last_frame_has_speech(&self) -> bool {
+        let mut n: c_longlong = 0;
+        let mut start: c_longlong = 0;
+        // SAFETY: `self.ptr` is live; `n` and `start` are valid writable pointers.
+        let (frames, floor_db) =
+            unsafe { (seg_current(self.ptr, &mut n, &mut start), seg_floor_db(self.ptr)) };
+        let len = usize::try_from(n).unwrap_or(0);
+        if frames.is_null() || len < FRAME_SAMPLES {
+            return false; // A pause just ended the segment.
+        }
+        // SAFETY: `frames` points to `len` floats until the next `&mut self` call.
+        let frame = unsafe {
+            std::slice::from_raw_parts(frames.add(len - FRAME_SAMPLES), FRAME_SAMPLES)
+        };
+        let power = frame.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>()
+            / FRAME_SAMPLES as f64;
+        10.0 * (power + 1e-10).log10() > (floor_db + self.margin_db).max(self.min_speech_db)
+    }
+
+    /// Ends the held piece at the pause it ran into, as if it had not reached the longest length.
+    fn end_at_pause(&mut self) -> Option<FinalizedUtterance> {
+        let dropped = self.quiet_frames.saturating_sub(self.tail_frames) * FRAME_SAMPLES;
+        let mut utterance = self.flush()?;
+        utterance.samples.truncate(utterance.samples.len().saturating_sub(dropped));
+        utterance.end_sample = utterance.start_sample + utterance.samples.len() as u64;
+        utterance.reason = "silence".into();
+        Some(utterance)
     }
 
     pub fn flush(&mut self) -> Option<FinalizedUtterance> {
@@ -283,12 +389,21 @@ impl LiveSegmenter {
                 (&mut emitted as *mut Vec<FinalizedUtterance>).cast(),
             )
         };
-        let utterance = (rc == 1)
+        let rest = (rc == 1)
             .then(|| emitted.pop())
             .flatten()
             .map(|utterance| self.to_stream_position(utterance));
+        let utterance = match (self.held.take(), rest) {
+            (Some(mut held), Some(rest)) => {
+                held.extend(rest);
+                Some(held)
+            }
+            (held, rest) => held.or(rest),
+        };
         // A flush drops the unfinished 20 ms frame, so line both clocks up again.
         self.origin = self.next.saturating_sub(self.raw_segment_start());
+        self.frame_fill = 0;
+        self.quiet_frames = 0;
         utterance
     }
 
@@ -311,11 +426,18 @@ impl LiveSegmenter {
         if len < min_samples {
             return None;
         }
-        let samples = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-        let start_sample = u64::try_from(start.max(0)).unwrap_or(0) + self.origin;
+        let current = unsafe { std::slice::from_raw_parts(ptr, len) };
+        let mut start_sample = u64::try_from(start.max(0)).unwrap_or(0) + self.origin;
         let end_sample = start_sample.saturating_add(len as u64);
         // SAFETY: `self.ptr` is live and immutable during this call.
-        let version = unsafe { seg_version(self.ptr) } as i64;
+        let mut version = unsafe { seg_version(self.ptr) } as i64;
+        let mut samples = Vec::new();
+        if let Some(held) = &self.held {
+            samples.extend_from_slice(&held.samples);
+            start_sample = held.start_sample;
+            version += (held.samples.len() / FRAME_SAMPLES) as i64;
+        }
+        samples.extend_from_slice(current);
         Some((samples, start_sample, end_sample, version))
     }
 
@@ -502,6 +624,35 @@ fn same_word(a: &str, b: &str) -> bool {
 pub struct PartialStabilizer {
     last_hypothesis: String,
     shown: String,
+    /// Words already on screen when the utterance was split. The next hypothesis is the first one
+    /// without the finished words, and it does not hold these back again.
+    carried: usize,
+}
+
+/// The part of a live hypothesis that comes after `finished`, the final text of its first piece.
+///
+/// Both texts are decodes of the same speech, so this lines their words up and cuts after the
+/// words that need the fewest changes to become the finished ones. A tie goes to the cut nearest
+/// to the finished number of words.
+fn text_after<'a>(hypothesis: &'a str, finished: &str) -> &'a str {
+    let words = word_ranges(hypothesis);
+    let done = word_ranges(finished);
+    // Changes between the finished words so far and each number of leading hypothesis words.
+    let mut changes: Vec<usize> = (0..=words.len()).collect();
+    for (row, done_word) in done.iter().enumerate() {
+        let mut diagonal = changes[0];
+        changes[0] = row + 1;
+        for (column, word) in words.iter().enumerate() {
+            let same = same_word(&finished[done_word.clone()], &hypothesis[word.clone()]);
+            let replaced = diagonal + usize::from(!same);
+            diagonal = changes[column + 1];
+            changes[column + 1] = replaced.min(diagonal + 1).min(changes[column] + 1);
+        }
+    }
+    let cut = (0..=words.len())
+        .min_by_key(|&cut| (changes[cut], cut.abs_diff(done.len())))
+        .unwrap_or(0);
+    words.get(cut).map_or("", |word| &hypothesis[word.start..])
 }
 
 impl PartialStabilizer {
@@ -517,7 +668,8 @@ impl PartialStabilizer {
                 same_word(&self.last_hypothesis[before.clone()], &current[(*now).clone()])
             })
             .count();
-        let visible = words.len().saturating_sub(HELD_BACK_WORDS).max(agreed);
+        let carried = std::mem::take(&mut self.carried).min(words.len());
+        let visible = words.len().saturating_sub(HELD_BACK_WORDS).max(agreed).max(carried);
         if visible > 0 {
             self.shown = stabilize_partial(&self.shown, &current[..words[visible - 1].end]);
         }
@@ -525,10 +677,18 @@ impl PartialStabilizer {
         &self.shown
     }
 
+    /// Goes on after a split: drops the words of the `finished` piece and returns the ones that
+    /// stay on screen.
+    pub fn carry_over(&mut self, finished: &str) -> &str {
+        self.shown = text_after(&self.shown, finished).to_string();
+        self.last_hypothesis = text_after(&self.last_hypothesis, finished).to_string();
+        self.carried = word_ranges(&self.shown).len();
+        &self.shown
+    }
+
     /// Forgets the utterance, for use once it is finished.
     pub fn reset(&mut self) {
-        self.last_hypothesis.clear();
-        self.shown.clear();
+        *self = Self::default();
     }
 }
 
@@ -594,6 +754,131 @@ mod tests {
                 / u64::from(LIVE_SAMPLE_RATE);
             assert!(pause_ms >= 450, "a real pause leaves {pause_ms} ms");
         }
+    }
+
+    /// Speech with a short dip after every word, so a split has quiet places to choose from.
+    fn words(duration_ms: usize) -> Vec<f32> {
+        let mut speech = sine_wave(duration_ms, 380.0, 0.3);
+        for (i, sample) in speech.iter_mut().enumerate() {
+            if i % 6_400 >= 5_760 {
+                *sample *= 0.01;
+            }
+        }
+        speech
+    }
+
+    /// A room that gets quieter, so the quietest place is the newest one.
+    fn room(duration_ms: usize) -> Vec<f32> {
+        let mut noise = sine_wave(duration_ms, 200.0, 0.001);
+        let len = noise.len() as f32;
+        for (i, sample) in noise.iter_mut().enumerate() {
+            *sample *= 1.0 - 0.8 * i as f32 / len;
+        }
+        noise
+    }
+
+    /// Speech, a stop and speech again, as the lines the transcript shows: pieces less than
+    /// 100 ms apart are one line. Checks that every piece carries exactly its part of the stream.
+    fn lines_around_a_stop(
+        speech: &[f32],
+        gentle: bool,
+        before_ms: usize,
+        stop: &[f32],
+        chunk: usize,
+    ) -> Vec<(u64, u64)> {
+        let mut stream = speech[..before_ms * 16].to_vec();
+        stream.extend_from_slice(stop);
+        stream.extend_from_slice(&speech[..1_500 * 16]);
+        let mut seg = LiveSegmenter::new(LiveSegmenterParams::for_live(gentle)).unwrap();
+        let mut pieces: Vec<_> = stream.chunks(chunk).flat_map(|c| seg.feed(c).unwrap()).collect();
+        pieces.extend(seg.flush());
+        let mut lines: Vec<(u64, u64)> = Vec::new();
+        for piece in pieces {
+            let (start, end) = (piece.start_sample, piece.end_sample);
+            assert!(piece.samples == stream[start as usize..end as usize], "{start}..{end}");
+            match lines.last_mut() {
+                Some(line) if start < line.1 + 1_600 => {
+                    assert_eq!(start, line.1, "a line has no hole");
+                    line.1 = end;
+                }
+                _ => lines.push((start, end)),
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn a_pause_at_the_forced_split_starts_a_new_line() {
+        let speech = words(16_200);
+        for (gentle, longest_ms) in [(false, 16_000), (true, 12_000)] {
+            for pause_ms in [800, 900, 1_000, 1_200] {
+                for before_ms in (longest_ms - 2_000..=longest_ms + 200).step_by(90) {
+                    for stop in [silence(pause_ms), room(pause_ms)] {
+                        let lines = lines_around_a_stop(&speech, gentle, before_ms, &stop, 1_600);
+                        let case = format!("{pause_ms} ms after {before_ms} ms: {lines:?}");
+                        assert_eq!(lines.len(), 2, "{case}");
+                        let (stops, resumes) =
+                            (before_ms as u64 * 16, (before_ms + pause_ms) as u64 * 16);
+                        assert!((stops..=stops + 4_000).contains(&lines[0].1), "{case}");
+                        assert!(lines[1].0 <= resumes, "{case}");
+                        assert!(lines[1].0 - lines[0].1 >= 450 * 16, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_stop_at_the_forced_split_stays_on_the_line() {
+        let speech = words(16_200);
+        for (gentle, longest_ms) in [(false, 16_000), (true, 12_000)] {
+            for stop_ms in [0, 100, 300, 500, 640] {
+                for before_ms in (longest_ms - 2_000..=longest_ms + 200).step_by(90) {
+                    for stop in [silence(stop_ms), room(stop_ms)] {
+                        let lines = lines_around_a_stop(&speech, gentle, before_ms, &stop, 1_600);
+                        assert_eq!(lines.len(), 1, "{stop_ms} ms after {before_ms} ms: {lines:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_split_in_a_pause_does_not_depend_on_the_chunk_size() {
+        let speech = words(15_700);
+        let lines = |chunk| lines_around_a_stop(&speech, false, 15_700, &room(900), chunk);
+        let expected = lines(1_600);
+        for chunk in [1, 319, 320, 512, 1_920, 400_000] {
+            assert_eq!(lines(chunk), expected, "{chunk}");
+        }
+    }
+
+    #[test]
+    fn a_split_waits_for_the_end_of_a_stop() {
+        let mut seg = LiveSegmenter::new(LiveSegmenterParams::default()).unwrap();
+        assert!(seg.feed(&words(15_800)).unwrap().is_empty());
+        let (_, _, _, before) = seg.current_speech(1).expect("speech");
+        // Past the longest length, and it is still one utterance.
+        assert!(seg.feed(&silence(500)).unwrap().is_empty());
+        let (samples, start, end, version) = seg.current_speech(1).expect("speech");
+        assert_eq!((samples.len(), start, end), (16_300 * 16, 0, 16_300 * 16));
+        assert!(version > before);
+        // Stop finishes it as one piece.
+        let mut stopped = LiveSegmenter::new(LiveSegmenterParams::default()).unwrap();
+        stopped.feed(&words(15_800)).unwrap();
+        stopped.feed(&silence(500)).unwrap();
+        let last = stopped.flush().expect("speech");
+        assert_eq!((last.start_sample, last.end_sample), (0, 16_300 * 16));
+        assert!(stopped.flush().is_none());
+        // Missing audio longer than a pause finishes it too, and the next one starts in place.
+        let emitted = stopped.feed_at(20_000 * 16, &words(1_000)).unwrap();
+        assert!(emitted.is_empty());
+        assert_eq!(stopped.flush().expect("speech").start_sample, 20_000 * 16);
+        // Going on lets the split happen.
+        let emitted = seg.feed(&words(100)).unwrap();
+        assert_eq!(emitted.len(), 1);
+        assert!(emitted[0].is_split());
+        assert_eq!(seg.current_speech(1).expect("speech").1, emitted[0].end_sample);
     }
 
     #[test]
@@ -770,6 +1055,39 @@ mod tests {
         assert_eq!(partial.update("Eye"), "I think we should meet on Monday");
         partial.reset();
         assert_eq!(partial.update("Next one"), "");
+    }
+
+    #[test]
+    fn words_after_a_split_stay_on_screen() {
+        let mut partial = PartialStabilizer::default();
+        partial.update("That is the main reason why I think we");
+        partial.update("That is the main reason why I think we should");
+        assert_eq!(partial.shown, "That is the main reason why I think we");
+        // The finished text differs a little and has one word less in front.
+        assert_eq!(partial.carry_over("That's the main reason why"), "I think we");
+        // The first hypothesis of the rest shows at least as many words, also the revised ones.
+        assert_eq!(partial.update("I think we"), "I think we");
+        assert_eq!(partial.update("I think we should leave"), "I think we");
+        assert_eq!(partial.update("I think we should leave now"), "I think we should leave");
+
+        // Nothing was on screen past the split.
+        let mut partial = PartialStabilizer::default();
+        partial.update("Before the end of");
+        partial.update("Before the end of");
+        assert_eq!(partial.carry_over("Before the end of the week."), "");
+        assert_eq!(partial.update("So that"), "");
+    }
+
+    #[test]
+    fn the_rest_of_a_hypothesis_follows_its_finished_words() {
+        assert_eq!(text_after("one two three four", "One, two."), "three four");
+        assert_eq!(text_after("one two three four", ""), "one two three four");
+        assert_eq!(text_after("", "one"), "");
+        // Repeated words: the nearest place to the finished length wins.
+        assert_eq!(text_after("no no no no yes", "no no no"), "no yes");
+        // No word matches: the length decides.
+        assert_eq!(text_after("a b c d", "x y"), "c d");
+        assert_eq!(text_after("今日は晴れです", "今日は"), "晴れです");
     }
 
     #[test]
