@@ -232,8 +232,7 @@ describe("paths that sign a bots-service call refuse an address being erased", (
     const w = world();
     let passes = 0;
     const history = {
-      owners: async () => { passes++; return [address]; },
-      siblings: async () => [{ address, key: SIBLING }],
+      listGrants: async () => { passes++; return { owners: [address], siblings: [{ address, key: SIBLING }] }; },
     } as unknown as BotHistory;
     const bot = { key: SIBLING, name: "Research", shape: "pebble", colour: "blue", environment: "private", state: "active", createdAt: "2026-11-01T00:00:00.000Z" };
     const registry = { read: async () => ({ bots: [bot], deleted: [] }), oweRevoke: async () => "owed" as const };
@@ -259,8 +258,7 @@ describe("paths that sign a bots-service call refuse an address being erased", (
     const w = world();
     // The list is read once; the erase starts and finishes before the pass reaches the address.
     const history = {
-      owners: async () => { w.erasedAt.set(address.toLowerCase(), Date.now() + 1); return [address]; },
-      siblings: async () => [],
+      listGrants: async () => { w.erasedAt.set(address.toLowerCase(), Date.now() + 1); return { owners: [address], siblings: [] }; },
     } as unknown as BotHistory;
     const drain = startBotHistoryDrain(history, w.config);
     try {

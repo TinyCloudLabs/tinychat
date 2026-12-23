@@ -125,7 +125,7 @@ test("the drain tags an existing Main grant once and can then apply a confirmed 
   const permission = { cid: "legacy-grant", revision: 0, validUntil: Date.now() + 4 * GRANT_RESEND_MS };
   let revoked = false;
   const history = {
-    owners: async () => [address],
+    listGrants: async () => ({ owners: [address], siblings: [] }),
     grantPermission: async () => {
       if (revoked) throw new HistoryPermissionRevoked(permission);
       return permission;

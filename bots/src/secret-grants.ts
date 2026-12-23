@@ -275,6 +275,94 @@ export async function verifiedGrant(checked: CheckedApprovalResult, expected: { 
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
+/** Backoff schedule for pending secret approval polling: 5s -> 10s -> 30s (capped), reset immediately on change. */
+export const SECRET_POLL_BACKOFF_MS = [5_000, 10_000, 30_000] as const;
+
+export interface SecretPollTimer {
+  unref?(): unknown;
+}
+
+export interface SecretPollLoopOptions {
+  intervalsMs?: readonly number[];
+  setTimer?: (callback: () => void, ms: number) => SecretPollTimer;
+  clearTimer?: (handle: SecretPollTimer) => void;
+}
+
+export interface SecretPollLoop {
+  reset(): void;
+  stop(): void;
+  currentDelayMs(): number;
+}
+
+/**
+ * Schedules `grants.poll()` with capped exponential backoff (`5s -> 10s -> 30s`).
+ * Any state transition reported by `grants.onChange()` (new ask, resolution, decline,
+ * expiry, end, or removal) resets the delay immediately back to the first interval.
+ */
+export function startSecretPollLoop(
+  grants: Pick<SecretGrants, "poll" | "onChange">,
+  options: SecretPollLoopOptions = {},
+): SecretPollLoop {
+  const intervals = options.intervalsMs && options.intervalsMs.length > 0 ? options.intervalsMs : SECRET_POLL_BACKOFF_MS;
+  const setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
+  const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  let step = 0;
+  let running = false;
+  let stopped = false;
+  let changedDuringTick = false;
+  let timer: SecretPollTimer | undefined;
+
+  const schedule = (delayMs: number) => {
+    if (timer !== undefined) clearTimer(timer);
+    if (stopped) { timer = undefined; return; }
+    timer = setTimer(() => { void tick(); }, delayMs);
+    timer.unref?.();
+  };
+
+  const reset = () => {
+    if (stopped) return;
+    step = 0;
+    if (running) {
+      changedDuringTick = true;
+      return;
+    }
+    schedule(intervals[0]!);
+  };
+
+  const tick = async () => {
+    if (stopped || running) return;
+    running = true;
+    changedDuringTick = false;
+    timer = undefined;
+    try {
+      await grants.poll();
+    } catch {
+      // Guard both synchronous throws and rejected promises so the loop stays scheduled.
+    } finally {
+      running = false;
+      if (!stopped) {
+        step = changedDuringTick ? 0 : Math.min(step + 1, intervals.length - 1);
+        schedule(intervals[step]!);
+      }
+    }
+  };
+
+  const unsubscribe = grants.onChange(reset);
+  schedule(intervals[0]!);
+
+  return {
+    reset,
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      unsubscribe();
+      if (timer !== undefined) clearTimer(timer);
+      timer = undefined;
+    },
+    currentDelayMs: () => intervals[step]!,
+  };
+}
+
 export class SecretGrants {
   readonly #records = new Map<string, GrantRecord>();
   readonly #store: GrantStore;
@@ -289,7 +377,18 @@ export class SecretGrants {
   readonly #calling = new Set<string>();
   /** In-memory redactors for secrets already read during this process; never triggers a vault fetch/decrypt. */
   readonly #redactors = new Map<string, Map<string, Redactor>>();
+  readonly #changeListeners = new Set<() => void>();
   #polling = false;
+
+  /** Notified whenever a request is created, resolves, settles, or is removed. */
+  onChange(listener: () => void): () => void {
+    this.#changeListeners.add(listener);
+    return () => { this.#changeListeners.delete(listener); };
+  }
+
+  #notifyChange(): void {
+    for (const listener of this.#changeListeners) listener();
+  }
 
   constructor(deps: SecretGrantDeps) {
     this.#store = deps.store;
@@ -365,6 +464,7 @@ export class SecretGrants {
       return { refused: "unavailable" };
     }
     this.#records.set(id, record);
+    this.#notifyChange();
     return { approveUrl: created.link, expiresAt: new Date(linkExpiresAt).toISOString() };
   }
 
@@ -404,6 +504,7 @@ export class SecretGrants {
     this.#records.delete(id);
     this.#reader.forget(id);
     this.#forgetRedactor(botId, id);
+    this.#notifyChange();
     return true;
   }
 
@@ -574,6 +675,7 @@ export class SecretGrants {
     this.#reader.forget(id);
     this.#forgetRedactor(record.botId, id);
     this.#save(id, record);
+    this.#notifyChange();
   }
 
   /**
@@ -593,6 +695,7 @@ export class SecretGrants {
     const found = await this.#links.discoverApprovalResult(state);
     keys.grantKeyProof = true;
     this.#save(id, record); // lost only costs one more refused poll after a restart
+    this.#notifyChange();
     return found;
   }
 
@@ -633,6 +736,7 @@ export class SecretGrants {
       keys.session = undefined;
       return;
     }
+    this.#notifyChange();
     await this.#links.ackApprovalResult(state, resultRef, keys.ackId).catch(() => undefined); // OpenKey drops it in 10 minutes anyway
   }
 }

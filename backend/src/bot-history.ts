@@ -26,6 +26,16 @@ export const HISTORY_PREFIX = "xyz.tinycloud.tinychat/threads/bots/v1/";
 export const HISTORY_DOMAIN = "tinychat.bot-history.storage/v1\n";
 /** Where the backend keeps each bot's history grant, in its own space. */
 export const BOT_HISTORY_GRANT_KEY_PREFIX = "bot-history/grants/";
+/**
+ * Short TTL for cached grant key listings. Local accept/forget invalidate immediately.
+ * Account erase removes Main's grant key via EraseKv after closing sibling bots while keeping
+ * the address gated for the 60-minute settle window (SETTLE_DELAY_MS), well beyond this 60s TTL.
+ */
+export const GRANT_KEYS_CACHE_TTL_MS = 60_000;
+export interface BotHistoryGrantList {
+  owners: string[];
+  siblings: Array<{ address: string; key: string }>;
+}
 export const historyHash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const historyOwner = (address: string) => `did:pkh:eip155:1:${address.toLowerCase()}`;
 /** How a bot other than Main is named: 32 hex characters chosen by the backend. Checked before it enters any id, path or storage key. */
@@ -122,15 +132,25 @@ export class BotHistory {
   readonly #account;
   readonly #trustedNodeIdsOverride?: () => Promise<readonly string[]>;
   #cachedHostNodeId?: { nodeId: string; expiresAt: number };
+  readonly #grantKeysCacheTtlMs: number;
+  #grantKeysCache?: { keys: string[]; until: number };
+  #grantKeysInFlight?: { gen: number; promise: Promise<string[]> };
+  #grantKeysGeneration = 0;
   constructor(
     readonly node: TinyCloudNode,
     privateKey: `0x${string}`,
     readonly host: string,
-    options?: { trustedNodeIds?: () => Promise<readonly string[]> },
+    options?: { trustedNodeIds?: () => Promise<readonly string[]>; grantKeysCacheTtlMs?: number },
   ) {
     this.#key = Buffer.from(hkdfSync("sha256", Buffer.from(privateKey.slice(2), "hex"), Buffer.alloc(0), "tinychat.bot-history.grants/v1", 32));
     this.#account = privateKeyToAccount(privateKey);
     this.#trustedNodeIdsOverride = options?.trustedNodeIds;
+    this.#grantKeysCacheTtlMs = options?.grantKeysCacheTtlMs ?? GRANT_KEYS_CACHE_TTL_MS;
+  }
+  #invalidateGrantKeys(): void {
+    this.#grantKeysCache = undefined;
+    this.#grantKeysInFlight = undefined;
+    this.#grantKeysGeneration++;
   }
   async #trustedNodeIds(): Promise<readonly string[] | undefined> {
     if (this.#trustedNodeIdsOverride) return await this.#trustedNodeIdsOverride();
@@ -214,7 +234,7 @@ export class BotHistory {
       const initial = { cid: grant.cid, revision: 1, validUntil };
       const seal = (revision: number) => this.#seal({ ...record, expiresAt: validUntil, revision }, key);
       const inserted = await this.node.kv.put(key, seal(initial.revision), { ifNoneMatch: "*" });
-      if (inserted.ok) return { active: initial };
+      if (inserted.ok) { this.#invalidateGrantKeys(); return { active: initial }; }
       if (inserted.error.code !== "KV_PRECONDITION_FAILED") assertKvResult(inserted);
 
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -229,6 +249,7 @@ export class BotHistory {
         const revision = priorRevision + 1;
         const written = await this.node.kv.put(key, seal(revision), { ifMatch: etag });
         if (written.ok) {
+          this.#invalidateGrantKeys();
           const replaced = priorCid !== undefined && prior.expiresAt !== undefined
             ? { cid: priorCid, revision: priorRevision, validUntil: prior.expiresAt } : undefined;
           return { active: { cid: grant.cid, revision, validUntil }, replaced };
@@ -259,28 +280,60 @@ export class BotHistory {
       return permission;
     } catch (error) { if (error instanceof HistoryPermissionExpired) return undefined; throw error; }
   }
-  /** Every stored grant's key, page by page. A listing that ends without a cursor while truncated is refused. */
-  async #grantKeys(): Promise<string[]> {
-    const keys: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const result = resultData(await withSessionRefresh(this.node, async () => assertKvResult(await this.node.kv.list({ prefix: BOT_HISTORY_GRANT_KEY_PREFIX, cursor }))));
-      keys.push(...result.keys);
-      cursor = result.nextCursor;
-      if (result.truncated && !cursor) throw new Error("history_owner_pagination_unavailable");
-    } while (cursor);
-    return keys;
+  /**
+   * Every stored grant's key, page by page, with short TTL caching and single-flight coalescing.
+   * A listing that ends without a cursor while truncated is refused.
+   */
+  async listKeys(): Promise<string[]> {
+    const now = Date.now();
+    if (this.#grantKeysCache && this.#grantKeysCache.until > now) {
+      return [...this.#grantKeysCache.keys];
+    }
+    const gen = this.#grantKeysGeneration;
+    if (this.#grantKeysInFlight && this.#grantKeysInFlight.gen === gen) {
+      return [...(await this.#grantKeysInFlight.promise)];
+    }
+    const promise = (async () => {
+      const keys: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const result = resultData(await withSessionRefresh(this.node, async () => assertKvResult(await this.node.kv.list({ prefix: BOT_HISTORY_GRANT_KEY_PREFIX, cursor }))));
+        keys.push(...result.keys);
+        cursor = result.nextCursor;
+        if (result.truncated && !cursor) throw new Error("history_owner_pagination_unavailable");
+      } while (cursor);
+      if (this.#grantKeysGeneration === gen && this.#grantKeysCacheTtlMs > 0) {
+        this.#grantKeysCache = { keys, until: Date.now() + this.#grantKeysCacheTtlMs };
+      }
+      return keys;
+    })();
+    this.#grantKeysInFlight = { gen, promise };
+    try {
+      return [...(await promise)];
+    } finally {
+      if (this.#grantKeysInFlight?.promise === promise) this.#grantKeysInFlight = undefined;
+    }
+  }
+  /** Owners (Main) and sibling bot grants from a single shared listing pass. */
+  async listGrants(): Promise<BotHistoryGrantList> {
+    const keys = await this.listKeys();
+    const owners: string[] = [];
+    const siblings: Array<{ address: string; key: string }> = [];
+    for (const key of keys) {
+      const ownerMatch = /(?:^|\/)grants\/(0x[a-f0-9]{40})$/.exec(key);
+      if (ownerMatch) { owners.push(ownerMatch[1]!); continue; }
+      const siblingMatch = /(?:^|\/)grants\/(0x[a-f0-9]{40})\/([0-9a-f]{32})$/.exec(key);
+      if (siblingMatch) siblings.push({ address: siblingMatch[1]!, key: siblingMatch[2]! });
+    }
+    return { owners, siblings };
   }
   /** Owners with a stored grant for Main: the address alone, nothing after it. */
   async owners(): Promise<string[]> {
-    return (await this.#grantKeys()).map(key => /(?:^|\/)grants\/(0x[a-f0-9]{40})$/.exec(key)?.[1]).filter((key): key is string => !!key);
+    return (await this.listGrants()).owners;
   }
   /** Stored grants of bots other than Main: the address and exactly one 32 hex key after it, nothing else. */
   async siblings(): Promise<Array<{ address: string; key: string }>> {
-    return (await this.#grantKeys()).flatMap(key => {
-      const match = /(?:^|\/)grants\/(0x[a-f0-9]{40})\/([0-9a-f]{32})$/.exec(key);
-      return match ? [{ address: match[1]!, key: match[2]! }] : [];
-    });
+    return (await this.listGrants()).siblings;
   }
   /**
    * The delegation id of a bot's stored grant, so it can be revoked when the bot is deleted. Undefined when nothing is
@@ -309,6 +362,7 @@ export class BotHistory {
       const result = await this.node.kv.delete(key);
       if (!isKvMissingKeyResult(result, key)) assertKvResult(result);
     });
+    this.#invalidateGrantKeys();
   }
   /** Revokes a delegation at the node. */
   async revoke(cid: string): Promise<void> {
@@ -427,7 +481,13 @@ export class BotHistory {
         // leaves the same envelope available for retry.
         await stage({ seq: batch.seq, challenge: batch.challenge, batchHash, envelope });
       }
-      checkedArchiveResult(await access.kv.put(path, envelope, { ifNoneMatch: "*", prefix: "" }), permission);
+      const written = resultData(checkedArchiveResult(await access.kv.put(path, envelope, { ifNoneMatch: "*", prefix: "" }), permission));
+      // Rely directly on the create-only put() outcome and returned ETag/version (when present)
+      // instead of issuing a redundant post-put kv.get readback.
+      const putHeaders = isObject(written) && isObject(written.headers) ? written.headers : undefined;
+      if (putHeaders?.etag !== undefined && (typeof putHeaders.etag !== "string" || putHeaders.etag.trim() === "")) {
+        throw new Error("history_integrity_failure");
+      }
     } else {
       const committed = resultData(before).data;
       // An owner may have resealed the committed v1 between its put and receipt.
@@ -439,8 +499,6 @@ export class BotHistory {
     }
     if (!envelope) throw new Error("history_integrity_failure");
     const ciphertextHash = historyHash(JSON.stringify(envelope));
-    const readback = resultData(checkedArchiveResult(await access.kv.get(path, { prefix: "" }), permission));
-    if (historyHash(JSON.stringify(readback.data)) !== ciphertextHash) throw new Error("history_integrity_failure");
     const body = historyReceiptBody(owner, batch, grant.spaceId, this.host, ciphertextHash, sibling ? { key: sibling, path } : undefined);
     const signature = await this.#account.signMessage({ message: HISTORY_DOMAIN + JSON.stringify(body) });
     return { body, signature };
