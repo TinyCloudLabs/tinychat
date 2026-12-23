@@ -233,6 +233,37 @@ tests:
               assert_eq!(.upstream_status, 503)
               assert_eq!(.duration_ms, 3371)
               assert_eq!(.level, "error")
+  - name: "recording removal line ships code, reason and upstream status only"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "[transcriber] purge_unconfirmed code=provider_unavailable reason=provider_row_unlinked upstream_status=503 attempts=6 pending_since_ms=21600000", "level": 3, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.event, "backend_log_error")
+              assert_eq!(.component, "transcriber")
+              assert_eq!(.code, "provider_unavailable")
+              assert_eq!(.reason, "provider_row_unlinked")
+              assert_eq!(.upstream_status, 503)
+              assert_eq!(keys(.), ["code", "component", "event", "level", "reason", "svc", "ts", "upstream_status"])
+  - name: "recording removal line keeps the longest reason"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "[transcriber] purge_unconfirmed code=provider_unavailable reason=object_store_unavailable upstream_status=503 attempts=6 pending_since_ms=21600000", "level": 3, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.code, "provider_unavailable")
+              assert_eq!(.reason, "object_store_unavailable")
+              assert_eq!(.upstream_status, 503)
   - name: "off-shape duration is dropped"
     inputs:
       - insert_at: redact
