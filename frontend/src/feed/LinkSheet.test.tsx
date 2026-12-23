@@ -84,6 +84,14 @@ test("cmd-click and middle click keep the browser's new tab and open no sheet", 
   expect(sheet()).toBeNull();
 });
 
+// TC-4817: a TinyCloud Secrets link opens in a new tab.
+test("a TinyCloud Secrets link opens in a new tab and opens no sheet", async () => {
+  const link = await mount("https://secrets.tinycloud.xyz/request?name=FOO");
+  expect((await click(link)).defaultPrevented).toBe(false);
+  expect(sheet()).toBeNull();
+  expect([link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")]).toEqual(["https://secrets.tinycloud.xyz/request?name=FOO", "_blank", "noopener noreferrer"]);
+});
+
 test("a mailto link stays a plain link", async () => {
   const link = await mount("mailto:sam@example.com");
   expect((await click(link)).defaultPrevented).toBe(false);

@@ -1,8 +1,9 @@
 // Links in the Feed open inside the app (TC-3404). A plain tap or click
 // on an http(s) link to another site opens it over the Feed: on the phone app in the system's in-app browser
 // (Capacitor Browser: a Safari view on iOS, a Custom Tab on Android), on desktop in an embedded child WebView
-// inside LinkSheet (or the system browser on Cmd+click, sheet=false, or passkey/account domains), and on the
-// web in LinkSheet (live sandboxed frame or authenticated reader preview for frame-blocking sites).
+// inside LinkSheet (or the system browser on Cmd+click, sheet=false, or passkey, account and TinyCloud Secrets
+// domains), and on the web in LinkSheet (live sandboxed frame or authenticated reader preview for frame-blocking
+// sites) or, for those same domains, a new tab.
 // Everything else keeps the plain link: other modified or middle clicks, mailto: and other schemes, links to this
 // app's own origin, and any screen without a sheet mounted.
 import { useEffect, useSyncExternalStore } from "react";
@@ -56,15 +57,19 @@ export function inAppTarget(href: string, here: string = window.location.href): 
   return url.href;
 }
 
-/** Domains whose WebAuthn passkey or account flows require a real browser tab rather than in-app framing or child WebViews. */
-const PASSKEY_DOMAINS: readonly string[] = ["openkey.so", "account.tinycloud.xyz"];
+/**
+ * Domains that open in a real browser tab rather than in-app framing or child WebViews: WebAuthn passkey and account
+ * flows, and TinyCloud Secrets (TC-4817). Subdomains are included. Kept equal to `PASSKEY_DOMAINS` in
+ * desktop/src-tauri/src/in_app_webview.rs.
+ */
+const PASSKEY_DOMAINS: readonly string[] = ["openkey.so", "account.tinycloud.xyz", "secrets.tinycloud.xyz"];
 
 /** The host a person recognises: the address's host without a leading www. */
 export function displayHost(url: string): string {
   return new URL(url).hostname.replace(/^www\./, "");
 }
 
-/** True for passkey/account domains that require a full system browser tab. */
+/** True for passkey, account and TinyCloud Secrets domains, which open in a full browser tab. */
 export function isPasskeyDomain(url: string): boolean {
   try {
     const host = displayHost(url);

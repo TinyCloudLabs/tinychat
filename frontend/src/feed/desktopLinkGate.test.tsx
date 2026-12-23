@@ -123,3 +123,35 @@ test("web: a plain link click still opens the sandboxed frame in the sheet", asy
   expect(sheet.querySelector("iframe")?.getAttribute("src")).toBe("https://example.org/post");
   expect(sheet.querySelector("[data-tauri-child-webview]")).toBeNull();
 });
+
+// TC-4817: a TinyCloud Secrets link opens in the system browser on desktop.
+test("desktop: a TinyCloud Secrets link opens in the system browser, not in the sheet", async () => {
+  setupDom();
+  const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = () => bounds;
+  const invoke = mock(async (_cmd: string, _args?: Record<string, unknown>) => null);
+  (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+
+  try {
+    await act(async () => root!.render(
+      <>
+        <FeedLink href="https://secrets.tinycloud.xyz/request?name=FOO">Add the key</FeedLink>
+        <LinkSheetHost />
+      </>,
+    ));
+    await settle();
+
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    await act(async () => { document.querySelector("a")!.dispatchEvent(click); });
+    await settle();
+
+    expect(click.defaultPrevented).toBe(true);
+    expect(document.querySelector("[data-link-sheet]")).toBeNull();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "in_app_webview_open")).toEqual([]);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "plugin:opener|open_url")).toEqual([
+      ["plugin:opener|open_url", { url: "https://secrets.tinycloud.xyz/request?name=FOO" }],
+    ]);
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = origGetRect;
+  }
+});
