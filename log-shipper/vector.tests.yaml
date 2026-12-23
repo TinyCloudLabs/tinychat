@@ -1599,3 +1599,48 @@ tests:
         source: |
           . = {"message": "{\"event\":\"transcriber_purge_summary\",\"pending\":5,\"same_as_last\":6,\"refused_row_mismatch\":3,\"refused_other\":1,\"untried\":1,\"oldest_try_age_s\":3542,\"gone\":2,\"left_unconfirmed\":1,\"unreadable\":1}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
     no_outputs_from: [allowlist]
+  - name: "bot history key wait ships its count only, in its own lane and outside other_count"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"bot_history_key_waiting\",\"count\":3,\"address\":\"0xa1a1a10000000000000000000000000000000fed\",\"key\":\"KEY-CANARY\"}", "level": 3, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: history_key_cap
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.event, "bot_history_key_waiting")
+              assert_eq!(.count, 3)
+              assert_eq!(.level, "warn")
+              assert_eq!(.svc, "backend")
+              assert_eq!(length(keys(.)), 5)
+      - extract_from: diagnostic_counts
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.other_count, 0)
+    no_outputs_from: [other_cap, request_routine_cap, request_problem_cap]
+  - name: "bot history key wait with a count that is missing, not a whole number or out of range is dropped"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"bot_history_key_waiting\"}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"bot_history_key_waiting\",\"count\":\"3\"}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"bot_history_key_waiting\",\"count\":1.5}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"bot_history_key_waiting\",\"count\":-1}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"bot_history_key_waiting\",\"count\":1001}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    no_outputs_from: [allowlist]

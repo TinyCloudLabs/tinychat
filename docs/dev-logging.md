@@ -204,7 +204,9 @@ provider refusal can be read without public Phala logs. Same pattern as tinyclou
   the two retention-sweep events (`retention_sweep_stalled`, `alert:true`, with `indexes_unreadable`, `errors`, `overdue_rows` and
   `consecutive_passes` counts only: the content sweep has failed for about 30 minutes or a row is over an hour past its 14-day
   deadline, repeated at most every 30 minutes; `retention_sweep_recovered` once it clears; event names stay under 32 characters
-  or the redaction transform rewrites them), the `transcriber_purge_summary` counts (below), the per-request `tinychat_request` record (TC-2537) and the
+  or the redaction transform rewrites them), the `transcriber_purge_summary` counts (below),
+  `bot_history_key_waiting` (`warn`, `count` 0 to 1000 only: bots tried in one history pass that had no usable key; retries back
+  off, so it is not a total; in its own lane of 10 per minute and outside `other_count`), the per-request `tinychat_request` record (TC-2537) and the
   `trustbot_read_settled` record for each owner-read attempt (TC-4423, below).
   Everything else is dropped, not redacted: free text, stack frames, lines over 2048 characters.
   A redaction transform (DIDs, `0x` addresses, JWTs, bearer tokens, URLs, emails, long base64) runs first as a second

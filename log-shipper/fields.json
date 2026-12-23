@@ -131,6 +131,7 @@
         "assemblyai_worker_heartbeat",
         "retention_sweep_stalled",
         "retention_sweep_recovered",
+        "bot_history_key_waiting",
         "transcriber_purge_summary",
         "tinychat_request",
         "agent_chat_budget_preflight",

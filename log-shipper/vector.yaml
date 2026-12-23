@@ -276,6 +276,12 @@ transforms:
           if purge_same_as_last < -1 || purge_same_as_last > purge_pending || purge_oldest_try_age_s < -1 || purge_oldest_try_age_s > 31536000 { abort }
           if purge_refused_row_mismatch + purge_refused_other + purge_untried != purge_pending { abort }
           out = {"svc": "backend", "event": name, "level": "info", "ts": ts, "pending": purge_pending, "same_as_last": purge_same_as_last, "refused_row_mismatch": purge_refused_row_mismatch, "refused_other": purge_refused_other, "untried": purge_untried, "oldest_try_age_s": purge_oldest_try_age_s, "gone": purge_gone, "left_unconfirmed": purge_left_unconfirmed, "unreadable": purge_unreadable}
+        } else if name == "bot_history_key_waiting" {
+          # A count only: no bot or address is a field.
+          if !is_integer(j.count) { abort }
+          count = int(j.count) ?? -1
+          if count < 0 || count > 1000 { abort }
+          out = {"svc": "backend", "event": name, "level": "warn", "ts": ts, "count": count}
         } else if name == "assemblyai_worker_heartbeat" {
           if !is_integer(j.pending_jobs) || !is_integer(j.delayed_jobs) || !is_integer(j.consecutive_failed_jobs) { abort }
           if !(is_integer(j.oldest_pending_age_s) || is_float(j.oldest_pending_age_s)) { abort }
@@ -419,6 +425,7 @@ transforms:
       calendar_scan: '.event == "calendar_autojoin_scan"'
       calendar_state: '.event == "calendar_autojoin_connection" || .event == "calendar_autojoin_tick"'
       trustbot_read: '.event == "trustbot_read_settled"'
+      history_key: '.event == "bot_history_key_waiting"'
       purge_summary: '.event == "transcriber_purge_summary"'
   lane_cap:
     type: throttle
@@ -455,6 +462,12 @@ transforms:
     inputs: [diagnostic_split.trustbot_read]
     threshold: 120
     window_secs: 60
+  # Can be written every 10 seconds, so it has its own lane and cannot use up the shared one.
+  history_key_cap:
+    type: throttle
+    inputs: [diagnostic_split.history_key]
+    threshold: 10
+    window_secs: 60
   # At most one line a minute is written, so this cap never drops one and other events cannot crowd it out.
   purge_summary_cap:
     type: throttle
@@ -480,7 +493,7 @@ transforms:
       lag = calendar && .phase == "dispatch_lag_status"
       typed_calendar = includes(["calendar_autojoin_tick", "calendar_autojoin_scan", "calendar_autojoin_decision", "calendar_autojoin_connection"], .event)
       typed_read = .event == "trustbot_read_settled"
-      own_lane = .event == "transcriber_purge_summary"
+      own_lane = includes(["transcriber_purge_summary", "bot_history_key_waiting"], .event)
       other = !(slow || timeout || tick || tenant || due || lag || typed_calendar || typed_read || own_lane)
       slow_count = if slow { 1 } else { 0 }
       timeout_count = if timeout { 1 } else { 0 }
@@ -533,7 +546,7 @@ transforms:
 sinks:
   betterstack:
     type: http
-    inputs: [request_problem_cap, request_routine_cap, request_chat_cap, budget_preflight_cap, turn_settled_cap, lane_cap, calendar_cap, calendar_decision_cap, calendar_invite_cap, calendar_scan_cap, calendar_state_cap, trustbot_read_cap, purge_summary_cap, other_cap, diagnostic_summary_cap]
+    inputs: [request_problem_cap, request_routine_cap, request_chat_cap, budget_preflight_cap, turn_settled_cap, lane_cap, calendar_cap, calendar_decision_cap, calendar_invite_cap, calendar_scan_cap, calendar_state_cap, trustbot_read_cap, purge_summary_cap, history_key_cap, other_cap, diagnostic_summary_cap]
     method: post
     uri: "https://s2795438.us-west-2a.betterstackdata.com/"
     encoding: { codec: json }
