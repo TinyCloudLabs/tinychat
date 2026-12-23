@@ -884,8 +884,12 @@ pub async fn recorder_start(
     }
     app.state::<Engine>().0.lock().layout = layout;
     super::live_transcript::begin_recording(&app, &id, &segment_id, &live);
+    if let Some((spec, model_dir)) = live.tstt_target.clone() {
+        super::tstt_live::start_segment(&app, &segment_id, spec, model_dir, system_audio);
+    }
     let result = start_segment(&app, &segment_id, Some(input), &live).await;
     let cleanup = if result.is_err() {
+        super::tstt_live::stop_segment(&app, false).await;
         super::live_transcript::clear(&app).await;
         journal::clear(&app)
     } else {
@@ -1292,9 +1296,11 @@ pub async fn recorder_pause(app: tauri::AppHandle) -> Result<CaptureStatus, Stri
         )
     };
     if let Err(stall) = end_segment(&app, &segment_id, elapsed).await {
+        super::tstt_live::stop_segment(&app, false).await;
         super::live_transcript::finish_recording(&app).await;
         return Err(stall_stop(&app, stop_at, stall, None));
     }
+    super::tstt_live::stop_segment(&app, true).await;
     super::live_transcript::pause_segment(&app).await;
     let handle = app.clone();
     let import_id = id.clone();
@@ -1435,8 +1441,12 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
         return Err(error);
     }
     super::live_transcript::resume_segment(&app, &segment_id, previous.recorded_ms, &live);
+    if let Some((spec, model_dir)) = live.tstt_target.clone() {
+        super::tstt_live::start_segment(&app, &segment_id, spec, model_dir, segment_enabled);
+    }
     let result = start_segment(&app, &segment_id, Some(input), &live).await;
     let cleanup = if result.is_err() {
+        super::tstt_live::stop_segment(&app, false).await;
         super::live_transcript::pause_segment(&app).await;
         journal::save(&app, &previous)
     } else {
@@ -1530,6 +1540,7 @@ pub async fn recorder_stop(app: tauri::AppHandle) -> Result<CaptureStatus, Strin
         state.last_stop_reason = status.reason;
         status
     };
+    super::tstt_live::stop_segment(&app, true).await;
     super::live_transcript::finish_recording(&app).await;
     emit_status(&app);
     Ok(status)
@@ -1777,6 +1788,7 @@ pub async fn recorder_stop_durable(app: tauri::AppHandle) -> Result<CaptureStatu
     };
     tracing::info!(target: "exo_dev::recorder", kind = "pipeline", source_id = %id,
         operation = "recorder", phase = "source_durable");
+    super::tstt_live::stop_segment(&app, true).await;
     super::live_transcript::finish_recording(&app).await;
     emit_status(&app);
     Ok(status)
@@ -1928,6 +1940,7 @@ pub async fn recorder_discard_durable(
         status.discard_cleanup_pending = !state.pending_discard_cleanup.is_empty();
         status
     };
+    super::tstt_live::stop_segment(&app, false).await;
     super::live_transcript::clear(&app).await;
     schedule_pending_discard_cleanup(&app);
     emit_status(&app);

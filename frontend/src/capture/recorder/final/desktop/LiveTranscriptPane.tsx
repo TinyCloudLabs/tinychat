@@ -6,8 +6,20 @@ import {
   formatLiveTranscriptCopy,
   formatTranscriptTimestamp,
   speakerLabelForChannel,
+  type LiveChannel,
   type LiveTranscriptSnapshot,
 } from "./useLiveTranscript";
+
+const CONTINUATION_GAP_MS = 30_000;
+
+export function isContinuationLine(
+  prevChannel: LiveChannel,
+  prevEndMs: number,
+  nextChannel: LiveChannel,
+  nextStartMs: number,
+): boolean {
+  return prevChannel === nextChannel && nextStartMs - prevEndMs < CONTINUATION_GAP_MS;
+}
 
 function SearchIcon() {
   return (
@@ -233,45 +245,75 @@ export function LiveTranscriptPane({
               </div>
             ) : (
               <div className="nv-tr-feed">
-                {filteredSegments.map((seg) => (
-                  <article
-                    key={seg.id}
-                    className="nv-tr-row"
-                    data-channel={seg.channel}
-                  >
-                    <div className="nv-tr-meta">
-                      <span className="nv-tr-speaker">
-                        {speakerLabelForChannel(seg.channel)}
-                      </span>
-                      <time className="nv-tr-time">
-                        {formatTranscriptTimestamp(seg.startMs)}
-                      </time>
-                    </div>
-                    <div className="nv-tr-bubble">{seg.text}</div>
-                  </article>
-                ))}
+                {filteredSegments.map((seg, idx) => {
+                  const prev = idx > 0 ? filteredSegments[idx - 1] : null;
+                  const continuation =
+                    prev !== null &&
+                    isContinuationLine(prev.channel, prev.endMs, seg.channel, seg.startMs);
+                  return (
+                    <article
+                      key={seg.id}
+                      className="nv-tr-row"
+                      data-channel={seg.channel}
+                      data-continuation={continuation ? "true" : undefined}
+                    >
+                      <div className={continuation ? "nv-tr-meta nv-tr-meta-cont" : "nv-tr-meta"}>
+                        {!continuation && (
+                          <span className="nv-tr-speaker">
+                            {speakerLabelForChannel(seg.channel)}
+                          </span>
+                        )}
+                        <time className="nv-tr-time">
+                          {formatTranscriptTimestamp(seg.startMs)}
+                        </time>
+                      </div>
+                      <div className="nv-tr-bubble">{seg.text}</div>
+                    </article>
+                  );
+                })}
 
-                {activePartials.map((partial, idx) => (
-                  <article
-                    key={`partial-${partial.channel}-${idx}`}
-                    className="nv-tr-row"
-                    data-channel={partial.channel}
-                    data-partial="true"
-                  >
-                    <div className="nv-tr-meta">
-                      <span className="nv-tr-speaker">
-                        {speakerLabelForChannel(partial.channel)}
-                      </span>
-                      <time className="nv-tr-time">
-                        {formatTranscriptTimestamp(partial.startMs)}
-                      </time>
-                      <span className="nv-tr-dots" aria-hidden="true">
-                        •••
-                      </span>
-                    </div>
-                    <div className="nv-tr-bubble">{partial.text}</div>
-                  </article>
-                ))}
+                {activePartials.map((partial, idx) => {
+                  const prevSeg = idx === 0 ? filteredSegments.at(-1) ?? null : null;
+                  const prevPartial = idx > 0 ? activePartials[idx - 1] ?? null : null;
+                  const continuation = prevPartial
+                    ? isContinuationLine(
+                        prevPartial.channel,
+                        prevPartial.endMs,
+                        partial.channel,
+                        partial.startMs,
+                      )
+                    : prevSeg !== null &&
+                      isContinuationLine(
+                        prevSeg.channel,
+                        prevSeg.endMs,
+                        partial.channel,
+                        partial.startMs,
+                      );
+                  return (
+                    <article
+                      key={`partial-${partial.channel}-${idx}`}
+                      className="nv-tr-row"
+                      data-channel={partial.channel}
+                      data-partial="true"
+                      data-continuation={continuation ? "true" : undefined}
+                    >
+                      <div className={continuation ? "nv-tr-meta nv-tr-meta-cont" : "nv-tr-meta"}>
+                        {!continuation && (
+                          <span className="nv-tr-speaker">
+                            {speakerLabelForChannel(partial.channel)}
+                          </span>
+                        )}
+                        <time className="nv-tr-time">
+                          {formatTranscriptTimestamp(partial.startMs)}
+                        </time>
+                      </div>
+                      <div className="nv-tr-bubble">
+                        {partial.text}
+                        <span className="nv-tr-caret" aria-hidden="true" />
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -61,28 +61,97 @@ impl Meter {
     }
 }
 
+/// Raw 16 kHz mono frame slice pushed from the audio capture callback to the live `tstt` worker.
+#[derive(Debug, Clone)]
+pub struct LiveAudioFrame {
+    pub mic: Vec<f32>,
+    pub speaker: Vec<f32>,
+    pub system_captured: bool,
+}
+
+#[derive(Default)]
+struct TapInner {
+    generation: u64,
+    sender: Option<std::sync::mpsc::SyncSender<LiveAudioFrame>>,
+}
+
+/// Non-blocking audio tap shared between `SelectableAudio` and the live `tstt` worker thread.
+/// Audio capture always uses `try_lock` + `try_send` so recording can never stall or drop frames.
+#[derive(Clone, Default)]
+pub struct LiveAudioTap {
+    inner: Arc<Mutex<TapInner>>,
+}
+
+impl LiveAudioTap {
+    pub fn attach(&self, sender: std::sync::mpsc::SyncSender<LiveAudioFrame>) -> u64 {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.sender = Some(sender);
+        guard.generation
+    }
+
+    pub fn detach(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.sender = None;
+    }
+
+    pub fn detach_if_current(&self, generation: u64) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.generation == generation {
+            guard.sender = None;
+        }
+    }
+
+    pub fn push(&self, mic: &[f32], speaker: &[f32], system_captured: bool) {
+        let Ok(guard) = self.inner.try_lock() else {
+            return;
+        };
+        let Some(tx) = guard.sender.as_ref() else {
+            return;
+        };
+        let frame = LiveAudioFrame {
+            mic: mic.to_vec(),
+            speaker: if system_captured {
+                speaker.to_vec()
+            } else {
+                Vec::new()
+            },
+            system_captured,
+        };
+        let _ = tx.try_send(frame);
+    }
+}
+
 pub struct SelectableAudio {
     actual: audio_actual::ActualAudio,
     system_audio: Arc<AtomicBool>,
     meter: Arc<Mutex<Meter>>,
+    live_tap: LiveAudioTap,
 }
 
 impl SelectableAudio {
-    pub fn new(system_audio: Arc<AtomicBool>, meter: Arc<Mutex<Meter>>) -> Self {
+    pub fn new(
+        system_audio: Arc<AtomicBool>,
+        meter: Arc<Mutex<Meter>>,
+        live_tap: LiveAudioTap,
+    ) -> Self {
         Self {
             actual: audio_actual::ActualAudio,
             system_audio,
             meter,
+            live_tap,
         }
     }
 
     fn metered(&self, stream: CaptureStream, system_captured: bool) -> CaptureStream {
         let meter = self.meter.clone();
+        let live_tap = self.live_tap.clone();
         CaptureStream::new(stream.map(move |frame| {
             if let Ok(ref frame) = frame {
                 if let Ok(mut meter) = meter.lock() {
                     meter.observe(&frame.raw_mic, &frame.raw_speaker, system_captured);
                 }
+                live_tap.push(&frame.raw_mic, &frame.raw_speaker, system_captured);
             }
             frame
         }))
@@ -171,5 +240,34 @@ mod tests {
         assert_eq!(meter.take(), (0.0, 0.0, (0.0, 0.0), Some((0.0, 0.0))));
         meter.observe(&[1.0; 4], &[0.0; 4], true);
         assert_eq!(meter.take(), (1.0, 1.0, (1.0, 1.0), Some((0.0, 0.0))));
+    }
+
+    #[test]
+    fn live_audio_tap_is_non_blocking_and_respects_generation() {
+        let tap = LiveAudioTap::default();
+        let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+        let gen1 = tap.attach(tx1);
+        tap.push(&[0.25, -0.25], &[0.5, -0.5], true);
+        // Channel capacity is 1; second push must drop silently without blocking.
+        tap.push(&[0.1], &[0.2], true);
+
+        let first = rx1.try_recv().expect("first frame should arrive");
+        assert_eq!(first.mic, vec![0.25, -0.25]);
+        assert_eq!(first.speaker, vec![0.5, -0.5]);
+        assert!(first.system_captured);
+        assert!(rx1.try_recv().is_err());
+
+        let (tx2, rx2) = std::sync::mpsc::sync_channel(1);
+        let gen2 = tap.attach(tx2);
+        tap.detach_if_current(gen1);
+        tap.push(&[0.75], &[0.9], false);
+        let second = rx2.try_recv().expect("stale detach must not clear newer sender");
+        assert_eq!(second.mic, vec![0.75]);
+        assert!(second.speaker.is_empty());
+        assert!(!second.system_captured);
+
+        tap.detach_if_current(gen2);
+        tap.push(&[0.5], &[], false);
+        assert!(rx2.try_recv().is_err());
     }
 }

@@ -368,6 +368,43 @@ pub(crate) async fn apple_speech_status(app: &tauri::AppHandle) -> Option<bool> 
     apple_speech_row(app).await.map(|row| row.downloaded)
 }
 
+/// Returns the on-disk directory for an eligible `tstt` model if the global models root resolves.
+pub(crate) fn tstt_model_dir(
+    app: &tauri::AppHandle,
+    spec: &crate::tstt_models::ModelSpec,
+) -> Option<std::path::PathBuf> {
+    crate::local::tstt_models_root(app)
+        .ok()
+        .map(|root| crate::tstt_models::model_dir(&root, spec))
+}
+
+/// Collects installed live transcription candidates without changing the user's post-stop model.
+pub(crate) async fn live_model_availability(
+    app: &tauri::AppHandle,
+) -> crate::live_transcript_state::LiveModelAvailability {
+    let selected_model = preferences(app)
+        .await
+        .ok()
+        .and_then(|prefs| prefs.selected_model);
+    let mut downloaded_tstt_models = Vec::new();
+    for spec in crate::tstt_models::ALL_SPECS {
+        if crate::local::tstt_eligible(spec) && tstt_downloaded(app, spec) {
+            downloaded_tstt_models.push(spec.id.to_string());
+        }
+    }
+    let (apple_speech_supported, apple_speech_ready) = match apple_speech_status(app).await {
+        Some(true) => (true, true),
+        Some(false) => (true, false),
+        None => (false, false),
+    };
+    crate::live_transcript_state::LiveModelAvailability {
+        selected_model,
+        downloaded_tstt_models,
+        apple_speech_ready,
+        apple_speech_supported,
+    }
+}
+
 fn build_tstt_row(
     spec: &'static crate::tstt_models::ModelSpec,
     downloads: &Mutex<HashSet<String>>,

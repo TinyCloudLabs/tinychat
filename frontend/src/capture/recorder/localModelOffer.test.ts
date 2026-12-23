@@ -145,10 +145,24 @@ describe("selectDesktopOfferModel", () => {
     });
   });
 
-  test("returns null when any local model is already downloaded", () => {
+  test("still offers a downloadable local model when only built-in Apple Speech is ready", () => {
     const models = [
       desktopRow({ id: "apple-speech", label: "Apple Speech", downloaded: true }),
       desktopRow({ id: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0", sizeBytes: 2_146_686_844 }),
+    ];
+    expect(selectDesktopOfferModel(models)).toEqual({
+      id: "cohere-transcribe-2.0",
+      label: "Cohere Transcribe 2.0",
+      sizeText: "2.1 GB",
+      kind: "desktop",
+    });
+  });
+
+  test("returns null when any downloadable local tstt model is already downloaded", () => {
+    const models = [
+      desktopRow({ id: "apple-speech", label: "Apple Speech", downloaded: false }),
+      desktopRow({ id: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0", sizeBytes: 2_146_686_844 }),
+      desktopRow({ id: "parakeet-tdt-110m-en", label: "Parakeet TDT 110M (English)", downloaded: true }),
     ];
     expect(selectDesktopOfferModel(models)).toBeNull();
   });

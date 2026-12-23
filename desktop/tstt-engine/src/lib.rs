@@ -13,6 +13,12 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+pub mod live;
+pub use live::{
+    clean_live_transcript, stabilize_partial, FinalizedUtterance, LiveModel, LiveSegmenter,
+    LiveSegmenterParams,
+};
+
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const CHUNK_FRAME_SAMPLES: usize = 320; // 20 ms at 16 kHz
 const MAX_CHUNK_SEC: usize = 20;
@@ -438,7 +444,7 @@ fn resample_to_16k(samples: &[f32], src_rate: u32) -> Result<Vec<f32>, TsttError
     Ok(out)
 }
 
-fn default_threads() -> usize {
+pub fn default_threads() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 4))
         .unwrap_or(2)
