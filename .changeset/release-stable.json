@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.36.3",
+    "@tinychat/frontend": "0.36.3"
+  },
+  "changesets": [
+    ".changeset/pre/registry-repair-restored-session.md"
+  ]
+}
