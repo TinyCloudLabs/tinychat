@@ -124,8 +124,11 @@
     --tc-control-height: 2.75rem;
     --tc-control-height-sm: 2.75rem;
     /* What covers the bottom of the screen: the safe area, plus the tab bar and
-       the recording island once the shell sets data-nav and data-island. */
-    --tc-bottom-chrome: env(safe-area-inset-bottom);
+       the recording island once the shell sets data-nav and data-island
+       (--tc-nav-chrome), plus an open floating pill (FloatingPill.tsx sets
+       --tc-prompt-clearance). */
+    --tc-nav-chrome: env(safe-area-inset-bottom);
+    --tc-bottom-chrome: calc(var(--tc-nav-chrome) + var(--tc-prompt-clearance, 0px));
   }
   .dark {
     color-scheme: dark;
@@ -137,18 +140,18 @@
     }
   }
   html[data-nav="tabbar"]:not([data-keyboard="open"]) {
-    --tc-bottom-chrome: calc(3.5rem + env(safe-area-inset-bottom));
+    --tc-nav-chrome: calc(3.5rem + env(safe-area-inset-bottom));
   }
   html[data-nav="tabbar"][data-island]:not([data-keyboard="open"]) {
-    --tc-bottom-chrome: calc(3.5rem + 4rem + env(safe-area-inset-bottom));
+    --tc-nav-chrome: calc(3.5rem + 4rem + env(safe-area-inset-bottom));
   }
   /* One Apps' floating pill (TabBar.tsx PillTabBar): 10px above the home
      indicator, 66px tall, 10px clear above it. The page runs under it. */
   html[data-nav="tabbar"][data-pill]:not([data-keyboard="open"]) {
-    --tc-bottom-chrome: calc(86px + env(safe-area-inset-bottom));
+    --tc-nav-chrome: calc(86px + env(safe-area-inset-bottom));
   }
   html[data-nav="tabbar"][data-pill][data-island]:not([data-keyboard="open"]) {
-    --tc-bottom-chrome: calc(86px + 4rem + env(safe-area-inset-bottom));
+    --tc-nav-chrome: calc(86px + 4rem + env(safe-area-inset-bottom));
   }
   /* The TinyCloud SDK's toasts ("Successfully signed in") sit 56px above the
      SDK's bottom offset. Over a tab bar (and the recording island), that offset
@@ -469,6 +472,13 @@ html[data-pill] main [data-scroll-root] {
 }
 html[data-pill] main [data-scroll-root]:not([data-bottom-chrome="self"]) {
   padding-bottom: var(--tc-bottom-chrome);
+}
+/* Without the pill tab bar the page already ends at the bottom chrome, so only an open floating pill needs room. */
+html[data-floating-pill]:not([data-pill]) main [data-scroll-root] {
+  scroll-padding-bottom: calc(var(--tc-prompt-clearance, 0px) + 1rem);
+}
+html[data-floating-pill]:not([data-pill]) main [data-scroll-root]:not([data-bottom-chrome="self"]) {
+  padding-bottom: var(--tc-prompt-clearance, 0px);
 }
 
 /* Home's empty-feed actions meet the 44x44px touch target on coarse pointers. */

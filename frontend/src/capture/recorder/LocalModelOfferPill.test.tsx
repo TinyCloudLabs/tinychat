@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { __resetDesktopUpdateForTests, __setDesktopUpdateForTests } from "@/lib/desktopUpdate";
 import { PlatformContext } from "@/lib/platform";
 import { __resetPwaForTests } from "@/lib/pwa";
+import { __setPwaStateForTests } from "@/lib/pwa";
+import { __resetPwaPromptVisibilityForTests } from "@/lib/pwaPromptVisibility";
+import { PwaPrompts } from "@/components/pwa-prompts";
+import { setSignedIn } from "@/lib/signedIn";
+import { readTranscriberPreference } from "@/lib/voiceNotes/transcriberPreference";
 import { __resetCaptureEngineForTests, __setInstalledEngineForTests, type CaptureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import { registerDesktopCaptureExtras } from "@/lib/voiceNotes/desktopCaptureExtras";
 import { createFakeDesktopCaptureExtras } from "@/lib/voiceNotes/fakeDesktopCaptureExtras";
@@ -441,5 +448,197 @@ describe("LocalModelOfferPill suppression guards", () => {
     });
     await settle();
     expect(host!.querySelector('[data-testid="local-model-offer-pill"]')).toBeNull();
+  });
+});
+
+const PILLS = '[data-testid^="local-model-"]';
+const pillText = () => host!.querySelector('[data-testid="local-model-pill-host"]')?.textContent ?? null;
+
+async function mountAt(platform: "tauri" | "ios", onRecordingPage: boolean, withPrompts = false) {
+  await act(async () => {
+    root!.render(
+      <PlatformContext.Provider value={platform}>
+        <LocalModelOfferPill enabled signedOut={false} onRecordingPage={onRecordingPage} />
+        {withPrompts && <PwaPrompts />}
+      </PlatformContext.Provider>,
+    );
+  });
+  await settle();
+}
+
+async function click(text: string) {
+  await act(async () => { buttonByText(host!, text)!.click(); });
+  await settle();
+}
+
+describe("LocalModelOfferPill shows only on the Recording page", () => {
+  const nano = "cohere-transcribe-2.0-nano";
+  const desktop = () => {
+    __setInstalledEngineForTests("tauri", DESKTOP_CAPS);
+    const fake = createFakeDesktopCaptureExtras({ cohere2B: false, downloaded: [], selected: null });
+    registerDesktopCaptureExtras(fake.extras);
+    return fake;
+  };
+
+  test("the offer is hidden elsewhere, without reading the model list, and shows on the page", async () => {
+    const fake = desktop();
+    await mountAt("tauri", false);
+    expect(host!.querySelector(PILLS)).toBeNull();
+    expect(fake.calls).not.toContain("models.list");
+
+    await mountAt("tauri", true);
+    expect(host!.querySelector('[data-testid="local-model-offer-pill"]')).not.toBeNull();
+
+    await mountAt("tauri", false);
+    expect(host!.querySelector(PILLS)).toBeNull();
+  });
+
+  test("a download hides on another page and shows its latest progress on return", async () => {
+    const fake = desktop();
+    await mountAt("tauri", true);
+    await click("Download");
+    await act(async () => { fake.emitProgress(nano, 0.4); });
+    expect(pillText()).toContain("Downloading Cohere Transcribe 2.0 Nano · 40%");
+
+    await mountAt("tauri", false);
+    expect(host!.querySelector(PILLS)).toBeNull();
+    await act(async () => { fake.emitProgress(nano, 0.98); });
+    expect(host!.querySelector(PILLS)).toBeNull();
+
+    await mountAt("tauri", true);
+    expect(pillText()).toContain("Downloading Cohere Transcribe 2.0 Nano · 98%");
+  });
+
+  test("a download that finishes on another page is selected and made the default, with no pill there", async () => {
+    window.localStorage.setItem("exo.voiceNotes.transcriber", "private-cloud");
+    const fake = desktop();
+    await mountAt("tauri", true);
+    await click("Download");
+    await mountAt("tauri", false);
+    expect(readTranscriberPreference().transcriber).toBe("private-cloud");
+
+    await act(async () => { fake.finishDownload(nano); });
+    await settle();
+    expect(fake.calls).toContain(`models.select:${nano}`);
+    expect(readTranscriberPreference().transcriber).toBe("on-device");
+    expect(host!.querySelector(PILLS)).toBeNull();
+
+    // Back within the ready note's few seconds: it says ready, and never offers the model again.
+    await mountAt("tauri", true);
+    expect(host!.querySelector('[data-testid="local-model-ready-pill"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="local-model-offer-pill"]')).toBeNull();
+    await mountAt("tauri", false);
+    expect(host!.querySelector(PILLS)).toBeNull();
+  });
+
+  test("a download that fails on another page offers Retry on return", async () => {
+    const fake = desktop();
+    await mountAt("tauri", true);
+    await click("Download");
+    await mountAt("tauri", false);
+    await act(async () => { fake.failDownload(nano, "Network lost"); });
+    await settle();
+    expect(host!.querySelector(PILLS)).toBeNull();
+
+    await mountAt("tauri", true);
+    expect(host!.querySelector('[data-testid="local-model-error-pill"]')).not.toBeNull();
+    expect(buttonByText(host!, "Retry")).toBeDefined();
+  });
+
+  test("a download that ended elsewhere leaves no stale progress behind", async () => {
+    const fake = desktop();
+    await mountAt("tauri", true);
+    await act(async () => {
+      void fake.extras.models.download(nano);
+      fake.emitProgress(nano, 0.5);
+    });
+    await settle();
+    expect(pillText()).toContain("50%");
+
+    await mountAt("tauri", false);
+    await act(async () => { fake.finishDownload(nano); });
+    await mountAt("tauri", true);
+    expect(host!.querySelector(PILLS)).toBeNull();
+  });
+
+  test("on the iPhone, a download that finishes on another page is selected and made the default", async () => {
+    __setInstalledEngineForTests("native", MOBILE_CAPS);
+    const fake = createFakeOnDeviceStt("full");
+    const selected: string[] = [];
+    __setOnDeviceSttForTests({
+      ...fake.plugin,
+      async selectModel(options) {
+        selected.push(options.id);
+        return fake.plugin.selectModel(options);
+      },
+    });
+    fake.controls.useIosModels({ ramBytes: 8_000_000_000, appleSpeech: "asset_missing", selected: "apple-speech", ready: [] });
+    window.localStorage.setItem("exo.voiceNotes.transcriber", "private-cloud");
+    await onDeviceSttStore.refresh();
+
+    await mountAt("ios", true);
+    await click("Download");
+    await mountAt("ios", false);
+    expect(host!.querySelector(PILLS)).toBeNull();
+    await act(async () => { fake.controls.completeDownload(nano); });
+    await settle();
+    expect(selected).toContain(nano);
+    expect(readTranscriberPreference().transcriber).toBe("on-device");
+    expect(host!.querySelector(PILLS)).toBeNull();
+  });
+
+  test("App passes the Recording page, and no share link or sign-in screen", () => {
+    const app = readFileSync(join(import.meta.dir, "../../App.tsx"), "utf8");
+    const pill = app.slice(app.indexOf("<LocalModelOfferPill"), app.indexOf("/>", app.indexOf("<LocalModelOfferPill")));
+    expect(pill).toContain('screen.id === "capture"');
+    expect(pill).toContain("!shareToken");
+    expect(pill).toContain("!isShareLinkPath(location.pathname)");
+    expect(pill).toContain("!nativeSignInFlow.screenShown");
+  });
+});
+
+describe("LocalModelOfferPill and the update and install prompts take turns", () => {
+  let stopPwa: (() => void) | null = null;
+  beforeEach(() => {
+    __resetPwaPromptVisibilityForTests();
+    __setInstalledEngineForTests("tauri", DESKTOP_CAPS);
+    registerDesktopCaptureExtras(createFakeDesktopCaptureExtras({ downloaded: [], selected: null }).extras);
+  });
+  afterEach(() => {
+    stopPwa?.();
+    stopPwa = null;
+    setSignedIn(false);
+  });
+
+  const offer = () => host!.querySelector('[data-testid="local-model-offer-pill"]');
+
+  async function yieldsTo(action: string, dismiss: string) {
+    expect(buttonByText(host!, action)).toBeDefined();
+    expect(offer()).toBeNull();
+    await act(async () => { host!.querySelector<HTMLButtonElement>(`button[aria-label="${dismiss}"]`)!.click(); });
+    expect(buttonByText(host!, action)).toBeUndefined();
+    expect(offer()).not.toBeNull();
+  }
+
+  test("the desktop update", async () => {
+    await mountAt("tauri", true, true);
+    expect(offer()).not.toBeNull();
+    await act(async () => { __setDesktopUpdateForTests({ phase: "ready", version: "0.37.0", recordingBlocked: false }); });
+    await yieldsTo("Restart to update", "Later");
+  });
+
+  test("the web update", async () => {
+    await mountAt("tauri", true, true);
+    await act(async () => { __setPwaStateForTests({ updateReady: true }); });
+    await yieldsTo("Reload", "Later");
+  });
+
+  test("the install offer", async () => {
+    await mountAt("tauri", true, true);
+    await act(async () => {
+      setSignedIn(true);
+      __setPwaStateForTests({ canInstall: true });
+    });
+    await yieldsTo("Install", "Not now");
   });
 });

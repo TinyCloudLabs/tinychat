@@ -390,7 +390,7 @@ export function BotsChat<Bot extends ControllerBot>({
           </div>
           <p className="text-callout text-muted-foreground">Putting it together…</p>
         </div>
-        <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)]">
+        <div className="shrink-0 px-3 pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--tc-prompt-clearance,0px))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)]">
           <div className="mx-auto flex h-12 w-full max-w-2xl items-center rounded-3xl border border-border bg-card/60 px-5 text-body text-muted-foreground/70">
             {BOT_VIEW_STRINGS.messageBot(shown.name)}
           </div>

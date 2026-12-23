@@ -127,6 +127,7 @@ import { HomeEntryGate } from "./home/HomeEntryGate";
 import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore";
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
 import { LocalModelOfferPill } from "./capture/recorder/LocalModelOfferPill";
+import { FloatingPill, FloatingPillHost } from "./components/FloatingPill";
 import { RecorderProvider, recorderActive, useOptionalRecorder } from "./capture/recorder/RecorderProvider";
 import { RecorderShell } from "./capture/recorder/RecorderShell";
 import { TinyCloudButtonSync } from "./chat/TinyCloudButtonSync";
@@ -2305,20 +2306,19 @@ export function App() {
       {!LOCAL_VALIDATION && <WordFixesSync tcw={state === "ready" ? tcw ?? null : null} />}
 
       {billingNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-          className="fixed bottom-[calc(var(--tc-bottom-chrome)+1rem)] left-1/2 z-[60] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2"
-        >
-          <div className="flex items-center gap-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg">
-            <span className="size-1.5 rounded-full bg-green-500" />
+        <FloatingPillHost centered zIndex={60} className="[html[data-keyboard=open]_&]:flex" role="status" aria-live="polite" aria-atomic="true">
+          <FloatingPill className="px-3.5 py-2">
+            <span className="size-1.5 shrink-0 rounded-full bg-green-500" />
             {billingNotice}
-          </div>
-        </div>
+          </FloatingPill>
+        </FloatingPillHost>
       )}
     </div>
-    <LocalModelOfferPill enabled={voiceNotesInApp && !LOCAL_VALIDATION} signedOut={!isReady} />
+    <LocalModelOfferPill
+      enabled={voiceNotesInApp && !LOCAL_VALIDATION}
+      signedOut={!isReady}
+      onRecordingPage={screen.id === "capture" && !shareToken && !isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown}
+    />
     </RecorderProvider>
     </HomeFeatureAccessContext.Provider>
   );

@@ -1,9 +1,17 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CheckIcon, DownloadIcon, Loader2Icon, XIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, Loader2Icon } from "lucide-react";
 
+import {
+  FloatingPill,
+  FloatingPillAction,
+  FloatingPillDismissButton,
+  FloatingPillHost,
+  FloatingPillSecondaryAction,
+} from "@/components/FloatingPill";
 import { getDesktopUpdateState, subscribeDesktopUpdate, type DesktopUpdateState } from "@/lib/desktopUpdate";
 import { PlatformContext } from "@/lib/platform";
 import { getPwaState, subscribePwa } from "@/lib/pwa";
+import { getPwaPromptVisibility, subscribePwaPromptVisibility } from "@/lib/pwaPromptVisibility";
 import { readableError } from "@/lib/readableError";
 import { captureCapabilities, subscribeCaptureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import {
@@ -109,13 +117,18 @@ function downloadingLabel(download: ActiveLocalModelDownload): string {
 export interface LocalModelOfferPillProps {
   enabled: boolean;
   signedOut: boolean;
+  /**
+   * Whether the Recording page is on screen, the only place the pill shows. A download it started
+   * keeps running, and still turns local transcription on, after the user leaves the page.
+   */
+  onRecordingPage?: boolean;
 }
 
 /**
  * Unobtrusive floating pill offering the recommended local transcription model when none is
  * installed yet, with background download progress and automatic activation once ready.
  */
-export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillProps) {
+export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true }: LocalModelOfferPillProps) {
   const platform = useContext(PlatformContext);
   const isDesktop = platform === "tauri" || (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window);
   const recorder = useOptionalRecorder();
@@ -123,6 +136,11 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
     subscribeCaptureSettingsOpen,
     isCaptureSettingsOpen,
     isCaptureSettingsOpen,
+  );
+  const pwaPromptVisible = useSyncExternalStore(
+    subscribePwaPromptVisibility,
+    getPwaPromptVisibility,
+    getPwaPromptVisibility,
   );
   const pwaState = useSyncExternalStore(subscribePwa, getPwaState, getPwaState);
   const desktopUpdate = useSyncExternalStore(
@@ -145,8 +163,11 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
     isDesktop ? getDesktopCaptureExtras : getNullExtras,
     getNullExtras,
   );
+  // Model state is followed on the Recording page, and anywhere once the pill has started a download.
+  const [downloadStarted, setDownloadStarted] = useState(false);
+  const followModels = onRecordingPage || downloadStarted;
   const shouldUseOnDeviceStore =
-    !isDesktop && enabled && !signedOut && (platform !== "web" || localTranscriptionCap);
+    !isDesktop && followModels && enabled && !signedOut && (platform !== "web" || localTranscriptionCap);
   const onDeviceStatus = useSyncExternalStore(
     shouldUseOnDeviceStore ? onDeviceSttStore.subscribe : noopSubscribe,
     shouldUseOnDeviceStore ? onDeviceSttStore.snapshot : getEmptyOnDeviceStatus,
@@ -189,7 +210,7 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
   }, []);
 
   useEffect(() => {
-    if (!isDesktop || !enabled || signedOut || !extras) return;
+    if (!isDesktop || !followModels || !enabled || signedOut || !extras) return;
     let active = true;
     const refreshModels = () => {
       extras.models
@@ -247,8 +268,12 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
     return () => {
       active = false;
       stopProgress();
+      // Models can change while nobody follows them, so coming back starts from a fresh list.
+      setDesktopModels([]);
+      setDesktopModelsLoaded(false);
+      setLiveProgress(new Map());
     };
-  }, [isDesktop, enabled, signedOut, extras, desktopWhisperCap]);
+  }, [isDesktop, followModels, enabled, signedOut, extras, desktopWhisperCap]);
 
   const enableLocalDefault = useCallback(async () => {
     try {
@@ -262,6 +287,7 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
 
   const startDownload = useCallback(
     (target: LocalModelOfferTarget) => {
+      setDownloadStarted(true);
       setDownloadError(null);
       setHiddenDownloadId(null);
       readyShownForRef.current.delete(target.id);
@@ -381,17 +407,20 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
     return selectOnDeviceOfferModel(onDeviceStatus, mobilePlatform);
   }, [isDesktop, desktopModelsLoaded, desktopModels, onDeviceStatus, mobilePlatform]);
 
-  const updateToastShowing =
-    pwaState.updateReady ||
-    (isDesktop && desktopUpdate.phase === "ready" && !desktopUpdate.recordingBlocked);
+  // The prompt says whether it is on screen; without one mounted, an update that would prompt counts.
+  const appPromptShowing =
+    pwaPromptVisible ??
+    (pwaState.updateReady ||
+      (isDesktop && desktopUpdate.phase === "ready" && !desktopUpdate.recordingBlocked));
 
   const suppressed =
+    !onRecordingPage ||
     !enabled ||
     signedOut ||
     (platform === "web" && !localTranscriptionCap) ||
     Boolean(recorder && (recorderActive(recorder) || recorder.sheetOpen)) ||
     captureSettingsOpen ||
-    updateToastShowing;
+    appPromptShowing;
 
   if (suppressed) return null;
 
@@ -401,50 +430,29 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
   if (readyLabel) {
     announcement = `${readyLabel} is ready for local transcription.`;
     content = (
-      <div
-        data-testid="local-model-ready-pill"
-        className="pointer-events-auto flex min-h-10 max-w-full items-center gap-2 rounded-full border border-border bg-popover/95 px-3.5 py-2 text-[13px] font-medium text-foreground shadow-float backdrop-blur-md"
-      >
+      <FloatingPill data-testid="local-model-ready-pill" className="gap-2 px-3.5 py-2">
         <CheckIcon className="size-4 shrink-0 text-emerald-500" aria-hidden="true" />
         <span className="truncate">{readyLabel} ready</span>
-      </div>
+      </FloatingPill>
     );
   } else if (downloadError) {
     announcement = `Couldn’t download ${downloadError.target.label}.`;
     content = (
-      <div
-        data-testid="local-model-error-pill"
-        className="pointer-events-auto flex min-h-11 w-full max-w-sm items-center gap-2 rounded-full border border-border bg-popover/95 py-1.5 pl-3.5 pr-2 text-foreground shadow-float backdrop-blur-md max-sm:flex-wrap max-sm:rounded-2xl max-sm:p-2.5"
-      >
-        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium max-sm:basis-full">
+      <FloatingPill variant="action" data-testid="local-model-error-pill">
+        <span className="min-w-0 flex-1 truncate max-sm:basis-full">
           Couldn’t download {downloadError.target.label}
         </span>
         <div className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
-          <button
-            type="button"
-            className="min-h-9 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-7"
-            onClick={handleDismiss}
-          >
-            No thanks
-          </button>
-          <button
-            type="button"
-            className="min-h-9 rounded-full bg-foreground px-3 text-xs font-semibold text-background transition-colors hover:bg-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-7"
-            onClick={() => startDownload(downloadError.target)}
-          >
-            Retry
-          </button>
+          <FloatingPillSecondaryAction onClick={handleDismiss}>No thanks</FloatingPillSecondaryAction>
+          <FloatingPillAction onClick={() => startDownload(downloadError.target)}>Retry</FloatingPillAction>
         </div>
-      </div>
+      </FloatingPill>
     );
   } else if (activeDownload && hiddenDownloadId !== activeDownload.id) {
     const label = downloadingLabel(activeDownload);
     announcement = label;
     content = (
-      <div
-        data-testid="local-model-download-pill"
-        className="pointer-events-auto flex min-h-10 w-fit max-w-full sm:max-w-sm items-center gap-2.5 rounded-full border border-border bg-popover/95 py-1.5 pl-3 pr-1.5 text-[13px] font-medium text-foreground shadow-float backdrop-blur-md"
-      >
+      <FloatingPill data-testid="local-model-download-pill">
         {activeDownload.phase === "downloading" && activeDownload.percent !== null ? (
           <ProgressRing percent={activeDownload.percent} />
         ) : (
@@ -469,62 +477,40 @@ export function LocalModelOfferPill({ enabled, signedOut }: LocalModelOfferPillP
         ) : (
           <span className="min-w-0 flex-1 truncate tabular-nums">{label}</span>
         )}
-        <button
-          type="button"
-          aria-label="Hide download status"
+        <FloatingPillDismissButton
+          label="Hide download status"
           title="Continues downloading in the background"
-          className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setHiddenDownloadId(activeDownload.id)}
-        >
-          <XIcon className="size-3.5" aria-hidden="true" />
-        </button>
-      </div>
+        />
+      </FloatingPill>
     );
   } else if (offer && !dismissed) {
     announcement = `${offer.label} available for local transcription (${offer.sizeText}).`;
     content = (
-      <div
-        data-testid="local-model-offer-pill"
-        className="pointer-events-auto flex min-h-12 w-full max-w-md items-center gap-2.5 rounded-full border border-border bg-popover/95 py-1.5 pl-3.5 pr-2 text-foreground shadow-float backdrop-blur-md max-sm:flex-wrap max-sm:rounded-2xl max-sm:px-3.5 max-sm:py-2.5"
-      >
+      <FloatingPill variant="action" data-testid="local-model-offer-pill" className="min-h-12">
         <DownloadIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <div className="min-w-0 flex-1 leading-tight max-sm:basis-[calc(100%-1.75rem)]">
-          <span className="block truncate text-[13px] font-medium text-foreground">{offer.label}</span>
-          <span className="block truncate text-[11.5px] text-muted-foreground">
+          <span className="block truncate">{offer.label}</span>
+          <span className="block truncate text-[11.5px] font-normal text-muted-foreground">
             {offer.sizeText ? `Local transcription · ${offer.sizeText}` : "Local transcription"}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
-          <button
-            type="button"
-            className="min-h-9 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-7"
-            onClick={handleDismiss}
-          >
-            No thanks
-          </button>
-          <button
-            type="button"
-            className="min-h-9 rounded-full bg-foreground px-3 text-xs font-semibold text-background transition-colors hover:bg-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-7"
-            onClick={() => startDownload(offer)}
-          >
-            Download
-          </button>
+          <FloatingPillSecondaryAction onClick={handleDismiss}>No thanks</FloatingPillSecondaryAction>
+          <FloatingPillAction onClick={() => startDownload(offer)}>Download</FloatingPillAction>
         </div>
-      </div>
+      </FloatingPill>
     );
   }
 
   if (!content) return null;
 
   return (
-    <div
-      className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--tc-bottom-chrome,0px)+0.875rem)] z-40 flex justify-center px-3 md:justify-end md:px-4 [html[data-keyboard=open]_&]:hidden"
-      data-testid="local-model-pill-host"
-    >
+    <FloatingPillHost data-testid="local-model-pill-host" clearsContent>
       {content}
       <span role="status" aria-live="polite" className="sr-only">
         {announcement}
       </span>
-    </div>
+    </FloatingPillHost>
   );
 }
