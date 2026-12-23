@@ -97,6 +97,19 @@ export function applyTheme(
     const own: Theme = meta.getAttribute("media")?.includes("dark") ? "dark" : "light";
     meta.setAttribute("content", THEME_COLOR[choice === "system" ? own : theme]);
   }
+  if (typeof doc.querySelector === "function") {
+    const icon = doc.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (icon) {
+      icon.setAttribute(
+        "href",
+        choice === "light"
+          ? "/icons/favicon-light.svg"
+          : choice === "dark"
+            ? "/icons/favicon-dark.svg"
+            : "/icons/favicon.svg",
+      );
+    }
+  }
   if (systemBars.platform === "ios" || systemBars.platform === "android") {
     // Dark = light bar content, for a dark page.
     systemBars.setStyle({ style: theme === "dark" ? SystemBarsStyle.Dark : SystemBarsStyle.Light }).catch((error: unknown) => {

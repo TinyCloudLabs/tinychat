@@ -43,6 +43,8 @@ VITE_CALENDAR_LINKING = "true"
 # onAccountSetupPending listener still keeps web-sdk's own setup toast away.
 # Adaptive, agent-programmable Feed (Phases 1 & 2).
 VITE_ADAPTIVE_FEED = "true"
+# Feed rules: the owner approves a suggested rule, and the app answers the cards it covers, inside the rules' safety floor.
+VITE_FEED_RULE_APPROVAL_ENABLED = "true"
 # Only tinycloud.one can use the dedicated production callback. Peer matching requires fresh consent.
 VITE_BIOMETRICS_VOICEPRINTS = "true"
 VITE_BIOMETRICS_VOICEPRINT_FAMILY = "true"

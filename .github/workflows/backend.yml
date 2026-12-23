@@ -52,7 +52,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- backend/Dockerfile .dockerignore .trivyignore; then
+          # The files that decide which packages the image installs: the Dockerfile, the lockfile and patches, and the
+          # manifests of the workspaces its `bun install` selects with --filter. Also this workflow and the script that
+          # installs the scanner, so a change to the scan is tried here first. A git error builds and scans too.
+          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- backend/Dockerfile .dockerignore .trivyignore \
+            bun.lock patches package.json backend/package.json packages/core/package.json packages/server/package.json \
+            .github/workflows/backend.yml .github/scripts/install-security-tool.sh; then
+            echo "No image or scan input changed; skipping the build and scan"
             exit 0
           fi
           docker build --platform linux/amd64 -t tinychat-backend:check -f backend/Dockerfile .

@@ -11,6 +11,7 @@ import { AgentDetails, AgentMark, agentProfile, PlatformName, type AgentProfile 
 import { answerSummary } from "./AnswerOptions";
 import { answerHandling } from "./AnswerSteps";
 import { plainConversation } from "./CardConversation";
+import { RULE_ANSWER_TYPE } from "./feedRuleNames";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { ProgressiveTime } from "./ShortTime";
 import type { TypedCardContext } from "./sitrepProjection";
@@ -48,7 +49,7 @@ function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, ag
     return outcome ? [{ at: outcome.createdAt, side: "agent" as const, text: typeof message === "string" ? message : outcome.phase === "failed" ? "It could not be done." : "Done.", note: outcome.phase === "failed" ? "Failed" : "Done", entry }] : [];
   });
   if (!context) {
-    for (const response of answers) lines.push({ at: response.createdAt, side: "you", text: answerSummary(response.choiceId && (card.choices?.find((choice) => choice.id === response.choiceId)?.label ?? response.choiceId), response.text), note: `Sent to ${agent}`, entry });
+    for (const response of answers) lines.push({ at: response.createdAt, side: "you", text: answerSummary(response.choiceId && (card.choices?.find((choice) => choice.id === response.choiceId)?.label ?? response.choiceId), response.text, response.payloadType === RULE_ANSWER_TYPE), note: `Sent to ${agent}`, entry });
     for (const line of plainConversation(entry, revisions).filter((line) => !line.divider)) lines.push({ at: line.at, side: line.mine ? "you" : "agent", text: line.text, ...(line.mine ? { note: line.received ? `${agent} received it` : `Sent to ${agent}` } : {}), entry });
     return [...lines, ...outcomes(answers)];
   }

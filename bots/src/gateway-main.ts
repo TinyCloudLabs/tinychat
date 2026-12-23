@@ -40,6 +40,7 @@ import { BOT_ID, isBotKey } from "./owner";
 import { eraseFeedPosts, startFeedPosts } from "./feed-post-runtime";
 import { eraseFeedTasks, feedTaskOwners, privateFeedWorker, startFeedTasks } from "./feed-task-runtime";
 import { nodeSecretReader } from "./secret-node";
+import { SECRET_POLL_BACKOFF_MS, startSecretPollLoop } from "./secret-grants";
 import { secretRoute, SECRETS_ROUTE } from "./secret-routes";
 import { startSecretGrantsWithStatus } from "./secret-start";
 import { removeSealedFor } from "./secret-store";
@@ -51,6 +52,8 @@ import { parseAsksPush } from "./asks";
 import { startCourierGateway, type CourierGateway } from "./courier/runtime";
 import { courierPeerHash } from "./courier/intake";
 import { courierHost } from "./courier/host";
+import { eraseMcpEventsFiles } from "./mcp-events/store";
+import { startMcpEventsGateway, type McpEventsGateway } from "./mcp-events/runtime";
 
 const { backendOrigin, backendCallSecret, ...cfg } = gatewayConfig(process.env);
 const admit = createAdmissionRelay(backendOrigin, backendCallSecret);
@@ -58,11 +61,9 @@ const admit = createAdmissionRelay(backendOrigin, backendCallSecret);
 // history only.
 const aci = gatewayAci(cfg.upstream, { kind: cfg.inference?.kind, history: process.env.BOTS_HISTORY_ENABLED === "true" });
 
-/** How often open secret requests are checked with OpenKey; it keeps an approval for 10 minutes. */
-const SECRET_POLL_MS = 5_000;
 const secretStart = await startSecretGrantsWithStatus({ grantsDir: cfg.secretGrantsDir!, origins: SECRET_ORIGINS, reader: nodeSecretReader(SECRET_ORIGINS.node) });
 const secrets = secretStart.grants;
-if (secrets) setInterval(() => void secrets.poll().catch(() => undefined), SECRET_POLL_MS);
+const secretPoll = secrets ? startSecretPollLoop(secrets, { intervalsMs: SECRET_POLL_BACKOFF_MS }) : undefined;
 
 // Budgets persist on the gateway's own volume. An unreadable budget file stops the start (fails closed) with one
 // operator line naming the file and the recovery; the non-zero exit keeps Docker restarting it, each time logged.
@@ -78,6 +79,7 @@ function startGateway(): { gateway: Gateway; reads: MeetingDesk } {
       // Which conversations hold the owner's data, beside the budget file; an unreadable file stops the start.
       meetings: reads,
       privateFeed: feedPosts?.posts,
+      mcpEvents: mcpEvents?.runtime,
       actionStore: fileActionLedgerStore(join(dirname(cfg.budgetFile), "actions.json")),
       verifiedFetch: aci ? (botId, url, init, archive) => aci.fetch(botId, url, init, archive) : undefined,
       secrets,
@@ -99,6 +101,15 @@ let feedPosts: Awaited<ReturnType<typeof startFeedPosts>> | undefined;
 if (feedOwners.size && aci && backendCallSecret) {
   try { feedPosts = await startFeedPosts(dirname(cfg.budgetFile), feedOwners); }
   catch { console.error(JSON.stringify({ gateway: "feed_posts", outcome: "unavailable" })); }
+}
+let mcpEvents: McpEventsGateway | undefined;
+try {
+  mcpEvents = await startMcpEventsGateway({
+    root: dirname(cfg.budgetFile),
+    webhookBaseUrl: process.env.BOTS_MCP_WEBHOOK_BASE_URL,
+  });
+} catch {
+  console.error(JSON.stringify({ gateway: "mcp_events", outcome: "unavailable" }));
 }
 const { gateway, reads } = startGateway();
 let feedTasks: Awaited<ReturnType<typeof startFeedTasks>> | undefined;
@@ -186,6 +197,10 @@ const control = Bun.serve({
       try { return await courier?.control(req) ?? new Response(null, { status: 404 }); }
       catch { return new Response(null, { status: 503 }); }
     }
+    if (pathname.startsWith("/mcp-events/") || pathname.startsWith("/mcp-events-webhook/")) {
+      try { return await mcpEvents?.runtime.control(req) ?? new Response(null, { status: 503 }); }
+      catch { return new Response(null, { status: 503 }); }
+    }
     const eraseMatch = OWNER_ERASE_ROUTE.exec(pathname);
     if (eraseMatch) {
       return ownerErase(req, eraseMatch, {
@@ -195,6 +210,7 @@ const control = Bun.serve({
         eraseSealed: secrets ? undefined : botIds => removeSealedFor(cfg.secretGrantsDir!, botIds),
         erasePosts: owner => feedPosts ? feedPosts.posts.erase(owner) : eraseFeedPosts(dirname(cfg.budgetFile), owner),
         eraseTasks: owner => feedTasks ? feedTasks.scheduler.erase(owner) : eraseFeedTasks(dirname(cfg.budgetFile), owner),
+        eraseMcpEvents: owner => mcpEvents ? mcpEvents.runtime.erase(owner) : eraseMcpEventsFiles(dirname(cfg.budgetFile), owner),
         eraseCourier: owner => courier ? courier.erase(owner) : eraseCourierFiles(dirname(cfg.budgetFile), owner),
       });
     }
@@ -313,9 +329,11 @@ console.log(JSON.stringify({ gateway: "listening", models: cfg.models }));
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
+    secretPoll?.stop();
     feedPosts?.stop();
     feedTasks?.stop();
     courier?.stop();
+    void mcpEvents?.stop();
     for (const botId of [...listeners.keys()]) unlisten(botId);
     void control.stop(true);
     process.exit(0);

@@ -14,6 +14,8 @@ import { ACTION_ERRORS, type ActionsPush, type NewAction, type SecretCallPayload
 import { AskDesk, APP_TOOLS } from "./asks-desk";
 import { type AsksPush, type NewRequest, utcMinute } from "./asks";
 import { POST_TOOL, type FeedPolicy, type PrivateFeedPosts } from "./feed-posts";
+import type { McpEventsRuntime } from "./mcp-events/runtime";
+import { isMcpEventsTool } from "./mcp-events/tools";
 import { MeetingDesk } from "./meeting-reads";
 import { isMeetingTool, MEETING_TURN_HEADER, NO_MEETING_READ, type SiblingMeetingTurn, validMeetingTurn } from "./sibling-meetings";
 import type { ReadsPush } from "./reads";
@@ -304,6 +306,7 @@ export function fileBudgetStore(path: string): BudgetStore {
 
 export interface GatewayDeps {
   privateFeed?: PrivateFeedPosts;
+  mcpEvents?: McpEventsRuntime;
   fetch?: UpstreamFetch;
   verifiedFetch?: (botId: string, url: string, init: RequestInit, archive?: boolean) => Promise<Response>;
   now?: () => number;
@@ -397,6 +400,7 @@ export class Gateway {
   readonly #asks = new AskDesk(() => this.#now(), botId => this.#owners.get(botId) ?? botId);
   readonly #meetings: MeetingDesk;
   readonly #privateFeed?: PrivateFeedPosts;
+  readonly #mcpEvents?: McpEventsRuntime;
   readonly #feedKeys = new Map<string, string>();
   /** Whether deps.meetings was given. Without it (tests, local runs) no read can succeed even once the owner turns it
    *  on, so Main's read tools follow the setting as for any other bot, instead of being listed while off. */
@@ -461,6 +465,7 @@ export class Gateway {
     }
     this.#ownerStore = deps.ownerStore;
     this.#privateFeed = deps.privateFeed;
+    this.#mcpEvents = deps.mcpEvents;
     this.#meetings = deps.meetings ?? new MeetingDesk({ backendOrigin: "", backendCallSecret: undefined });
     this.#readsGiven = deps.meetings !== undefined;
     this.#meetings.setRefusalListener((botId, area, reason) => {
@@ -989,7 +994,8 @@ export class Gateway {
         const reads = this.#readsGiven && this.ownerOf(botId) === botId ? this.#meetings.mainTools(botId) : this.#meetings.tools(botId);
         const key = this.#feedKeys.get(botId);
         const post = key && server === "app" ? this.#privateFeed?.tool(this.ownerOf(botId)) : undefined;
-        const tools = server === "app" ? [...this.#appTools(botId), ...reads, ...(post ? [post] : [])] : TOOLS;
+        const eventsTools = server === "app" && this.#mcpEvents && this.ownerOf(botId) === botId ? this.#mcpEvents.tools() : [];
+        const tools = server === "app" ? [...this.#appTools(botId), ...reads, ...(post ? [post] : []), ...eventsTools] : TOOLS;
         return Response.json(rpcResult(id, { tools: servedTools<{ name: string }>(server, tools) }));
       }
       if (method === "tools/call") {
@@ -1036,6 +1042,13 @@ export class Gateway {
             }
             const result = await this.#meetings.call(botId, name, args);
             // A read's result is outside text: a question Main asks from now on may have been shaped by it.
+            if (!result.isError) this.#asks.markOutside(botId);
+            return Response.json(rpcResult(id, result));
+          }
+          if (this.#mcpEvents && isMcpEventsTool(name)) {
+            if (sibling) return Response.json(rpcResult(id, toolText("MCP event watches are only available to Main.", true)));
+            const result = await this.#mcpEvents.handleTool(this.ownerOf(botId), name, args);
+            // Verified external MCP event payloads are outside text for prompt-injection tracking.
             if (!result.isError) this.#asks.markOutside(botId);
             return Response.json(rpcResult(id, result));
           }

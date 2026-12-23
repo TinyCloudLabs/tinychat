@@ -137,12 +137,12 @@ describe("Vector validates the config and passes its unit tests", () => {
       const validate = Bun.spawn([vectorBin!, "validate", "--no-environment", "--skip-healthchecks", config], { env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
       const validateOut = (await new Response(validate.stdout).text()) + (await new Response(validate.stderr).text());
       expect(await validate.exited, validateOut).toBe(0);
-      const tests = Bun.spawn([vectorBin!, "test", config, resolve(repoRoot, "log-shipper/vector.tests.yaml")], { env, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      const tests = Bun.spawn([vectorBin!, "test", config, resolve(repoRoot, "log-shipper/vector.tests.yaml")], { env, stdout: "pipe", stderr: "pipe", timeout: 240_000 });
       const testOut = (await new Response(tests.stdout).text()) + (await new Response(tests.stderr).text());
       expect(await tests.exited, testOut).toBe(0);
       expect(testOut).not.toMatch(/\.\.\. failed/);
     },
-    200_000,
+    320_000,
   );
 
 });

@@ -9,9 +9,9 @@ import { autoApprovalMatched, ruleScope, ruleSentence } from "./ruleSuggest";
 const NOW = Date.parse("2026-12-03T12:00:00Z");
 function card(payload: Record<string, unknown> = {}, over: Partial<FeedCard> = {}): FeedCard {
   return {
-    cardId: "c", revision: 1, issuanceId: "i-c", kind: "decision", needsResponse: true, title: "Merge the docs fix?", body: "", urgency: 1,
+    cardId: "c", revision: 1, issuanceId: "i-c", kind: "decision", needsResponse: true, title: "Is the docs fix right?", body: "", urgency: 1,
     createdAt: "2026-12-03T10:00:00Z", choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }],
-    payload: { type: "review", project: "tinychat", priority: 3, batch: { eligible: true, choiceId: "ok" }, ...payload }, ...over,
+    payload: { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false, batch: { eligible: true, choiceId: "ok" }, ...payload }, ...over,
   } as FeedCard;
 }
 const FLAGGED = [true, "true", "yes", "false", 1, 0, "", null, {}, []];
@@ -29,7 +29,8 @@ describe("risk flags fail closed", () => {
   test("the rule floor refuses string and number flags, not only true", () => {
     for (const flag of ["outward", "destructive"]) {
       for (const value of FLAGGED) expect(ruleFloorRefusal(card({ [flag]: value }), "ok")).toBe("outward-facing or destructive");
-      for (const value of NOT_FLAGGED) expect(ruleFloorRefusal(card({ [flag]: value }), "ok")).toBeUndefined();
+      expect(ruleFloorRefusal(card({ [flag]: false }), "ok")).toBeUndefined();
+      expect(ruleFloorRefusal(card({ [flag]: undefined }), "ok")).toBe("not marked as neither outward-facing nor destructive");
     }
   });
 
@@ -123,7 +124,7 @@ describe("a claimed rule must be one that could have answered the card", () => {
   });
 
   test("a relabelled choice is not matched", () => {
-    const relabelled = card({ autoApproval: claim }, { choices: [{ id: "ok", label: "Approve and deploy" }, { id: "hold", label: "Hold" }] });
+    const relabelled = card({ autoApproval: claim }, { choices: [{ id: "ok", label: "Looks fine" }, { id: "hold", label: "Hold" }] });
     expect(autoApprovalMatched(relabelled, "agent-1", views)).toBe(false);
     expect(autoApprovalMatched(card({ autoApproval: claim }, { choices: [{ id: "hold", label: "Hold" }] }), "agent-1", views)).toBe(false);
   });
@@ -145,7 +146,7 @@ describe("a claimed rule must be one that could have answered the card", () => {
     // The named card is held to the same checks as a resolution revision.
     for (const named of [
       card({ project: "openkey" }), card({ type: "spend" }), card({ outward: true }), card({ priority: 0 }),
-      card({}, { choices: [{ id: "ok", label: "Approve and deploy" }] }),
+      card({}, { choices: [{ id: "ok", label: "Looks fine" }] }),
     ]) {
       expect(autoApprovalMatched(update, "agent-1", views, named)).toBe(false);
     }

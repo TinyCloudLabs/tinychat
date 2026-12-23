@@ -13,8 +13,8 @@ import { holdsTypedWords } from "@/shell/unsavedWork";
 /** What a send control reads while its answer waits (`seconds` left) or is being sent (null), naming who gets it (`to`). */
 export const sendingLabel = (seconds: number | null, verb = "Sending", to?: string) => seconds === null ? "Sending…" : `${verb}${to ? ` to ${to}` : ""} in ${seconds}s`;
 
-/** The line a card keeps once its answer is sent: what was chosen, or else what was written. */
-export const answerSummary = (label?: string, text?: string) => label ? `You chose ${label}` : `You answered “${text}”`;
+/** The line a card keeps once its answer is sent: what was chosen (by the owner or by their rule), or else what was written. */
+export const answerSummary = (label?: string, text?: string, byRule = false) => label ? `${byRule ? "Your rule answered" : "You chose"} ${label}` : `You answered “${text}”`;
 
 export interface AnswerOption {
   id: string; label: string; detail?: string; cost?: string;

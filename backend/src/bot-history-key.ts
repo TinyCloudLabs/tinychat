@@ -17,6 +17,8 @@ export { BOT_HISTORY_KEY_PATH };
 
 /** Longest lifetime accepted for a bot-history key descriptor: 90 days. */
 export const BOT_HISTORY_KEY_MAX_MS = 90 * 86_400_000;
+/** Longest lifetime accepted for a base key descriptor: 30 days. */
+export const BASE_KEY_MAX_MS = 30 * 86_400_000;
 const CLOCK_SKEW_MS = 300_000;
 const ML_KEM_768_PUBLIC_KEY_BYTES = 1184;
 
@@ -48,6 +50,16 @@ export interface SignedBotHistoryKeyEnvelope {
 
 export interface VerifiedBotHistoryKeyDescriptor {
   descriptor: BotHistoryKeyDescriptorPayload;
+  expiresAtMs: number;
+}
+
+/**
+ * What a verified base key descriptor states. It carries no descriptor or envelope, so it cannot be stored or sealed to.
+ */
+export interface VerifiedBaseKeyDescriptor {
+  keyVersion: number;
+  publicEncryptionKey: string;
+  iat: number;
   expiresAtMs: number;
 }
 
@@ -105,39 +117,47 @@ function decodeSignatureBytes(value: string): Buffer | null {
   return bytes.length === 64 ? bytes : null;
 }
 
-const EXPECTED_FIELDS = [
+const BASE_FIELDS: readonly string[] = [
   "alg",
   "exp",
   "iat",
-  "keyAttestation",
   "keyPath",
   "keyVersion",
   "kind",
   "networkId",
   "owner",
   "publicEncryptionKey",
-  "publicKemKey",
-  "publicKemKeyHash",
   "state",
   "type",
   "v",
-] as const;
+];
+const EXPECTED_FIELDS: readonly string[] = [...BASE_FIELDS, "keyAttestation", "publicKemKey", "publicKemKeyHash"].sort();
+
+const hasExactFields = (value: Record<string, unknown>, fields: readonly string[]): boolean => {
+  const keys = Object.keys(value).sort();
+  return keys.length === fields.length && keys.every((k, i) => k === fields[i]);
+};
+
+const reject = (reason = "history_key_descriptor_rejected"): never => {
+  throw new HistoryKeyDescriptorRejected(reason);
+};
+
+/** True when the descriptor has exactly the twelve base fields. */
+export const isBaseKeyDescriptor = (descriptor: unknown): boolean =>
+  isRecord(descriptor) && hasExactFields(descriptor, BASE_FIELDS);
 
 /**
- * Verifies an owner-signed bot-history key descriptor against derivations from the
- * authenticated owner `address`. Never trusts owner, networkId, or keyPath from input.
- * `renewal` (from the verify-renewal bearer) carries a session past its SIWE's signed end.
+ * Checks shared by both descriptor shapes: the exact field set, the values derived from the authenticated owner
+ * `address`, the lifetime, and the SIWE -> session key -> descriptor signature chain. `checkKeys` runs before the
+ * lifetime and signature checks.
  */
-export async function verifyBotHistoryKeyDescriptor(
+async function verifySignedDescriptor(
   address: string,
   input: unknown,
-  nowMs = Date.now(),
+  shape: { fields: readonly string[]; maxMs: number; checkKeys?: (descriptor: Record<string, unknown>, networkId: string) => void },
+  nowMs: number,
   renewal?: SessionRenewal,
-  trustedNodeIds?: readonly string[],
-): Promise<VerifiedBotHistoryKeyDescriptor> {
-  const reject = (reason = "history_key_descriptor_rejected"): never => {
-    throw new HistoryKeyDescriptorRejected(reason);
-  };
+): Promise<{ descriptor: Record<string, unknown>; expiresAtMs: number }> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error("history_owner_invalid");
   if (!isRecord(input)) return reject();
 
@@ -153,10 +173,7 @@ export async function verifyBotHistoryKeyDescriptor(
   }
 
   // Reject unexpected or missing fields so canonical JSON covers the exact schema.
-  const keys = Object.keys(descriptor).sort();
-  if (keys.length !== EXPECTED_FIELDS.length || keys.some((k, i) => k !== EXPECTED_FIELDS[i])) {
-    return reject();
-  }
+  if (!hasExactFields(descriptor, shape.fields)) return reject();
 
   const expectedOwner = canonicalHistoryOwnerDid(address);
   const expectedNetworkId = botHistoryNetworkId(address);
@@ -174,9 +191,6 @@ export async function verifyBotHistoryKeyDescriptor(
     !Number.isSafeInteger(descriptor.keyVersion) ||
     descriptor.keyVersion < 1 ||
     typeof descriptor.publicEncryptionKey !== "string" ||
-    typeof descriptor.publicKemKey !== "string" ||
-    typeof descriptor.publicKemKeyHash !== "string" ||
-    !isRecord(descriptor.keyAttestation) ||
     typeof descriptor.iat !== "number" ||
     !Number.isSafeInteger(descriptor.iat) ||
     typeof descriptor.exp !== "number" ||
@@ -186,6 +200,79 @@ export async function verifyBotHistoryKeyDescriptor(
   }
 
   if (decodeCanonicalBase64(descriptor.publicEncryptionKey, 32) === null) return reject();
+  shape.checkKeys?.(descriptor, expectedNetworkId);
+
+  const iatMs = descriptor.iat * 1000;
+  const expMs = descriptor.exp * 1000;
+  if (expMs <= nowMs) throw new HistoryKeyDescriptorExpired(expMs);
+  if (iatMs > nowMs + CLOCK_SKEW_MS || expMs <= iatMs) return reject();
+  if (expMs - iatMs > shape.maxMs) return reject("history_key_descriptor_lifetime_exceeded");
+  if (expMs > nowMs + shape.maxMs) return reject("history_key_descriptor_lifetime_exceeded");
+
+  // Verify the owner SIWE session binds `signerDid` to `address`.
+  if (!signerDid.startsWith("did:key:") || signerDid.includes("#")) return reject();
+  let session: Awaited<ReturnType<typeof verifySiweSession>>;
+  try {
+    session = await verifySiweSession(siwe, signature);
+  } catch {
+    return reject();
+  }
+  const sessionEndMs = sessionAuthorityEnd(session, renewal);
+  if (
+    session.address.toLowerCase() !== address.toLowerCase() ||
+    session.chainId !== 1 ||
+    !Number.isFinite(sessionEndMs) ||
+    sessionEndMs <= nowMs
+  ) {
+    return reject();
+  }
+  // Cap at min(session, maxMs): descriptor exp must not outlive the session's signed or renewed end.
+  if (expMs > sessionEndMs) return reject("history_key_descriptor_lifetime_exceeded");
+  const boundDid = session.uri.split("#")[0];
+  if (boundDid !== signerDid) return reject();
+
+  const sigBytes = decodeSignatureBytes(descriptorSignature);
+  if (!sigBytes) return reject();
+  const canonical = canonicalizeEncryptionJson(JSON.parse(JSON.stringify(descriptor)));
+  try {
+    if (!verifyDidKeyEd25519Signature(signerDid, Buffer.from(canonical, "utf8"), sigBytes)) return reject();
+  } catch {
+    return reject();
+  }
+
+  return { descriptor, expiresAtMs: expMs };
+}
+
+/**
+ * Verifies an owner-signed bot-history key descriptor against derivations from the
+ * authenticated owner `address`. Never trusts owner, networkId, or keyPath from input.
+ * `renewal` (from the verify-renewal bearer) carries a session past its SIWE's signed end.
+ */
+export async function verifyBotHistoryKeyDescriptor(
+  address: string,
+  input: unknown,
+  nowMs = Date.now(),
+  renewal?: SessionRenewal,
+  trustedNodeIds?: readonly string[],
+): Promise<VerifiedBotHistoryKeyDescriptor> {
+  const { descriptor, expiresAtMs } = await verifySignedDescriptor(address, input, {
+    fields: EXPECTED_FIELDS,
+    maxMs: BOT_HISTORY_KEY_MAX_MS,
+    checkKeys: (fields, networkId) => checkAttestedKeys(fields, networkId, trustedNodeIds),
+  }, nowMs, renewal);
+  return { descriptor: descriptor as unknown as BotHistoryKeyDescriptorPayload, expiresAtMs };
+}
+
+/** Checks the ML-KEM key fields and the node's attestation of both public keys. */
+function checkAttestedKeys(fields: Record<string, unknown>, networkId: string, trustedNodeIds?: readonly string[]): void {
+  if (
+    typeof fields.publicKemKey !== "string" ||
+    typeof fields.publicKemKeyHash !== "string" ||
+    !isRecord(fields.keyAttestation)
+  ) {
+    return reject();
+  }
+  const descriptor = fields as unknown as BotHistoryKeyDescriptorPayload;
   if (decodeCanonicalBase64(descriptor.publicKemKey, ML_KEM_768_PUBLIC_KEY_BYTES) === null) return reject();
   if (!/^[0-9a-f]{64}$/.test(descriptor.publicKemKeyHash)) return reject();
 
@@ -207,7 +294,7 @@ export async function verifyBotHistoryKeyDescriptor(
         publicKemKeyHash: descriptor.publicKemKeyHash,
         keyAttestation: descriptor.keyAttestation,
       },
-      networkId: expectedNetworkId,
+      networkId,
       keyPath: BOT_HISTORY_KEY_PATH,
       keyVersion: descriptor.keyVersion,
       trustedNodeIds: effectiveTrustedNodeIds,
@@ -215,47 +302,18 @@ export async function verifyBotHistoryKeyDescriptor(
   } catch {
     return reject();
   }
+}
 
-  const iatMs = descriptor.iat * 1000;
-  const expMs = descriptor.exp * 1000;
-  if (expMs <= nowMs) throw new HistoryKeyDescriptorExpired(expMs);
-  if (iatMs > nowMs + CLOCK_SKEW_MS || expMs <= iatMs) return reject();
-  if (expMs - iatMs > BOT_HISTORY_KEY_MAX_MS) return reject("history_key_descriptor_lifetime_exceeded");
-  if (expMs > nowMs + BOT_HISTORY_KEY_MAX_MS) return reject("history_key_descriptor_lifetime_exceeded");
-
-  // Verify the owner SIWE session binds `signerDid` to `address`.
-  if (!signerDid.startsWith("did:key:") || signerDid.includes("#")) return reject();
-  let session: Awaited<ReturnType<typeof verifySiweSession>>;
-  try {
-    session = await verifySiweSession(siwe, signature);
-  } catch {
-    return reject();
-  }
-  const sessionEndMs = sessionAuthorityEnd(session, renewal);
-  if (
-    session.address.toLowerCase() !== address.toLowerCase() ||
-    session.chainId !== 1 ||
-    !Number.isFinite(sessionEndMs) ||
-    sessionEndMs <= nowMs
-  ) {
-    return reject();
-  }
-  // Cap at min(session, 90 d): descriptor exp must not outlive the session's signed or renewed end.
-  if (expMs > sessionEndMs) return reject("history_key_descriptor_lifetime_exceeded");
-  const boundDid = session.uri.split("#")[0];
-  if (boundDid !== signerDid) return reject();
-
-  const sigBytes = decodeSignatureBytes(descriptorSignature);
-  if (!sigBytes) return reject();
-  const payload = descriptor as unknown as BotHistoryKeyDescriptorPayload;
-  const canonical = canonicalizeEncryptionJson(JSON.parse(JSON.stringify(payload)));
-  try {
-    if (!verifyDidKeyEd25519Signature(signerDid, Buffer.from(canonical, "utf8"), sigBytes)) return reject();
-  } catch {
-    return reject();
-  }
-
-  return { descriptor: payload, expiresAtMs: expMs };
+/** Verifies an owner-signed descriptor that has exactly the twelve base fields. Returns only what it states. */
+export async function verifyBaseKeyDescriptor(
+  address: string,
+  input: unknown,
+  nowMs = Date.now(),
+  renewal?: SessionRenewal,
+): Promise<VerifiedBaseKeyDescriptor> {
+  const { descriptor, expiresAtMs } = await verifySignedDescriptor(address, input, { fields: BASE_FIELDS, maxMs: BASE_KEY_MAX_MS }, nowMs, renewal);
+  const { keyVersion, publicEncryptionKey, iat } = descriptor as unknown as VerifiedBaseKeyDescriptor;
+  return { keyVersion, publicEncryptionKey, iat, expiresAtMs };
 }
 
 /**
@@ -284,4 +342,13 @@ export function assertDescriptorPinCompatible(
   ) {
     throw new HistoryKeyDescriptorRejected("history_key_mismatch");
   }
+}
+
+/** Compares a base descriptor with the stored one: version, public key and issue time. */
+export function assertBaseDescriptorMatches(
+  existing: Pick<BotHistoryKeyDescriptorPayload, "keyVersion" | "publicEncryptionKey" | "iat">,
+  next: VerifiedBaseKeyDescriptor,
+): void {
+  assertDescriptorPinCompatible({ keyVersion: existing.keyVersion, publicEncryptionKey: existing.publicEncryptionKey }, next);
+  if (next.iat < existing.iat) throw new HistoryKeyDescriptorRejected("history_key_descriptor_stale");
 }

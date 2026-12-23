@@ -2,14 +2,15 @@ import type { FeedCardState, FeedResponse, FeedResponseHandling, FeedResponsePay
 import { cardGroup, emptySitrepOwnerData, ownerThreadResponseKey, parseSitrepCardPayload, mergeSitrepStates, validateState, type GroupPriority, type SitrepOwnerData } from "@tinyboilerplate/core/feed/sitrep";
 import { addCanonicalOwnerEvent, combineOwnerData } from "./sitrepOwnerStore";
 import { isCourierPublisher } from "./feedData";
+import { RULE_ANSWER_TYPE } from "./feedRuleNames";
 import { homeGroupScope, ownerCardKey } from "./feedIdentity";
 import type { AgentRead } from "./feedRead";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import type { OwnerArchiveProjection } from "./sitrepArchiveStore";
 
 const TYPED_PAYLOADS = new Set(["sitrep.answer", "sitrep.claim", "sitrep.state", "sitrep.thread", "sitrep.note", "sitrep.hold-notice"]);
-/** A plain card's private payloads Home reads back: a post's answers. */
-const PLAIN_PAYLOADS = new Set(["feed.page"]);
+/** A plain card's private payloads Home reads back: a post's answers, and which rule gave an answer. */
+const PLAIN_PAYLOADS = new Set(["feed.page", RULE_ANSWER_TYPE]);
 
 /**
  * The agent's handling of each response, by responseId, from its agent's read. The card's newest answer or

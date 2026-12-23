@@ -204,7 +204,9 @@ provider refusal can be read without public Phala logs. Same pattern as tinyclou
   the two retention-sweep events (`retention_sweep_stalled`, `alert:true`, with `indexes_unreadable`, `errors`, `overdue_rows` and
   `consecutive_passes` counts only: the content sweep has failed for about 30 minutes or a row is over an hour past its 14-day
   deadline, repeated at most every 30 minutes; `retention_sweep_recovered` once it clears; event names stay under 32 characters
-  or the redaction transform rewrites them), the per-request `tinychat_request` record (TC-2537) and the
+  or the redaction transform rewrites them), the `transcriber_purge_summary` counts (below),
+  `bot_history_key_waiting` (`warn`, `count` 0 to 1000 only: bots tried in one history pass that had no usable key; retries back
+  off, so it is not a total; in its own lane of 10 per minute and outside `other_count`), the per-request `tinychat_request` record (TC-2537) and the
   `trustbot_read_settled` record for each owner-read attempt (TC-4423, below).
   Everything else is dropped, not redacted: free text, stack frames, lines over 2048 characters.
   A redaction transform (DIDs, `0x` addresses, JWTs, bearer tokens, URLs, emails, long base64) runs first as a second
@@ -255,6 +257,19 @@ provider refusal can be read without public Phala logs. Same pattern as tinyclou
   or the owner's summary. Telegram reads are not audited and do not ship. Vector caps the lane at
   120/minute, and these records do not count toward `backend_diagnostic_summary.other_count`. The record is
   best effort: a failed log write never changes how a read ends.
+- **Recording removals waiting for confirmation.** The backend writes one `transcriber_purge_summary` (`info`) line with
+  whole numbers only; no address, recording id, reason text or hash is a field. A recording is counted once.
+  `pending` are the recordings now waiting, and `refused_row_mismatch` + `refused_other` + `untried` always add up to it:
+  each counts under how its latest try ended, or as `untried` when this process has not tried it yet.
+  `same_as_last` is how many of them were also in the previous line; `-1` means this process has written none yet, which also
+  marks a restart. `oldest_try_age_s` is the age of the least recent latest try, `-1` when none was tried.
+  `gone` are the recordings confirmed gone since the previous line, and `left_unconfirmed` those that stopped waiting for any
+  other reason. `unreadable` is how many addresses could not be read, plus one while the scan at start is unfinished or
+  after it failed; above 0, `pending` can be too low. The set is unchanged when `same_as_last` equals `pending` and both
+  `gone` and `left_unconfirmed` are 0. A line is written about a minute after start, once more when every waiting recording
+  has been tried (within about an hour), then every hour while something waits or is unreadable, and once a day otherwise.
+  It has its own Vector `throttle` of 10 per minute and does not count toward `backend_diagnostic_summary.other_count`.
+  The counts come from the index reads the retry sweep makes anyway and never change when a removal is retried.
 - **Request records (TC-2537).** The allowlist rebuilds each `tinychat_request` from these fields only:
   `request_id`, `method`, `route_template` (the record's `route`), `status`, `duration_ms` (0.1 ms), `stream`, `code`,
   `failure_cause` (`model` or `ours`), `failure_hop` and `upstream_status` (`upstream_failed` streams only: the failing hop, one of `http_status`, `aci_connect`, `stream_error_frame`, `stream_read` or `fetch_other`, and the upstream HTTP status when a response was received), `upstream_error` (failed meeting interpretation replies only: the provider's error `code`, else its `type`, when it matches `^[a-z0-9_.-]{1,40}$`, else `other`; never the message), `upstream_error_param` (the same rule applied to the provider's error `param`), `interpretation_ms` (agent turns whose meeting interpretation step ran: its elapsed milliseconds, 0 to 600000), `interp_ttfb_ms`, `interp_first_ms`, `interp_rsn_frames` and `interp_rsn_bytes` (`interpretation_timeout` and `upstream_incomplete` streams only, once the provider sent a body byte: milliseconds to the first body chunk and to the first content or tool-call frame, 0 to 600000, then the count, 0 to 1000000, and the UTF-8 byte total, 0 to 100000000, of reasoning deltas; never their text), `model` (agent chat and chat: the offered model id, else `other`; never the request value), `credits`, `account_hash`, plus `svc`, `event`, `level` (`error` for a 5xx, else `info`) and `ts`.

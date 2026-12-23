@@ -77,7 +77,8 @@ export function NativeSignIn(props: {
           </div>
         ) : null}
         <div className="flex flex-col gap-3">
-          <img src="/icons/pwa-192.png" alt="" className="size-12 rounded-2xl" />
+          <img src="/icons/pwa-192.png" alt="" className="size-12 rounded-2xl dark:hidden" />
+          <img src="/icons/pwa-dark-192.png" alt="" className="hidden size-12 rounded-2xl dark:block" />
           <div className="flex flex-col gap-1.5">
             <h1 className="font-display text-title-2 tracking-tight">Sign in to TinyCloud One</h1>
             <p className="text-callout text-muted-foreground">{NATIVE_SIGN_IN_SUBCOPY}</p>

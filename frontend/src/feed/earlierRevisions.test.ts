@@ -9,9 +9,9 @@ import { autoApprovalMatched } from "./ruleSuggest";
 
 const source = { sourceId: "board", agentDid: "did:key:board", label: "Board" } as unknown as FeedSource;
 const typed = (revision: number, extra: Record<string, unknown> = {}): FeedCard => ({ cardId: "c", revision, issuanceId: `i${revision}`, kind: "decision", needsResponse: true, title: "T", body: "", urgency: 1, createdAt: `2026-12-0${revision}T00:00:00.000Z`,
-  choices: [{ id: "yes", label: "Yes" }], payload: { type: "do", project: "p", priority: 3, sitrep: { version: 1, record: { kind: "ask", id: "a", rev: revision } }, ...extra } } as FeedCard);
+  choices: [{ id: "yes", label: "Yes" }], payload: { type: "do", project: "p", priority: 3, outward: false, destructive: false, sitrep: { version: 1, record: { kind: "ask", id: "a", rev: revision } }, ...extra } } as FeedCard);
 const plain = (revision: number, replies: string[] = []): FeedCard => ({ cardId: "c", revision, issuanceId: `i${revision}`, kind: "decision", needsResponse: true, title: "T", body: "", urgency: 1, createdAt: `2026-12-0${revision}T00:00:00.000Z`,
-  choices: [{ id: "yes", label: "Yes" }], payload: { type: "do", project: "p", priority: 3, ...(replies.length ? { render: "thread", replies: replies.map((text) => ({ text })) } : {}) } } as FeedCard);
+  choices: [{ id: "yes", label: "Yes" }], payload: { type: "do", project: "p", priority: 3, outward: false, destructive: false, ...(replies.length ? { render: "thread", replies: replies.map((text) => ({ text })) } : {}) } } as FeedCard);
 const entryOf = (card: FeedCard, earlierRevisions: FeedCard[]): HomeFeedEntry => ({ source, state: { card, response: null, acknowledgement: null, outcome: null },
   view: { sourceId: "board", cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId }, responses: [], earlierRevisions });
 

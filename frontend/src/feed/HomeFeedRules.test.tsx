@@ -17,7 +17,7 @@ afterAll(() => { delete (import.meta.env as Record<string, unknown>)[FLAG]; });
 /**
  * Every tap teaches: optional reason chips after an answer, a rule suggested after three of the same answer (never for
  * cards under the safety floor), a rule that exists only once the owner approves it, and a Rules list with one-tap
- * revoke. Nothing here auto-approves: that is the agent's helper, after the same floor (feed-publish-decision.mjs).
+ * revoke. Answering a card by an approved rule is the store's (ruleEnforcer.test.ts); this page's source has none.
  */
 type Choice = { id: string; label: string; edit?: Record<string, unknown> };
 function entry(cardId: string, title: string, payload: Record<string, unknown> = {}, choices: Choice[] = [{ id: "approve", label: "Approve" }, { id: "hold", label: "Hold" }], urgency = 1): HomeFeedEntry {
@@ -35,7 +35,7 @@ function entry(cardId: string, title: string, payload: Record<string, unknown> =
   } as HomeFeedEntry;
 }
 
-const reviewPayload = { type: "review", project: "tinychat", priority: 3 };
+const reviewPayload = { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false };
 const okChoices: Choice[] = [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }];
 function answeredEntry(cardId: string, payload: Record<string, unknown> = reviewPayload, choiceId = "ok", day = 1): HomeFeedEntry {
   const item = entry(cardId, `Review ${cardId}?`, payload, okChoices);
@@ -151,7 +151,7 @@ test("three of the same answer suggest a rule; nothing is written until the owne
   await settle();
   const review = suggestionOf(host)!;
   expect(review.textContent).toContain("Approve this rule?");
-  expect(review.textContent).toContain("Rules never spend, grant access, send, publish, ship or make other rules");
+  expect(review.textContent).toContain("Rules never spend, grant access, send, publish, ship, merge, deploy, delete or make other rules, and never touch drafts, top-priority or urgent cards. Those always wait for you.");
   expect(feed.messages).toHaveLength(0);
   await act(async () => button(review, "Approve rule")!.click());
   await settle();
@@ -347,13 +347,13 @@ test("a reason chip keeps focus: on the Why line once it is sent", async () => {
 });
 
 test("rule sentences use the owner's words for card types and never a raw rule key", async () => {
-  const task = { type: "do", project: "site", priority: 3, ruleKey: "release-notes" };
+  const task = { type: "do", project: "site", priority: 3, outward: false, destructive: false, ruleKey: "docs-wording" };
   const host = await mount(store(["a", "b", "c"].map((id, index) => answeredEntry(id, task, "ok", index + 1)).concat(entry("open", "Something else?"))).source);
   await settle();
   const text = suggestionOf(host)!.textContent ?? "";
-  expect(text).toContain("on 3 task cards for site about “release notes” from Avery.");
+  expect(text).toContain("on 3 task cards for site about “docs wording” from Avery.");
   expect(text).not.toContain("do cards");
-  expect(text).not.toContain("(release-notes)");
+  expect(text).not.toContain("(docs-wording)");
 });
 
 test("the header row wraps on a narrow screen so the Feed title keeps its width", async () => {
@@ -367,9 +367,9 @@ test("the header row wraps on a narrow screen so the Feed title keeps its width"
 
 test("a card that says a rule answered it is marked when no active rule of that agent matches", async () => {
   // The update names the card the rule answered, as the publisher writes it.
-  const answered = entry("answered", "Merge the docs fix?", { type: "review", project: "tinychat", priority: 3 }, [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }]);
+  const answered = entry("answered", "Is the docs fix right?", { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false }, [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }]);
   const claim = (cardId: string, ruleId: string) => {
-    const item = entry(cardId, `Auto-approved by rule: ${cardId}`, { type: "news", autoApproval: { ruleId, choiceId: "ok", cardId: "answered", revision: 1, issuanceId: "issuance-answered" } }, []);
+    const item = entry(cardId, `Answered by your rule: ${cardId}`, { type: "news", autoApproval: { ruleId, choiceId: "ok", cardId: "answered", revision: 1, issuanceId: "issuance-answered" } }, []);
     item.state.card = { ...item.state.card, kind: "update", needsResponse: false, createdAt: "2026-12-03T11:00:00Z" };
     return item;
   };
@@ -391,19 +391,19 @@ test("a card that says a rule answered it is marked when no active rule of that 
 });
 
 test("an update is marked when the card it names is missing, outside the rule, or relabelled; a resolution revision is checked itself", async () => {
-  const reviewPayload = { type: "review", project: "tinychat", priority: 3 };
+  const reviewPayload = { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false };
   const looksGood = [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }];
   const originals = [
-    entry("outside", "Spend on the openkey account?", { ...reviewPayload, project: "openkey" }, looksGood),
-    entry("relabelled", "Deploy?", reviewPayload, [{ id: "ok", label: "Approve and deploy" }, { id: "hold", label: "Hold" }]),
+    entry("outside", "Is the openkey page right?", { ...reviewPayload, project: "openkey" }, looksGood),
+    entry("relabelled", "Is the site page right?", reviewPayload, [{ id: "ok", label: "Looks fine" }, { id: "hold", label: "Hold" }]),
   ];
   const update = (cardId: string, names: string) => {
-    const item = entry(cardId, `Auto-approved by rule: ${names}`, { type: "news", autoApproval: { ruleId: "rule-a", choiceId: "ok", cardId: names, revision: 1, issuanceId: `issuance-${names}` } }, []);
+    const item = entry(cardId, `Answered by your rule: ${names}`, { type: "news", autoApproval: { ruleId: "rule-a", choiceId: "ok", cardId: names, revision: 1, issuanceId: `issuance-${names}` } }, []);
     item.state.card = { ...item.state.card, kind: "update", needsResponse: false, createdAt: "2026-12-03T11:00:00Z" };
     return item;
   };
   const resolution = (cardId: string, payload: Record<string, unknown>, choices = looksGood) => {
-    const item = entry(cardId, `Resolved ${cardId}`, { ...payload, autoApproval: { ruleId: "rule-a", choiceId: "ok" }, resolution: { state: "resolved", reason: "Auto-approved by rule", at: "2026-12-03T11:00:00Z" } }, choices);
+    const item = entry(cardId, `Resolved ${cardId}`, { ...payload, autoApproval: { ruleId: "rule-a", choiceId: "ok" }, resolution: { state: "resolved", reason: "Answered by your rule", at: "2026-12-03T11:00:00Z" } }, choices);
     item.state.card = { ...item.state.card, revision: 2, issuanceId: `${cardId}-r2`, createdAt: "2026-12-03T11:00:00Z" };
     item.view = { ...item.view, revision: 2, issuanceId: `${cardId}-r2` };
     return item;
@@ -411,7 +411,7 @@ test("an update is marked when the card it names is missing, outside the rule, o
   const host = await mount(store([
     ...originals, update("names-missing", "gone"), update("names-outside", "outside"), update("names-relabelled", "relabelled"),
     resolution("resolved-inside", reviewPayload), resolution("resolved-spend", { ...reviewPayload, type: "spend" }),
-    resolution("resolved-relabelled", reviewPayload, [{ id: "ok", label: "Approve and deploy" }]),
+    resolution("resolved-relabelled", reviewPayload, [{ id: "ok", label: "Looks fine" }]),
   ], [activeRule()]).source);
   await settle();
   const markOn = async (cardId: string) => {

@@ -3,6 +3,7 @@
 import type { FeedCard, FeedResponse, FeedResponsePayload, NewFeedMessage } from "@tinycloud/sdk-services/feed";
 import { lifecycleOver } from "./cardLifecycle";
 import { DISMISSED_RULES_KEY } from "./ruleDismissedStore";
+import { RULE_ANSWER_TYPE } from "./feedRuleNames";
 import {
   RULE_DEFAULT_DAYS, RULE_FLOOR_TYPES, RULE_MESSAGE_TYPE, RULE_REPEATS, RULE_TYPES, REASON_MESSAGE_TYPE, ruleConditionOf, ruleFloorRefusal, sameCondition,
   type FeedRule, type FeedRuleRecord, type RuleAction, type RuleCondition, type RuleView, type RuleStatus,
@@ -36,17 +37,39 @@ export function ruleViews(records: readonly FeedRuleRecord[], now: number): Rule
   return views.sort((a, b) => Date.parse(b.rule.createdAt) - Date.parse(a.rule.createdAt) || a.rule.id.localeCompare(b.rule.id));
 }
 
-/** The active rule that would answer this card now, after the floor and the card's own lifecycle; else undefined. */
-export function ruleFor(card: FeedCard, sourceId: string, views: readonly RuleView[], now: number): RuleView | undefined {
+/** The active rules that cover this card now, after the floor and the card's own lifecycle, newest first. */
+export function rulesFor(card: FeedCard, sourceId: string, views: readonly RuleView[], now: number): RuleView[] {
   const condition = ruleConditionOf(card);
-  if (!condition || lifecycleOver(card, now)) return undefined;
-  return views.find((view) => view.status === "active" && view.sourceId === sourceId && sameCondition(view.rule.condition, condition)
+  if (!condition || lifecycleOver(card, now)) return [];
+  return views.filter((view) => view.status === "active" && view.sourceId === sourceId && sameCondition(view.rule.condition, condition)
     && !ruleFloorRefusal(card, view.rule.action.choiceId)
     && card.choices?.find((choice) => choice.id === view.rule.action.choiceId)?.label === view.rule.action.choiceLabel);
 }
 
+/**
+ * The rule that may answer this card now, from the agent's complete rule records; undefined leaves it to the owner.
+ * Several rules that give the same answer count as one, the oldest; rules with different answers give none.
+ */
+export function decidingRule(card: FeedCard, sourceId: string, records: readonly FeedRuleRecord[], now: number): FeedRule | undefined {
+  const condition = ruleConditionOf(card);
+  // A post is answered question by question on its page (postAnswers.ts); a rule only ever gives one choice.
+  if (!condition || card.payload?.page !== undefined) return undefined;
+  const own = records.filter((item) => item.sourceId === sourceId);
+  if (!own.some((item) => sameCondition(item.rule.condition, condition))) return undefined;
+  const views = ruleViews(own, now);
+  // An id whose records disagree is not trusted, whichever of its records is about cards like this one.
+  const untrusted = new Set(views.filter((view) => view.status === "outside-floor").map((view) => view.rule.id));
+  if (own.some((item) => untrusted.has(item.rule.id) && sameCondition(item.rule.condition, condition))) return undefined;
+  const matches = rulesFor(card, sourceId, views, now);
+  // Newest first (ruleViews), so the last is the oldest.
+  const rule = matches.at(-1)?.rule;
+  if (!rule || matches.some((match) => match.rule.action.choiceId !== rule.action.choiceId)) return undefined;
+  // Two choices under one id: which one the rule means is not certain.
+  return card.choices!.filter((choice) => choice.id === rule.action.choiceId).length === 1 ? rule : undefined;
+}
+
 /** One plain answered card, as rule suggestions see it. */
-export interface AnsweredCard { sourceId: string; agent: string; card: FeedCard; response: Pick<FeedResponse, "kind" | "choiceId" | "text" | "createdAt"> | null }
+export interface AnsweredCard { sourceId: string; agent: string; card: FeedCard; response: Pick<FeedResponse, "kind" | "choiceId" | "text" | "createdAt" | "payloadType"> | null }
 
 export interface RuleSuggestion {
   key: string;
@@ -62,13 +85,14 @@ export interface RuleSuggestion {
 /**
  * A rule worth suggesting: the owner gave the same plain answer (no words) on RULE_REPEATS cards of one agent with the
  * same type, project and rule key, every one inside the floor, and no rule covers it yet. The newest such group wins.
- * Dismissed suggestions and anything the owner revoked are not offered again.
+ * Dismissed suggestions and anything the owner revoked are not offered again. An answer a rule gave is not the owner's
+ * and never counts.
  */
 export function ruleSuggestion(answered: readonly AnsweredCard[], views: readonly RuleView[], dismissed: ReadonlySet<string>): RuleSuggestion | undefined {
   const groups = new Map<string, { cards: Map<string, AnsweredCard>; condition: RuleCondition; action: RuleAction }>();
   for (const item of answered) {
     const response = item.response;
-    if (!response || response.kind !== "answer" || !response.choiceId || response.text !== undefined) continue;
+    if (!response || response.kind !== "answer" || !response.choiceId || response.text !== undefined || response.payloadType === RULE_ANSWER_TYPE) continue;
     const condition = ruleConditionOf(item.card);
     const choice = item.card.choices?.find((candidate) => candidate.id === response.choiceId);
     if (!condition || !choice || ruleFloorRefusal(item.card, choice.id)) continue;
@@ -121,7 +145,7 @@ export const ruleSentence = (rule: Pick<FeedRule, "condition" | "action">) => `A
  *   Feed has found it. Not found, or not the card named: not matched.
  * - otherwise the card itself (the resolution revision of the answered card).
  * That card must be inside the rule's condition, pass the safety floor for the rule's choice, and still offer that
- * choice under the rule's label: the same checks the publisher makes before a rule answers (ruleFor).
+ * choice under the rule's label: the same checks the publisher makes before a rule answers (rulesFor).
  */
 export function autoApprovalMatched(card: FeedCard, sourceId: string, views: readonly RuleView[], named?: FeedCard | null): boolean {
   const claim = card.payload?.autoApproval;

@@ -30,8 +30,9 @@ import type { BatchItem, BatchResult } from "./BatchApprove";
 import { DECIDE_COPY, decisionsCount, rankDecisions } from "./decideRank";
 import { readDecideView, saveDecideView } from "./feedViewMode";
 import { batchApprovalOf, choiceEdit, draftOf, editedTextProblem, RESOLUTION_WORD, resolutionOf, waitingOnOf } from "./cardLifecycle";
-import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
+import { isUnseenRuleAnswer, REASON_MESSAGE_TYPE, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
+import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
 import { CardRatingController, useCardRatingSlots } from "./CardRatingBar";
 import { isCardRating } from "./cardRatingNames";
@@ -211,6 +212,9 @@ const LazyBatchApprove = lazyTab("Approve several", () => import("./BatchApprove
 const LazyRuleCenter = lazyTab("Rules", () => import("./RulesPanel").then((module) => module.RuleCenter));
 const LazyAutoApprovalMark = lazyTab("the rule check", () => import("./RulesPanel").then((module) => module.AutoApprovalMark));
 const LazyReasonChips = lazyTab("reasons", () => import("./RulesPanel").then((module) => module.ReasonChips));
+/** The owner's approved rules at work: applying them, and the update for each use with its revoke link. */
+const LazyRuleRunner = lazyTab("your rules", () => import("./RuleUses").then((module) => module.RuleRunner));
+const LazyRuleUses = lazyTab("rule updates", () => import("./RuleUses").then((module) => module.RuleUses));
 /** A post's page, in a chunk of its own: boot never needs it (TC-2882). */
 const LazyPostPage = lazyTab("the post", () => import("./PostPage").then((module) => module.PostPage));
 /** Interactive 3-beat welcome guide, loaded on demand so boot stays lean. */
@@ -362,6 +366,9 @@ function ReportLink({ entry, readBody }: { entry: HomeFeedEntry; readBody?: (key
     : <button type="button" onClick={onClick} className={reportLinkClass}>{textLabel}</button>;
 }
 
+/** Whether one of the owner's rules gave this answer, not the owner's own tap (ruleEnforcer.ts). */
+const byRule = (response: FeedResponse) => response.payloadType === RULE_ANSWER_TYPE;
+
 /** The saved answer in words: the option label, never its id; "got it" only once the agent acknowledged. */
 function ResponseStatus({ entry, focusOnMount }: { entry: HomeFeedEntry; focusOnMount: boolean }) {
   const { response, acknowledgement, outcome } = entry.state;
@@ -374,7 +381,7 @@ function ResponseStatus({ entry, focusOnMount }: { entry: HomeFeedEntry; focusOn
   const label = choice && optionText(choice.label);
   return <AnsweredPanel focusOnMount={focusOnMount} received={received} outcome={result?.phase}
     waitingFor={isSetupChoice(entry) ? undefined : agent}>
-    <p>{label ? <>You chose <b className="font-semibold">{label}</b>.</> : "You answered."}{received && ` ${agent} got it.`}{result && (result.phase === "succeeded" ? ` ${agent} finished it.` : ` ${agent} couldn't finish it.`)}</p>
+    <p>{label ? <>{byRule(response) ? "Your rule answered" : "You chose"} <b className="font-semibold">{label}</b>.</> : "You answered."}{received && ` ${agent} got it.`}{result && (result.phase === "succeeded" ? ` ${agent} finished it.` : ` ${agent} couldn't finish it.`)}</p>
     {isSetupChoice(entry) && !received && !result && <p role="status">Queued. Your agent will see this next time it checks.</p>}
     {response.text && <p className="whitespace-pre-wrap">{response.text}</p>}
     {typeof detail === "string" && <p className="whitespace-pre-wrap">{detail}</p>}
@@ -679,9 +686,9 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
     {timingLine && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
     {/* After a late answer, until its agent takes it up. */}
-    {expired && !locked && !info && saved && !asking && !answerTakenUp(target) && <p className="text-[13px] text-muted-foreground">You answered after it expired. {entry.source.label} may not act on it.</p>}
+    {expired && !locked && !info && saved && !byRule(saved) && !asking && !answerTakenUp(target) && <p className="text-[13px] text-muted-foreground">You answered after it expired. {entry.source.label} may not act on it.</p>}
     {/* Why? (optional): one tap tells the agent the reason; skipping it changes nothing (feedRules.ts). */}
-    {!info && saved && !asking && !locked && source.sendMessage && Array.isArray(target.state.card.payload?.reasonChips) && target.state.card.payload.reasonChips.length > 0 && <LazyReasonChips card={target.state.card}
+    {!info && saved && !byRule(saved) && !asking && !locked && source.sendMessage && Array.isArray(target.state.card.payload?.reasonChips) && target.state.card.payload.reasonChips.length > 0 && <LazyReasonChips card={target.state.card}
       {...(saved.choiceId ? { choiceId: saved.choiceId } : {})} {...(reasonSent(target) ? { sent: reasonSent(target)! } : {})}
       send={async (message, payload) => { onSaved(target, await source.sendMessage!(target, message, payload)); }} />}
     {asking && followup && <p className="text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {entry.source.label} already did.</p>}
@@ -2725,7 +2732,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const response = (answeredIn(entry) ?? entry).state.response;
     if (response && !attention(entry)) {
       const label = response.choiceId ? entry.state.card.choices?.find((choice) => choice.id === response.choiceId)?.label : undefined;
-      if (label) return `You chose ${optionText(label)}`;
+      if (label) return `${byRule(response) ? "Your rule answered" : "You chose"} ${optionText(label)}`;
       if (response.text) return `You answered “${response.text}”`;
     }
     const post = postOf(entry);
@@ -3383,18 +3390,26 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       root.removeEventListener("scroll", onScroll);
     };
   }, [listed.length, snoozedOnly, expiredOnly, published.length, showRequests]);
+  /** The owner is dealing with this card, or picking several to approve: no rule answers it meanwhile. */
+  const ownerBusyWith = (entry: HomeFeedEntry) => {
+    const key = lineageKey(entry);
+    return batchOpen || key === pageKey || openCardSlotKeys.has(key) || waits.has(key) || waitingKeysRef.current.has(key) || undoBar.hidden(key)
+      || [...ownDrafts.current.keys()].some((draft) => draft === key || draft.startsWith(`${key}\0`));
+  };
   /** Rules' shared inputs: the Rules list and the suggested rule are two places of one RuleCenter (RulesPanel.tsx). */
   const ruleCenterProps = () => ({
     records: ruleRecords, open: rulesOpen, onOpen: setRulesOpen, entries: plainAll, current: snapshot?.entries ?? [], now: clock,
     ...(source.sendMessage ? { send: async (entry: HomeFeedEntry, message: NewFeedMessage, payload: FeedResponsePayload) => { await source.sendMessage!(entry, message, payload); refreshRef.current(); } } : {}),
     onWritten: refreshRules, onRevoked: (record: FeedRuleRecord) => setRuleRecords((current) => [...(current ?? []), record]),
   });
-  /**
-   * The suggested rule: an offer after the cards that need the owner, never above them. When it goes ("Not now",
-   * Done), focus moves to the Needs you heading, or the first card.
-   */
-  const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()}
-    onLeave={() => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus())} /></div>;
+  /** Where focus goes when a rule's offer or update leaves the page: the Needs you heading, or the first card. */
+  const focusCards = () => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus());
+  /** The suggested rule: an offer after the cards that need the owner, never above them. */
+  const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()} onLeave={focusCards} /></div>;
+  /** One update for each answer the owner's rules gave, with its revoke link, right after the cards that need the owner. */
+  const usedByRule = !filtersOn && agentPage === null && plainAll.some((entry) => entry.responses?.some((response) => isUnseenRuleAnswer(response, entry.view.seenAt)));
+  const ruleUses = usedByRule && <LazyRuleUses key="rule-uses" entries={plainAll} now={clock} source={source} onOpenRules={(ruleId) => { setRulesOpen(ruleId); mainRef.current?.scrollTo({ top: 0 }); }} onLeave={focusCards} />;
+  const usesAfterNeeds = sections.some(([id]) => id === "needs");
   // A History row stays mounted past the window while the owner works on it: open, linked, focused, or counting down.
   const historyPinned = (row: Row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => {
     const lineage = lineageKey(entry);
@@ -4175,6 +4190,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
         </div>)}
       {/* The Rules list (RulesPanel.tsx), opened by the Rules button: what it shows and writes is decided there, on demand. */}
+      {!!snapshot && !!ruleRecords?.length && !!source.answerByRule && feedRuleApprovalEnabled() && <LazyRuleRunner records={ruleRecords} current={snapshot.entries} now={clock} source={source}
+        busy={(entry) => ownerBusyWith(entry)} />}
       {snapshot && agentPage === null && !bare && <div id="feed-rules"><LazyRuleCenter part="panel" {...ruleCenterProps()} onOpen={(next) => {
         setRulesOpen(next);
         // Close gives focus back to the Rules button (or, when it is gone, the Needs you heading).
@@ -4182,8 +4199,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       }} /></div>}
       <PersonalStreamAnchor root={mainRef} mode={`${personalStream}:${sortBy}:${viewMode}:${decide}`} snapshotAnchor={anchorRef}
         personal={hasPersonal ? `${showRequests}:${personalCount}:${published.map(post => post.id).join(",")}` : ""} />
-      {agentPage === null && (hasListed || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length || !!adaptiveEvaluation?.seenEarlier.length) && <div className="mb-4 space-y-6">
-        {sections.filter(([id]) => id !== "history").map(sectionNode)}
+      {agentPage === null && (hasListed || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length || !!adaptiveEvaluation?.seenEarlier.length || usedByRule) && <div className="mb-4 space-y-6">
+        {!usesAfterNeeds && ruleUses}
+        {sections.filter(([id]) => id !== "history").map((part) => part[0] === "needs" ? [sectionNode(part), ruleUses] : sectionNode(part))}
         {!bare && (needsRows.length > 0 || updateRows.length > 0 || published.length > 0 || showRequests || !!historyRows.length || !!pendingEntries.length) && (
           <div
             data-feed-end=""

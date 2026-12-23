@@ -1,14 +1,17 @@
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
-import { assertKvResult, isKvMissingKeyResult, withSessionRefresh } from "@tinyboilerplate/server";
+import { KvResultError, assertKvResult, isKvMissingKeyResult, withSessionRefresh } from "@tinyboilerplate/server";
 import type { BackendStorageLane } from "./backend-storage-lane.js";
 import { BackendStorageLane as StorageLane, REQUEST_LANE_WAIT_MS } from "./backend-storage-lane.js";
 import { TranscriptionApiError, type IdempotencyLookup, type TranscriptionApiClient } from "./transcription-api.js";
 
 export const TRANSCRIBER_INDEX_KEY_PREFIX = "transcriber/index/";
-const CACHE_TTL_MS = 60_000;
+export const CACHE_TTL_MS = 5 * 60_000;
 const CACHE_LIMIT = 10_000;
+const MAX_GENERATION_ENTRIES = 4_096;
+const MAX_WRITE_ATTEMPTS = 3;
 const MAX_PENDING = 20;
 const MISSING_INTENT_GRACE_MS = 15 * 60_000;
+const MAX_SYNC_PAGES = 50;
 
 /**
  * Why a meeting someone else's bot captured is in this address's list (TC-581). Backend-only:
@@ -99,36 +102,123 @@ export class DuplicateCreateIntentError extends Error {
   }
 }
 
+export interface JsonKvChangesPage {
+  changes: Array<{ key: string; deleted: boolean }>;
+  cursor: string;
+  more: boolean;
+}
+
+export class KvSyncResetError extends Error {
+  constructor() {
+    super("kv_sync_reset_required");
+    this.name = "KvSyncResetError";
+  }
+}
+
+export class KvPreconditionFailedError extends Error {
+  constructor() {
+    super("kv_precondition_failed");
+    this.name = "KvPreconditionFailedError";
+  }
+}
+
+export interface JsonKvEntry<T> {
+  value: T | null;
+  etag?: string;
+}
+
 export interface JsonKv {
   get<T>(key: string): Promise<T | null>;
   put(key: string, value: unknown): Promise<void>;
   remove(key: string): Promise<void>;
   keys(prefix: string): Promise<string[]>;
+  /** Optional incremental change feed. Returns null when unavailable or not granted. */
+  changes?(prefix: string, cursor?: string): Promise<JsonKvChangesPage | null>;
+  /** Optional ETag-aware read for conditional updates across backend instances. */
+  getWithEtag?<T>(key: string): Promise<JsonKvEntry<T>>;
+  /** Optional compare-and-swap write. Throws KvPreconditionFailedError on precondition mismatch. */
+  putConditional?(
+    key: string,
+    value: unknown,
+    condition: { ifMatch?: string; ifNoneMatch?: "*" },
+  ): Promise<string | undefined>;
+}
+
+function strongEtag(container: unknown): string | undefined {
+  if (!container || typeof container !== "object" || !("headers" in container)) return undefined;
+  const headers = (container as { headers?: unknown }).headers;
+  if (!headers || typeof headers !== "object" || !("etag" in headers)) return undefined;
+  const etag = (headers as { etag?: unknown }).etag;
+  return typeof etag === "string" && etag !== "" && !etag.startsWith("W/") ? etag : undefined;
+}
+
+const normalizeSpaceAddress = (space: string): string => {
+  const match = /^(tinycloud:pkh:eip155:\d+:)(0x[0-9a-fA-F]{40})(:.+)$/.exec(space);
+  return match === null ? space : `${match[1]}${match[2].toLowerCase()}${match[3]}`;
+};
+
+const shortSpaceName = (space: string): string => {
+  if (!space.startsWith("tinycloud:")) return space;
+  const lastColon = space.lastIndexOf(":");
+  return lastColon === -1 || lastColon === space.length - 1 ? space : space.slice(lastColon + 1);
+};
+
+function syncSpaceMatches(entrySpace: string | undefined, primarySpace: string | undefined): boolean {
+  if (entrySpace === undefined || entrySpace === "") return true;
+  if (!primarySpace) return entrySpace === "applications";
+  if (entrySpace.startsWith("tinycloud:") && primarySpace.startsWith("tinycloud:")) {
+    return normalizeSpaceAddress(entrySpace) === normalizeSpaceAddress(primarySpace);
+  }
+  return shortSpaceName(entrySpace) === shortSpaceName(primarySpace);
 }
 
 /** A TinyCloud KV adapter; no network calls are made outside the store's storage lane. */
 export class KvJsonKv implements JsonKv {
+  private syncUnavailable = false;
   constructor(private readonly node: TinyCloudNode) {}
 
   async get<T>(key: string): Promise<T | null> {
+    return (await this.getWithEtag<T>(key)).value;
+  }
+
+  async getWithEtag<T>(key: string): Promise<JsonKvEntry<T>> {
     const result = await withSessionRefresh(this.node, async () => {
       const response = await this.node.kv.get(key);
       return isKvMissingKeyResult(response, key) ? null : assertKvResult(response);
     });
-    if (result === null) return null;
+    if (result === null) return { value: null };
     if (!result || typeof result !== "object" || !("data" in result)) {
       throw new Error("transcriber_index_invalid");
     }
     const outer = result.data;
+    const etag = strongEtag(outer);
     const raw = outer && typeof outer === "object" && "data" in outer ? outer.data : outer;
     if (raw === null || raw === undefined) throw new Error("transcriber_index_invalid");
-    return (typeof raw === "string" ? JSON.parse(raw) : raw) as T;
+    return {
+      value: (typeof raw === "string" ? JSON.parse(raw) : raw) as T,
+      ...(etag ? { etag } : {}),
+    };
   }
 
   async put(key: string, value: unknown): Promise<void> {
     await withSessionRefresh(this.node, async () => {
       assertKvResult(await this.node.kv.put(key, value));
     });
+  }
+
+  async putConditional(
+    key: string,
+    value: unknown,
+    condition: { ifMatch?: string; ifNoneMatch?: "*" },
+  ): Promise<string | undefined> {
+    const result = await withSessionRefresh(this.node, async () => {
+      const response = await this.node.kv.put(key, value, condition);
+      if (!response.ok && response.error.code === "KV_PRECONDITION_FAILED") {
+        throw new KvPreconditionFailedError();
+      }
+      return assertKvResult(response);
+    });
+    return result && typeof result === "object" && "data" in result ? strongEtag(result.data) : undefined;
   }
 
   /** Atomically enroll a new durable marker. An existing marker is never overwritten. */
@@ -157,6 +247,77 @@ export class KvJsonKv implements JsonKv {
       throw new Error("transcriber_index_listing_invalid");
     }
     return result.data.keys.map(key => key.startsWith(prefix) ? key : `${prefix}${key}`);
+  }
+
+  async changes(prefix: string, cursor?: string): Promise<JsonKvChangesPage | null> {
+    if (this.syncUnavailable || typeof this.node.kv.changes !== "function") return null;
+    if (typeof this.node.getVerifiedSessionCapabilities === "function") {
+      const caps = this.node.getVerifiedSessionCapabilities();
+      if (caps.length > 0) {
+        const canSync = caps.some((entry) =>
+          entry.service === "tinycloud.kv" &&
+          entry.actions.includes("tinycloud.kv/sync") &&
+          syncSpaceMatches(entry.space, this.node.spaceId) &&
+          (entry.path === "" || entry.path === "/" || entry.path === prefix || (entry.path.endsWith("/") && prefix.startsWith(entry.path))));
+        if (!canSync) {
+          this.syncUnavailable = true;
+          return null;
+        }
+      }
+    }
+    let response: Awaited<ReturnType<TinyCloudNode["kv"]["changes"]>>;
+    try {
+      response = await withSessionRefresh(this.node, async () => {
+        const result = await this.node.kv.changes({ prefix, cursor });
+        if (!result.ok) {
+          const status = typeof result.error.meta?.status === "number" ? result.error.meta.status : undefined;
+          const code = result.error.code;
+          const refreshable =
+            code === "AUTH_REQUIRED" ||
+            code === "AUTH_EXPIRED" ||
+            status === 401 ||
+            (code === "AUTH_UNAUTHORIZED" && status !== 403);
+          if (refreshable) assertKvResult(result);
+        }
+        return result;
+      });
+    } catch (error) {
+      if (
+        error instanceof KvResultError &&
+        (error.status === 401 ||
+          error.status === 403 ||
+          error.status === 404 ||
+          error.status === 501 ||
+          error.code === "AUTH_REQUIRED" ||
+          error.code === "AUTH_EXPIRED" ||
+          error.code === "AUTH_UNAUTHORIZED")
+      ) {
+        this.syncUnavailable = true;
+        return null;
+      }
+      throw error;
+    }
+    if (!response.ok) {
+      const status = typeof response.error.meta?.status === "number" ? response.error.meta.status : undefined;
+      if (response.error.code === "KV_SYNC_RESET_REQUIRED" || status === 410) {
+        throw new KvSyncResetError();
+      }
+      if (response.error.code === "AUTH_UNAUTHORIZED" || status === 401 || status === 403 || status === 404 || status === 501) {
+        this.syncUnavailable = true;
+        return null;
+      }
+      assertKvResult(response);
+      throw new Error("transcriber_index_sync_failed");
+    }
+    const page = response.data;
+    return {
+      changes: page.changes.map(entry => ({
+        key: entry.key.startsWith(prefix) ? entry.key : `${prefix}${entry.key}`,
+        deleted: entry.deleted,
+      })),
+      cursor: page.cursor,
+      more: page.more,
+    };
   }
 }
 
@@ -233,55 +394,270 @@ function withShare(row: IndexRecord, meetingId: string, provenance: ShareProvena
   return { ...withId(row, meetingId), shared: { ...row.shared, [meetingId]: structuredClone(provenance) } };
 }
 
+type EtagState =
+  | { kind: "missing" }
+  | { kind: "match"; etag: string }
+  | { kind: "none" };
+
+interface CachedIndexEntry {
+  row: IndexRecord;
+  until: number;
+  gen: number;
+  etagState?: EtagState;
+}
+
 /** Every write keeps the whole document, so no write drops another id's provenance or intent. */
 export class JsonTranscriberIndexStore implements TranscriberIndexStore {
-  private readonly cache = new Map<string, { row: IndexRecord; until: number }>();
+  private readonly cache = new Map<string, CachedIndexEntry>();
+  private readonly cacheGeneration = new Map<string, number>();
+  private readonly inFlightReads = new Map<string, Promise<IndexRecord>>();
+  private readonly cacheTtlMs: number;
+  private readonly maxGenerationEntries: number;
+  private nextGeneration = 0;
+  private generationFloor = 0;
+  private syncCursor: string | undefined;
+  private lastSyncAt = 0;
+  private syncInFlight: Promise<boolean> | undefined;
+  private syncDisabled = false;
 
-  constructor(private readonly json: JsonKv, private readonly lane: BackendStorageLane) {}
+  constructor(
+    private readonly json: JsonKv,
+    private readonly lane: BackendStorageLane,
+    options?: { cacheTtlMs?: number; maxGenerationEntries?: number },
+  ) {
+    this.cacheTtlMs = options?.cacheTtlMs ?? CACHE_TTL_MS;
+    this.maxGenerationEntries = options?.maxGenerationEntries ?? MAX_GENERATION_ENTRIES;
+  }
 
-  private remember(key: string, row: IndexRecord): void {
+  private get supportsConditional(): boolean {
+    return typeof this.json.getWithEtag === "function" && typeof this.json.putConditional === "function";
+  }
+
+  private currentGeneration(key: string): number {
+    return this.cacheGeneration.get(key) ?? this.generationFloor;
+  }
+
+  private pruneGenerations(keepKey?: string): void {
+    if (this.cacheGeneration.size < this.maxGenerationEntries) return;
+    for (const [key, gen] of [...this.cacheGeneration]) {
+      if (key === keepKey || this.cache.has(key) || this.inFlightReads.has(key)) continue;
+      this.generationFloor = Math.max(this.generationFloor, gen);
+      this.cacheGeneration.delete(key);
+    }
+  }
+
+  private bumpGeneration(key: string): number {
+    this.pruneGenerations(key);
+    const next = ++this.nextGeneration;
+    this.cacheGeneration.set(key, next);
+    return next;
+  }
+
+  private evict(key: string): void {
     this.cache.delete(key);
-    this.cache.set(key, { row, until: Date.now() + CACHE_TTL_MS });
-    if (this.cache.size > CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value!);
+    this.inFlightReads.delete(key);
+    this.bumpGeneration(key);
+  }
+
+  private remember(key: string, row: IndexRecord, expectedGen?: number, etagState?: EtagState): void {
+    if (expectedGen !== undefined && this.currentGeneration(key) !== expectedGen) return;
+    this.cache.delete(key);
+    this.cache.set(key, {
+      row,
+      until: Date.now() + this.cacheTtlMs,
+      gen: this.currentGeneration(key),
+      ...(etagState !== undefined ? { etagState } : {}),
+    });
+    if (this.cache.size > CACHE_LIMIT) {
+      const oldest = this.cache.keys().next().value!;
+      this.cache.delete(oldest);
+      const evictedGen = this.cacheGeneration.get(oldest);
+      if (evictedGen !== undefined) {
+        this.generationFloor = Math.max(this.generationFloor, evictedGen);
+        this.cacheGeneration.delete(oldest);
+      }
+    }
+  }
+
+  private freshEntry(key: string): CachedIndexEntry | undefined {
+    const cached = this.cache.get(key);
+    if (!cached) return undefined;
+    // Leave expired entries in place so kv.changes() can confirm them unchanged and extend their TTL.
+    if (cached.until <= Date.now()) return undefined;
+    this.cache.delete(key);
+    this.cache.set(key, cached);
+    return cached;
   }
 
   private fresh(key: string): IndexRecord | undefined {
-    const cached = this.cache.get(key);
-    if (!cached) return undefined;
-    this.cache.delete(key);
-    if (cached.until <= Date.now()) return undefined;
-    this.cache.set(key, cached);
-    return cached.row;
+    return this.freshEntry(key)?.row;
+  }
+
+  /**
+   * Uses `kv.changes()` when supported to invalidate only changed/deleted keys and extend
+   * unchanged cached entries without re-reading them. Falls back to full refresh on reset/error.
+   */
+  private async syncChangesIfDue(): Promise<void> {
+    if (this.syncDisabled || typeof this.json.changes !== "function") return;
+    const now = Date.now();
+    if (this.syncCursor !== undefined && now - this.lastSyncAt < this.cacheTtlMs) return;
+    if (this.syncCursor === undefined && this.lastSyncAt > 0 && now - this.lastSyncAt < this.cacheTtlMs) return;
+    if (this.syncInFlight) {
+      await this.syncInFlight;
+      return;
+    }
+    const changesFn = this.json.changes.bind(this.json);
+    const run = (async () => {
+      const hadCursor = this.syncCursor !== undefined;
+      const entryGens = new Map<string, number>();
+      for (const [k, v] of this.cache) entryGens.set(k, v.gen);
+      const syncStartedAt = Date.now();
+      let cursor = this.syncCursor;
+      const changedKeys = new Set<string>();
+      try {
+        for (let pageIndex = 0; pageIndex < MAX_SYNC_PAGES; pageIndex++) {
+          const page = await changesFn(TRANSCRIBER_INDEX_KEY_PREFIX, cursor);
+          if (page === null) {
+            this.syncDisabled = true;
+            return false;
+          }
+          for (const change of page.changes) changedKeys.add(change.key);
+          cursor = page.cursor;
+          if (!page.more) {
+            this.syncCursor = cursor;
+            this.lastSyncAt = Date.now();
+            if (hadCursor) {
+              for (const [cachedKey, entry] of [...this.cache]) {
+                if (entry.gen !== entryGens.get(cachedKey)) continue;
+                if (changedKeys.has(cachedKey)) {
+                  this.cache.delete(cachedKey);
+                  this.bumpGeneration(cachedKey);
+                } else {
+                  entry.until = Math.max(entry.until, syncStartedAt + this.cacheTtlMs);
+                }
+              }
+            } else {
+              for (const [cachedKey, entry] of [...this.cache]) {
+                if (entry.gen === entryGens.get(cachedKey)) {
+                  this.cache.delete(cachedKey);
+                  this.bumpGeneration(cachedKey);
+                }
+              }
+            }
+            return true;
+          }
+        }
+        throw new Error("transcriber_index_sync_page_limit");
+      } catch {
+        this.syncCursor = undefined;
+        this.lastSyncAt = Date.now();
+        // Reset invalidated cache entries (unless written locally during sync) so callers fall back to full reads.
+        for (const [cachedKey, entry] of [...this.cache]) {
+          if (entry.gen === entryGens.get(cachedKey)) {
+            this.cache.delete(cachedKey);
+            this.bumpGeneration(cachedKey);
+          }
+        }
+        return false;
+      }
+    })();
+    this.syncInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.syncInFlight === run) this.syncInFlight = undefined;
+    }
+  }
+
+  private async readEntry(key: string, options?: { bypassCache?: boolean; requireEtag?: boolean }): Promise<{ row: IndexRecord; etagState?: EtagState }> {
+    if (!options?.bypassCache) {
+      const cached = this.freshEntry(key);
+      if (cached && (!options?.requireEtag || cached.etagState !== undefined)) {
+        return { row: cached.row, etagState: cached.etagState };
+      }
+      if (!options?.requireEtag) {
+        await this.syncChangesIfDue();
+        const revalidated = this.freshEntry(key);
+        if (revalidated) return { row: revalidated.row, etagState: revalidated.etagState };
+      }
+    }
+    const gen = this.currentGeneration(key);
+    let row: IndexRecord;
+    let etagState: EtagState | undefined;
+    if (this.supportsConditional) {
+      const entry = await this.json.getWithEtag!<IndexRecord>(key);
+      row = parseRecord(entry.value);
+      etagState = entry.value === null
+        ? { kind: "missing" }
+        : entry.etag !== undefined
+          ? { kind: "match", etag: entry.etag }
+          : { kind: "none" };
+    } else {
+      row = parseRecord(await this.json.get<IndexRecord>(key));
+    }
+    this.remember(key, row, gen, etagState);
+    return { row, etagState };
   }
 
   private async read(key: string): Promise<IndexRecord> {
-    const cached = this.fresh(key);
-    if (cached) return cached;
-    const row = parseRecord(await this.json.get<IndexRecord>(key));
-    this.remember(key, row);
-    return row;
+    return (await this.readEntry(key)).row;
+  }
+
+  private async writeRow(key: string, next: IndexRecord, etagState: EtagState | undefined): Promise<void> {
+    let nextEtagState: EtagState | undefined = etagState;
+    if (this.supportsConditional && etagState && etagState.kind !== "none") {
+      const condition = etagState.kind === "missing" ? { ifNoneMatch: "*" as const } : { ifMatch: etagState.etag };
+      const newEtag = await this.json.putConditional!(key, next, condition);
+      nextEtagState = newEtag !== undefined ? { kind: "match", etag: newEtag } : undefined;
+    } else {
+      await this.json.put(key, next);
+    }
+    this.inFlightReads.delete(key);
+    const gen = this.bumpGeneration(key);
+    this.remember(key, next, gen, nextEtagState);
   }
 
   /**
    * Request-path reads (TC-1006). A fresh cached document is answered without queueing on the
    * shared storage lane: the cache is only filled and replaced inside lane jobs after a committed
    * read or write, so a hit is what a queued read would have returned for every write this caller
-   * has awaited. A miss waits at most REQUEST_LANE_WAIT_MS to start, then rejects (the routes
-   * answer 503) instead of outwaiting the client.
+   * has awaited. Concurrent callers on the same missing/expired key share a single-flight refresh.
+   * A miss waits at most REQUEST_LANE_WAIT_MS to start, then rejects (the routes answer 503)
+   * instead of outwaiting the client.
    */
   private view<T>(address: string, project: (row: IndexRecord) => T): Promise<T> {
     const key = indexKey(address);
     const cached = this.fresh(key);
     if (cached) return Promise.resolve(project(cached));
-    return this.lane.run(async () => project(await this.read(key)), { waitTimeoutMs: REQUEST_LANE_WAIT_MS });
+    const existing = this.inFlightReads.get(key);
+    if (existing) return existing.then(project);
+    const promise = this.lane.run(async () => this.read(key), { waitTimeoutMs: REQUEST_LANE_WAIT_MS });
+    this.inFlightReads.set(key, promise);
+    const cleanup = () => {
+      if (this.inFlightReads.get(key) === promise) this.inFlightReads.delete(key);
+    };
+    promise.then(cleanup, cleanup);
+    return promise.then(project);
   }
 
   private async update(address: string, change: (current: IndexRecord) => IndexRecord): Promise<void> {
     const key = indexKey(address);
     await this.lane.run(async () => {
-      const next = change(await this.read(key));
-      await this.json.put(key, next);
-      this.remember(key, next);
+      for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+        const { row, etagState } = await this.readEntry(key, {
+          bypassCache: attempt > 0,
+          requireEtag: this.supportsConditional,
+        });
+        const next = change(row);
+        try {
+          await this.writeRow(key, next, etagState);
+          return;
+        } catch (error) {
+          this.evict(key);
+          if (error instanceof KvPreconditionFailedError && attempt + 1 < MAX_WRITE_ATTEMPTS) continue;
+          throw error;
+        }
+      }
     });
   }
 
@@ -325,10 +701,10 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   /** Account erase: deletes the address's index row and drops its cached copy, so a cached document cannot be written back. */
   async forget(address: string): Promise<void> {
     const key = indexKey(address);
-    this.cache.delete(key);
+    this.evict(key);
     await this.lane.run(async () => {
       await this.json.remove(key);
-      this.cache.delete(key);
+      this.evict(key);
     });
   }
 
@@ -347,16 +723,27 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   beginCreate(address: string, intent: PendingTranscriberCreate): Promise<TranscriberIndexEntries> {
     const key = indexKey(address);
     return this.lane.run(async () => {
-      const row = await this.read(key);
-      const existing = row.pending?.find(candidate => candidate.key === intent.key);
-      if (existing && existing.hash !== intent.hash) throw new DuplicateCreateIntentError();
-      if (!existing && (row.pending?.length ?? 0) >= MAX_PENDING) throw new TooManyPendingCreatesError();
-      const next = existing ? row : { ...row, pending: [...(row.pending ?? []), { ...intent }] };
-      if (!existing) {
-        await this.json.put(key, next);
-        this.remember(key, next);
+      for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+        const { row, etagState } = await this.readEntry(key, {
+          bypassCache: attempt > 0,
+          requireEtag: this.supportsConditional,
+        });
+        const existing = row.pending?.find(candidate => candidate.key === intent.key);
+        if (existing && existing.hash !== intent.hash) throw new DuplicateCreateIntentError();
+        if (!existing && (row.pending?.length ?? 0) >= MAX_PENDING) throw new TooManyPendingCreatesError();
+        const next = existing ? row : { ...row, pending: [...(row.pending ?? []), { ...intent }] };
+        if (!existing) {
+          try {
+            await this.writeRow(key, next, etagState);
+          } catch (error) {
+            this.evict(key);
+            if (error instanceof KvPreconditionFailedError && attempt + 1 < MAX_WRITE_ATTEMPTS) continue;
+            throw error;
+          }
+        }
+        return structuredClone({ ids: next.ids, shared: next.shared ?? {}, ...pendingPurges(next) });
       }
-      return structuredClone({ ids: next.ids, shared: next.shared ?? {}, ...pendingPurges(next) });
+      throw new KvPreconditionFailedError();
     });
   }
 

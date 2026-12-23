@@ -1,5 +1,64 @@
 # @tinychat/backend
 
+## 0.19.2
+
+### Patch Changes
+
+- bf2e46b: Update axios to 1.21.1.
+- ed9716f: Update axios to 1.21.0.
+- 78ab18f: Log more of the reasons why a recording removal was refused.
+- b13f81d: Log why a recording removal was refused.
+- e2b7055: Log a counts-only summary of recording removals waiting for confirmation
+
+## 0.19.2-beta.4
+
+### Patch Changes
+
+- e2b7055: Log a counts-only summary of recording removals waiting for confirmation
+
+## 0.19.2-beta.3
+
+### Patch Changes
+
+- 78ab18f: Log more of the reasons why a recording removal was refused.
+
+## 0.19.2-beta.2
+
+### Patch Changes
+
+- bf2e46b: Update axios to 1.21.1.
+
+## 0.19.2-beta.1
+
+### Patch Changes
+
+- ed9716f: Update axios to 1.21.0.
+
+## 0.19.2-beta.0
+
+### Patch Changes
+
+- b13f81d: Log why a recording removal was refused.
+
+## 0.19.1
+
+### Patch Changes
+
+- 8a619f2: Coalesce concurrent bot-history KV scans, add capped exponential backoff to secret grant polling, and cache the transcriber index to cut idle backend and bot KV reads.
+- ec4547d: Keep sending messages to TrustBot working in installed apps.
+
+## 0.19.1-beta.1
+
+### Patch Changes
+
+- ec4547d: Keep sending messages to TrustBot working in installed apps.
+
+## 0.19.1-beta.0
+
+### Patch Changes
+
+- 8a619f2: Coalesce concurrent bot-history KV scans, add capped exponential backoff to secret grant polling, and cache the transcriber index to cut idle backend and bot KV reads.
+
 ## 0.19.0
 
 ### Minor Changes

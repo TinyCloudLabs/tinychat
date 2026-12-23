@@ -90,7 +90,8 @@ export const CALL_PROMPT_LOCAL_ADVANCE_MS = 1000;
 /** How often the shown time is brought up to date between native states. */
 const TICK_MS = 250;
 
-const MARK_SRC = "/icons/pwa-192.png";
+const LIGHT_MARK_SRC = "/icons/pwa-192.png";
+const DARK_MARK_SRC = "/icons/pwa-dark-192.png";
 
 /**
  * How long a newly offered tile ignores clicks. The tile appears unannounced over the call and takes the first
@@ -128,10 +129,11 @@ export function mountCallPromptTile(
     return node;
   };
 
+  const markSrc = doc.documentElement.classList.contains("dark") ? DARK_MARK_SRC : LIGHT_MARK_SRC;
   const tile = element("div", "cp-tile");
   tile.setAttribute("data-tauri-drag-region", "");
   const mark = element("img", "cp-mark");
-  mark.src = MARK_SRC;
+  mark.src = markSrc;
   mark.alt = "";
   mark.draggable = false;
   const label = element("p", "cp-label");
@@ -158,7 +160,7 @@ export function mountCallPromptTile(
   const dragArea = element("div", "cp-bar-drag");
   dragArea.setAttribute("data-tauri-drag-region", "");
   const barMark = element("img", "cp-bar-mark");
-  barMark.src = MARK_SRC;
+  barMark.src = markSrc;
   barMark.alt = "";
   barMark.draggable = false;
   const wave = element("span", "cp-wave");

@@ -1,7 +1,7 @@
 import express, { Router, type RequestHandler } from "express";
 import type { SessionRenewal } from "@tinyboilerplate/server";
 import { BotHistory, HISTORY_BOT_KEY, HistoryPermissionExpired, HistoryPermissionRevoked, historyOwner, type HistoryPermission } from "../bot-history.js";
-import { HistoryKeyDescriptorExpired, HistoryKeyDescriptorRejected } from "../bot-history-key.js";
+import { HistoryKeyDescriptorExpired, HistoryKeyDescriptorRejected, isBaseKeyDescriptor } from "../bot-history-key.js";
 import type { Bot, BotsRegistry } from "../bots-registry.js";
 import { announceBot, botsServiceHeaders, enterBotsCalls, withBotsCallGate, type BotsConfig } from "./bots.js";
 import { logSafeError } from "../log-safe-error.js";
@@ -112,9 +112,11 @@ export function createBotHistoryRouter(history: BotHistory, config: BotsConfig, 
       return;
     }
     try {
-      const validUntil = await history.acceptKeyDescriptor(req.user!.address, {
-        descriptor, descriptorSignature, signerDid, siwe, signature,
-      }, req.user!.renewal);
+      const { address, renewal } = req.user!;
+      const envelope = { descriptor, descriptorSignature, signerDid, siwe, signature };
+      const validUntil = isBaseKeyDescriptor(descriptor)
+        ? await history.checkBaseKeyDescriptor(address, envelope, renewal)
+        : await history.acceptKeyDescriptor(address, envelope, renewal);
       res.status(200).json({ validUntil });
     } catch (error) {
       if (error instanceof HistoryKeyDescriptorRejected) {
@@ -234,6 +236,8 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
   let running = false;
   let closing = false;
   const retries = new Map<string, { failures: number; after: number }>();
+  /** Bots whose batch found no usable key descriptor in this pass. */
+  let waitingForKey = 0;
   /** Up to 32 batches of one bot. `key` names a bot other than Main; Main's calls are the ones it always made. */
   const drainBot = async (address: string, key?: string) => {
     const id = key ? `${address}/${key}` : address;
@@ -264,6 +268,7 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
         } else if (error instanceof HistoryPermissionRevoked) {
           await pushPermission(config, address, key ?? "main", "revoke", { expiresAt: Date.now() }, error.permission);
         }
+        if (error instanceof Error && error.message === "history_recipient_unavailable") waitingForKey++;
         const failures = (retries.get(id)?.failures ?? 0) + 1;
         retries.set(id, { failures, after: Date.now() + Math.min(300_000, 1000 * 2 ** Math.min(failures, 12)) * (1 + Math.random() * 0.2) });
         break;
@@ -283,18 +288,20 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
   const drain = async () => {
     if (running || closing) return;
     running = true;
+    waitingForKey = 0;
     // The lists below are read once. An address erased after this pass began is left alone, as is one being erased.
     const began = Date.now();
     const guarded = (address: string, work: () => Promise<void>) => withBotsCallGate(config, address, work, began);
     try {
-      for (const address of await history.owners()) {
+      const { owners, siblings } = await history.listGrants();
+      for (const address of owners) {
         await guarded(address, async () => {
           await checkGrant(address, "main");
           if ((retries.get(address)?.after ?? 0) <= Date.now()) await drainBot(address);
         });
       }
       if (registry) {
-        for (const { address, key } of await history.siblings()) {
+        for (const { address, key } of siblings) {
           if (closing) break;
           let bot: Bot | undefined;
           try { bot = await siblingOf(registry, address, key); } catch { continue; } // the record is read again next pass
@@ -318,7 +325,10 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
         }
       }
     } catch { /* status remains pending; never advance the supervisor's receipt cursor on failure */ }
-    finally { running = false; }
+    finally {
+      running = false;
+      if (waitingForKey > 0) console.warn(JSON.stringify({ event: "bot_history_key_waiting", count: waitingForKey }));
+    }
   };
   const timer = setInterval(() => void drain(), 10_000);
   timer.unref();
