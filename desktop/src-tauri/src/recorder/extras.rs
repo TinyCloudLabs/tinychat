@@ -386,10 +386,14 @@ pub(crate) async fn live_model_availability(
         .await
         .ok()
         .and_then(|prefs| prefs.selected_model);
+    let mut tstt_supported = false;
     let mut downloaded_tstt_models = Vec::new();
     for spec in crate::tstt_models::ALL_SPECS {
-        if crate::local::tstt_eligible(spec) && tstt_downloaded(app, spec) {
-            downloaded_tstt_models.push(spec.id.to_string());
+        if crate::local::tstt_eligible(spec) {
+            tstt_supported = true;
+            if tstt_downloaded(app, spec) {
+                downloaded_tstt_models.push(spec.id.to_string());
+            }
         }
     }
     let (apple_speech_supported, apple_speech_ready) = match apple_speech_status(app).await {
@@ -399,6 +403,7 @@ pub(crate) async fn live_model_availability(
     };
     crate::live_transcript_state::LiveModelAvailability {
         selected_model,
+        tstt_supported,
         downloaded_tstt_models,
         apple_speech_ready,
         apple_speech_supported,

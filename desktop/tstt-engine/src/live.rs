@@ -6,7 +6,6 @@ use std::path::Path;
 
 use crate::{TsttError, TsttModel, TARGET_SAMPLE_RATE};
 
-pub const COHERE_2B_MODEL_ID: &str = "cohere-transcribe-2.0";
 pub const LIVE_SAMPLE_RATE: u32 = TARGET_SAMPLE_RATE;
 const MIN_UTTERANCE_SAMPLES: usize = 9_600; // 0.6 s at 16 kHz
 const PAD_TARGET_SAMPLES: usize = 10_400; // 0.65 s at 16 kHz
@@ -58,7 +57,6 @@ extern "C" {
         n: *mut c_longlong,
         start: *mut c_longlong,
     ) -> *const f32;
-    fn seg_total_samples(s: *const segmenter) -> c_longlong;
 }
 
 /// Parameters controlling adaptive energy-based utterance segmentation at 16 kHz.
@@ -92,10 +90,11 @@ impl Default for LiveSegmenterParams {
 }
 
 impl LiveSegmenterParams {
-    /// Returns tuned defaults for `model_id`, shortening max segment length for the larger 2B model.
-    pub fn for_model_id(model_id: &str) -> Self {
+    /// Returns the live defaults, with a shorter longest utterance for models whose partial
+    /// decodes are spaced out (`gentle_partials`).
+    pub fn for_live(gentle_partials: bool) -> Self {
         let mut params = Self::default();
-        if model_id == COHERE_2B_MODEL_ID {
+        if gentle_partials {
             params.max_seg_s = 12.0;
         }
         params
@@ -160,8 +159,17 @@ extern "C" fn collect_segment(
 }
 
 /// Safe Rust wrapper around `segmenter*` for real-time 16 kHz mono utterance cutting.
+///
+/// Every reported position is a sample position in the capture stream, so timestamps stay true
+/// when some of the stream never reached the segmenter.
 pub struct LiveSegmenter {
     ptr: *mut segmenter,
+    /// Stream position of the C segmenter's sample zero.
+    origin: u64,
+    /// Stream position of the next sample when nothing is missing.
+    next: u64,
+    /// Longest stretch of missing audio that is filled with silence instead of ending the utterance.
+    silence_samples: u64,
 }
 
 // SAFETY: `segmenter` holds only heap buffers owned exclusively by this instance with no global
@@ -176,13 +184,61 @@ impl LiveSegmenter {
         if ptr.is_null() {
             return Err(TsttError::InvalidInput("could not initialize live segmenter".into()));
         }
-        Ok(Self { ptr })
+        Ok(Self {
+            ptr,
+            origin: 0,
+            next: 0,
+            silence_samples: (params.silence_ms.max(0.0) / 1_000.0 * f64::from(LIVE_SAMPLE_RATE))
+                as u64,
+        })
     }
 
+    /// Feeds samples that directly follow the previous ones.
     pub fn feed(&mut self, samples_16k: &[f32]) -> Result<Vec<FinalizedUtterance>, TsttError> {
+        self.feed_at(self.next, samples_16k)
+    }
+
+    /// Feeds samples captured at stream position `position`.
+    ///
+    /// A stretch missing since the previous call is filled with silence when it is shorter than a
+    /// pause. A longer one ends the current utterance, and the next one starts at its true position.
+    pub fn feed_at(
+        &mut self,
+        position: u64,
+        samples_16k: &[f32],
+    ) -> Result<Vec<FinalizedUtterance>, TsttError> {
         if samples_16k.is_empty() {
             return Ok(Vec::new());
         }
+        let missing = position.saturating_sub(self.next);
+        let mut emitted = Vec::new();
+        if missing >= self.silence_samples.max(1) {
+            emitted.extend(self.flush());
+            self.next = position;
+            self.origin = position.saturating_sub(self.raw_segment_start());
+        } else if missing > 0 {
+            emitted.extend(self.push(&vec![0.0; missing as usize])?);
+        }
+        emitted.extend(self.push(samples_16k)?);
+        Ok(emitted)
+    }
+
+    /// Start of the current segment in the C segmenter's own sample count.
+    fn raw_segment_start(&self) -> u64 {
+        let mut n: c_longlong = 0;
+        let mut start: c_longlong = 0;
+        // SAFETY: `self.ptr` is live; `n` and `start` are valid writable pointers.
+        unsafe { seg_current(self.ptr, &mut n, &mut start) };
+        u64::try_from(start.max(0)).unwrap_or(0)
+    }
+
+    fn to_stream_position(&self, mut utterance: FinalizedUtterance) -> FinalizedUtterance {
+        utterance.start_sample += self.origin;
+        utterance.end_sample += self.origin;
+        utterance
+    }
+
+    fn push(&mut self, samples_16k: &[f32]) -> Result<Vec<FinalizedUtterance>, TsttError> {
         let n = c_longlong::try_from(samples_16k.len())
             .map_err(|_| TsttError::InvalidInput("audio chunk too large".into()))?;
         let sanitized;
@@ -210,7 +266,11 @@ impl LiveSegmenter {
         if rc != 0 {
             return Err(TsttError::Transcribe("live segmenter ran out of memory".into()));
         }
-        Ok(emitted)
+        self.next += samples_16k.len() as u64;
+        Ok(emitted
+            .into_iter()
+            .map(|utterance| self.to_stream_position(utterance))
+            .collect())
     }
 
     pub fn flush(&mut self) -> Option<FinalizedUtterance> {
@@ -223,11 +283,13 @@ impl LiveSegmenter {
                 (&mut emitted as *mut Vec<FinalizedUtterance>).cast(),
             )
         };
-        if rc == 1 {
-            emitted.pop()
-        } else {
-            None
-        }
+        let utterance = (rc == 1)
+            .then(|| emitted.pop())
+            .flatten()
+            .map(|utterance| self.to_stream_position(utterance));
+        // A flush drops the unfinished 20 ms frame, so line both clocks up again.
+        self.origin = self.next.saturating_sub(self.raw_segment_start());
+        utterance
     }
 
     /// Returns `(samples, start_sample, end_sample, version)` for the active in-progress utterance
@@ -250,17 +312,16 @@ impl LiveSegmenter {
             return None;
         }
         let samples = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-        let start_sample = u64::try_from(start.max(0)).unwrap_or(0);
+        let start_sample = u64::try_from(start.max(0)).unwrap_or(0) + self.origin;
         let end_sample = start_sample.saturating_add(len as u64);
         // SAFETY: `self.ptr` is live and immutable during this call.
         let version = unsafe { seg_version(self.ptr) } as i64;
         Some((samples, start_sample, end_sample, version))
     }
 
+    /// Stream position reached so far.
     pub fn total_samples(&self) -> u64 {
-        // SAFETY: `self.ptr` is live.
-        let total = unsafe { seg_total_samples(self.ptr) };
-        u64::try_from(total.max(0)).unwrap_or(0)
+        self.next
     }
 }
 
@@ -350,7 +411,7 @@ fn normalize_word(word: &str) -> String {
 /// Compares lowercased, punctuation-stripped words from the front of `previous` and `current`.
 /// When more than half of `previous`'s words match the current prefix, keeps the previously
 /// displayed stable prefix words and appends the newly recognized tail from `current`.
-pub fn stabilize_partial(previous: &str, current: &str) -> String {
+fn stabilize_partial(previous: &str, current: &str) -> String {
     let prev = previous.trim();
     let curr = current.trim();
     if curr.is_empty() {
@@ -383,6 +444,94 @@ pub fn stabilize_partial(previous: &str, current: &str) -> String {
     }
 }
 
+/// Newest words of a live hypothesis that wait until the next one agrees with them.
+const HELD_BACK_WORDS: usize = 2;
+
+fn is_unspaced_script(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
+/// Byte ranges of the words in `text`. Chinese and Japanese are written without spaces, so there
+/// each character counts as one word, together with any punctuation after it.
+fn word_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut previous: Option<char> = None;
+    for (index, c) in text.char_indices() {
+        let end = index + c.len_utf8();
+        if c.is_whitespace() {
+            previous = None;
+            continue;
+        }
+        let starts_word = match previous {
+            None => true,
+            Some(before) => {
+                is_unspaced_script(c) || (is_unspaced_script(before) && c.is_alphanumeric())
+            }
+        };
+        match ranges.last_mut() {
+            Some(last) if !starts_word => last.end = end,
+            _ => ranges.push(index..end),
+        }
+        previous = Some(c);
+    }
+    ranges
+}
+
+fn same_word(a: &str, b: &str) -> bool {
+    let (x, y) = (normalize_word(a), normalize_word(b));
+    if x.is_empty() && y.is_empty() {
+        a == b
+    } else {
+        x == y
+    }
+}
+
+/// Decides how much of each live hypothesis to show.
+///
+/// The last one or two words are the ones a decoder still revises, so they wait until two
+/// hypotheses in a row agree on them. Finished text never passes through here, so every word
+/// appears once the utterance ends.
+#[derive(Debug, Default)]
+pub struct PartialStabilizer {
+    last_hypothesis: String,
+    shown: String,
+}
+
+impl PartialStabilizer {
+    /// Takes the next hypothesis and returns the text to show, which is empty until enough words
+    /// are settled.
+    pub fn update(&mut self, hypothesis: &str) -> &str {
+        let current = hypothesis.trim();
+        let words = word_ranges(current);
+        let agreed = word_ranges(&self.last_hypothesis)
+            .into_iter()
+            .zip(&words)
+            .take_while(|(before, now)| {
+                same_word(&self.last_hypothesis[before.clone()], &current[(*now).clone()])
+            })
+            .count();
+        let visible = words.len().saturating_sub(HELD_BACK_WORDS).max(agreed);
+        if visible > 0 {
+            self.shown = stabilize_partial(&self.shown, &current[..words[visible - 1].end]);
+        }
+        self.last_hypothesis = current.to_string();
+        &self.shown
+    }
+
+    /// Forgets the utterance, for use once it is finished.
+    pub fn reset(&mut self) {
+        self.last_hypothesis.clear();
+        self.shown.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,20 +551,80 @@ mod tests {
     }
 
     #[test]
-    fn params_for_model_id_sets_shorter_cap_for_2b() {
-        let nano = LiveSegmenterParams::for_model_id("cohere-transcribe-2.0-nano");
-        assert_eq!(nano.silence_ms, 700.0);
-        assert_eq!(nano.max_seg_s, 16.0);
-        assert_eq!(nano.preroll_ms, 300.0);
-        assert_eq!(nano.tail_ms, 250.0);
-        assert_eq!(nano.min_speech_ms, 140.0);
-        assert_eq!(nano.margin_db, 10.0);
-        assert_eq!(nano.min_speech_db, -52.0);
-        assert_eq!(nano.floor_window_s, 8.0);
-        assert_eq!(nano.cut_search_s, 2.0);
+    fn gentle_live_params_shorten_only_the_longest_utterance() {
+        let standard = LiveSegmenterParams::for_live(false);
+        assert_eq!(standard, LiveSegmenterParams::default());
+        assert_eq!(standard.silence_ms, 700.0);
+        assert_eq!(standard.max_seg_s, 16.0);
+        assert_eq!(standard.preroll_ms, 300.0);
+        assert_eq!(standard.tail_ms, 250.0);
+        assert_eq!(standard.min_speech_ms, 140.0);
+        assert_eq!(standard.margin_db, 10.0);
+        assert_eq!(standard.min_speech_db, -52.0);
+        assert_eq!(standard.floor_window_s, 8.0);
+        assert_eq!(standard.cut_search_s, 2.0);
 
-        let two_b = LiveSegmenterParams::for_model_id("cohere-transcribe-2.0");
-        assert_eq!(two_b.max_seg_s, 12.0);
+        let gentle = LiveSegmenterParams::for_live(true);
+        assert_eq!(
+            gentle,
+            LiveSegmenterParams {
+                max_seg_s: 12.0,
+                ..standard
+            }
+        );
+    }
+
+    #[test]
+    fn a_twenty_second_sentence_is_cut_without_a_gap_and_a_pause_leaves_one() {
+        for gentle in [false, true] {
+            let mut seg = LiveSegmenter::new(LiveSegmenterParams::for_live(gentle)).unwrap();
+            let mut stream = silence(300);
+            stream.extend(sine_wave(20_000, 380.0, 0.3));
+            stream.extend(silence(900));
+            stream.extend(sine_wave(1_500, 380.0, 0.3));
+            stream.extend(silence(900));
+            let emitted: Vec<_> = stream
+                .chunks(1_920)
+                .flat_map(|chunk| seg.feed(chunk).unwrap())
+                .collect();
+            let reasons: Vec<&str> = emitted.iter().map(|utt| utt.reason.as_str()).collect();
+            assert_eq!(reasons, ["max_len", "silence", "silence"], "gentle: {gentle}");
+            assert_eq!(emitted[1].start_sample, emitted[0].end_sample);
+            let pause_ms = (emitted[2].start_sample - emitted[1].end_sample) * 1_000
+                / u64::from(LIVE_SAMPLE_RATE);
+            assert!(pause_ms >= 450, "a real pause leaves {pause_ms} ms");
+        }
+    }
+
+    #[test]
+    fn missing_audio_keeps_later_positions_true() {
+        let second = u64::from(LIVE_SAMPLE_RATE);
+        let speech = sine_wave(1_000, 440.0, 0.25);
+
+        // Shorter than a pause: one utterance that spans the missing stretch.
+        let mut seg = LiveSegmenter::new(LiveSegmenterParams::default()).unwrap();
+        assert!(seg.feed_at(0, &speech).unwrap().is_empty());
+        assert!(seg.feed_at(second + 3_840, &speech).unwrap().is_empty());
+        let utt = seg.flush().expect("speech");
+        assert_eq!((utt.start_sample, utt.end_sample), (0, 2 * second + 3_840));
+        assert_eq!(utt.samples.len() as u64, utt.end_sample - utt.start_sample);
+
+        // Longer than a pause: two utterances, the second at its true position.
+        let mut seg = LiveSegmenter::new(LiveSegmenterParams::default()).unwrap();
+        assert!(seg.feed_at(0, &speech[..15_900]).unwrap().is_empty());
+        let emitted = seg.feed_at(5 * second + 7, &speech).unwrap();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!((emitted[0].start_sample, emitted[0].end_sample), (0, 15_680));
+        let (_, start, end, _) = seg.current_speech(3_200).expect("speech in progress");
+        assert_eq!((start, end), (5 * second + 7, 6 * second + 7));
+        let last = seg.flush().expect("speech");
+        assert_eq!((last.start_sample, last.end_sample), (5 * second + 7, 6 * second + 7));
+        assert_eq!(seg.total_samples(), 6 * second + 7);
+
+        // Missing from the very start.
+        let mut seg = LiveSegmenter::new(LiveSegmenterParams::default()).unwrap();
+        assert!(seg.feed_at(3 * second, &speech).unwrap().is_empty());
+        assert_eq!(seg.flush().expect("speech").start_sample, 3 * second);
     }
 
     #[test]
@@ -540,5 +749,42 @@ mod tests {
             stabilize_partial("We went home early", "Actually let us grab coffee"),
             "Actually let us grab coffee"
         );
+    }
+
+    #[test]
+    fn newest_words_wait_until_two_hypotheses_agree() {
+        let mut partial = PartialStabilizer::default();
+        assert_eq!(partial.update("I think"), "", "nothing is settled yet");
+        assert_eq!(partial.update("I think we"), "I think");
+        assert_eq!(partial.update("I think we should meat"), "I think we");
+        // The revised last word was never shown.
+        assert_eq!(
+            partial.update("I think we should meet on Monday"),
+            "I think we should meet"
+        );
+        assert_eq!(
+            partial.update("I think we should meet on Monday"),
+            "I think we should meet on Monday"
+        );
+        // A one-off short hypothesis does not blank the line.
+        assert_eq!(partial.update("Eye"), "I think we should meet on Monday");
+        partial.reset();
+        assert_eq!(partial.update("Next one"), "");
+    }
+
+    #[test]
+    fn a_short_answer_shows_once_it_repeats() {
+        let mut partial = PartialStabilizer::default();
+        assert_eq!(partial.update("Yes"), "");
+        assert_eq!(partial.update("Yes."), "Yes.");
+    }
+
+    #[test]
+    fn text_without_spaces_is_held_back_by_character() {
+        assert_eq!(word_ranges("今日は、晴れ API です。").len(), 8);
+        let mut partial = PartialStabilizer::default();
+        assert_eq!(partial.update("今日は晴"), "今日");
+        assert_eq!(partial.update("今日は晴れ"), "今日は晴");
+        assert_eq!(partial.update("今日は晴れ。"), "今日は晴れ。");
     }
 }

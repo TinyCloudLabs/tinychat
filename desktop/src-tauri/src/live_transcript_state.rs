@@ -18,6 +18,8 @@ pub const LIVE_COHERE_NANO_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
 pub const LIVE_PARAKEET_110M_MODEL_ID: &str = "parakeet-tdt-110m-en";
 pub const LIVE_UNAVAILABLE_DOWNLOAD_REASON: &str =
     "Select Download live transcript to see words as you talk. Your recording still transcribes when you stop.";
+pub const LIVE_UNAVAILABLE_REASON: &str =
+    "Live transcripts are unavailable on this device. Your recording still transcribes when you stop.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LiveDriver {
@@ -30,6 +32,8 @@ pub enum LiveDriver {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LiveModelAvailability {
     pub selected_model: Option<String>,
+    /// This device can run at least one `tstt` model.
+    pub tstt_supported: bool,
     pub downloaded_tstt_models: Vec<String>,
     pub apple_speech_ready: bool,
     pub apple_speech_supported: bool,
@@ -84,8 +88,13 @@ pub fn choose_live_backend(availability: &LiveModelAvailability) -> LiveBackendC
     if availability.apple_speech_ready {
         return LiveBackendChoice::AppleSpeech;
     }
+    let reason = if availability.tstt_supported || availability.apple_speech_supported {
+        LIVE_UNAVAILABLE_DOWNLOAD_REASON
+    } else {
+        LIVE_UNAVAILABLE_REASON
+    };
     LiveBackendChoice::Unavailable {
-        reason: LIVE_UNAVAILABLE_DOWNLOAD_REASON.to_string(),
+        reason: reason.to_string(),
     }
 }
 
@@ -132,6 +141,8 @@ pub enum LiveStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LiveSegment {
     pub id: String,
+    /// Counts up with every Resume. Lines never continue from one take into the next.
+    pub take: u32,
     pub channel: LiveChannel,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -141,6 +152,7 @@ pub struct LiveSegment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LivePartial {
+    pub take: u32,
     pub channel: LiveChannel,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -236,6 +248,7 @@ fn join_finalized_words<'a>(words: impl Iterator<Item = &'a str>) -> String {
 
 fn resolve_segments_from_upsert(
     session_id: &str,
+    take: u32,
     segment_offset_ms: u64,
     upsert: &RawSegmentUpsert,
 ) -> Vec<LiveSegment> {
@@ -296,6 +309,7 @@ fn resolve_segments_from_upsert(
             };
             resolved.push(LiveSegment {
                 id: live_id,
+                take,
                 channel,
                 start_ms: segment_offset_ms.saturating_add(raw_start),
                 end_ms: segment_offset_ms.saturating_add(raw_end),
@@ -315,6 +329,7 @@ fn resolve_segments_from_upsert(
         .max(raw_start);
     vec![LiveSegment {
         id: format!("{session_id}:{}", upsert.id),
+        take,
         channel,
         start_ms: segment_offset_ms.saturating_add(raw_start),
         end_ms: segment_offset_ms.saturating_add(raw_end),
@@ -327,6 +342,7 @@ pub struct LiveTranscriptState {
     seq: u64,
     recording_id: Option<String>,
     active_segment_id: Option<String>,
+    take: u32,
     segment_offset_ms: u64,
     driver: LiveDriver,
     status: LiveStatus,
@@ -370,6 +386,7 @@ impl LiveTranscriptState {
         self.next_seq();
         self.recording_id = Some(recording_id);
         self.active_segment_id = Some(segment_id);
+        self.take = 0;
         self.segment_offset_ms = 0;
         self.driver = driver;
         self.status = status;
@@ -392,6 +409,7 @@ impl LiveTranscriptState {
     ) -> LiveTranscriptEvent {
         self.next_seq();
         self.active_segment_id = Some(segment_id);
+        self.take = self.take.saturating_add(1);
         self.segment_offset_ms = offset_ms;
         self.driver = driver;
         self.status = status;
@@ -539,7 +557,12 @@ impl LiveTranscriptState {
         }
 
         for upsert in upserts {
-            let resolved = resolve_segments_from_upsert(session_id, self.segment_offset_ms, &upsert);
+            let resolved = resolve_segments_from_upsert(
+                session_id,
+                self.take,
+                self.segment_offset_ms,
+                &upsert,
+            );
             if !resolved.is_empty() {
                 promoted = true;
                 let new_live_ids: Vec<String> = resolved.iter().map(|seg| seg.id.clone()).collect();
@@ -701,6 +724,7 @@ impl LiveTranscriptState {
         let mut next: Vec<LivePartial> = grouped
             .into_iter()
             .map(|(channel, start_ms, end_ms, tokens)| LivePartial {
+                take: self.take,
                 channel,
                 start_ms,
                 end_ms,
@@ -885,6 +909,17 @@ mod tests {
         assert_eq!(snap.segments[1].id, "seg-2:u1");
         assert_eq!(snap.segments[1].start_ms, 61_200);
         assert_eq!(snap.segments[1].end_ms, 62_400);
+        assert_eq!((snap.segments[0].take, snap.segments[1].take), (0, 1));
+        state.apply_partials(
+            "seg-2",
+            vec![RawPartialWord {
+                channel: 1,
+                start_ms: 2_400,
+                end_ms: 2_600,
+                text: "more".into(),
+            }],
+        );
+        assert_eq!(state.snapshot().partials[0].take, 1);
     }
 
     #[test]
@@ -1559,6 +1594,7 @@ mod tests {
         // 1. Selected nano or parakeet when downloaded wins.
         let selected_parakeet = LiveModelAvailability {
             selected_model: Some(LIVE_PARAKEET_110M_MODEL_ID.into()),
+            tstt_supported: true,
             downloaded_tstt_models: vec![
                 LIVE_COHERE_NANO_MODEL_ID.into(),
                 LIVE_PARAKEET_110M_MODEL_ID.into(),
@@ -1577,6 +1613,7 @@ mod tests {
         // 2. Otherwise nano beats parakeet, 2B, and Apple Speech.
         let all_downloaded = LiveModelAvailability {
             selected_model: Some(LIVE_COHERE_2B_MODEL_ID.into()),
+            tstt_supported: true,
             downloaded_tstt_models: vec![
                 LIVE_COHERE_2B_MODEL_ID.into(),
                 LIVE_COHERE_NANO_MODEL_ID.into(),
@@ -1596,6 +1633,7 @@ mod tests {
         // 3. Parakeet beats 2B and Apple Speech when Nano is absent.
         let parakeet_and_2b = LiveModelAvailability {
             selected_model: None,
+            tstt_supported: true,
             downloaded_tstt_models: vec![
                 LIVE_COHERE_2B_MODEL_ID.into(),
                 LIVE_PARAKEET_110M_MODEL_ID.into(),
@@ -1614,6 +1652,7 @@ mod tests {
         // 4. 2B beats Apple Speech and enables gentle partials.
         let only_2b = LiveModelAvailability {
             selected_model: None,
+            tstt_supported: true,
             downloaded_tstt_models: vec![LIVE_COHERE_2B_MODEL_ID.into()],
             apple_speech_ready: true,
             apple_speech_supported: true,
@@ -1629,6 +1668,7 @@ mod tests {
         // 5. Apple Speech is used only when no tstt model is downloaded.
         let only_apple = LiveModelAvailability {
             selected_model: Some(LIVE_APPLE_SPEECH_MODEL_ID.into()),
+            tstt_supported: true,
             downloaded_tstt_models: vec![],
             apple_speech_ready: true,
             apple_speech_supported: true,
@@ -1638,13 +1678,47 @@ mod tests {
             LiveBackendChoice::AppleSpeech
         );
 
-        // 6. None downloaded -> Unavailable with Download live transcript guidance.
-        let none = LiveModelAvailability::default();
-        assert_eq!(
-            choose_live_backend(&none),
-            LiveBackendChoice::Unavailable {
-                reason: LIVE_UNAVAILABLE_DOWNLOAD_REASON.into(),
-            }
-        );
+        // 6. Nothing downloaded: guide to the download only when this device can run a model.
+        for (tstt_supported, apple_speech_supported, reason) in [
+            (true, false, LIVE_UNAVAILABLE_DOWNLOAD_REASON),
+            (false, true, LIVE_UNAVAILABLE_DOWNLOAD_REASON),
+            (false, false, LIVE_UNAVAILABLE_REASON),
+        ] {
+            let nothing_ready = LiveModelAvailability {
+                tstt_supported,
+                apple_speech_supported,
+                ..LiveModelAvailability::default()
+            };
+            assert_eq!(
+                choose_live_backend(&nothing_ready),
+                LiveBackendChoice::Unavailable {
+                    reason: reason.into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn live_transcript_ends_before_the_recorder_is_free_again() {
+        let engine = include_str!("recorder/engine.rs");
+        for (name, end, flush) in [
+            ("recorder_stop", "finish_recording", true),
+            ("recorder_stop_durable", "finish_recording", true),
+            ("recorder_discard_durable", "clear", false),
+        ] {
+            let body = engine
+                .split(&format!("pub async fn {name}("))
+                .nth(1)
+                .and_then(|s| s.split("#[tauri::command]").next())
+                .unwrap_or_else(|| panic!("{name} body"));
+            let at = |needle: &str| {
+                body.find(needle)
+                    .unwrap_or_else(|| panic!("{needle} in {name}"))
+            };
+            let worker = at(&format!("tstt_live::finish_recording(&app, {flush})"));
+            let transcript = at(&format!("live_transcript::{end}(&app)"));
+            let free = body.rfind("state.busy = false;").expect("busy is cleared");
+            assert!(worker < transcript && transcript < free, "{name}");
+        }
     }
 }

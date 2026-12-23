@@ -100,8 +100,8 @@ export function selectDesktopOfferModel(models: readonly WhisperModelInfo[]): Lo
     return null;
   }
   const chosen =
-    models.find((model) => model.id === COHERE_2B_MODEL_ID) ??
-    models.find((model) => model.id === COHERE_NANO_MODEL_ID);
+    models.find((model) => model.id === COHERE_NANO_MODEL_ID) ??
+    models.find((model) => model.id === COHERE_2B_MODEL_ID);
   if (!chosen) return null;
   return {
     id: chosen.id,

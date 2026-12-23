@@ -6,10 +6,14 @@ import {
   EMPTY_LIVE_TRANSCRIPT,
   formatLiveTranscriptCopy,
   formatTranscriptTimestamp,
+  finishedRowText,
   isTauriRuntime,
+  liveTranscriptRows,
   LIVE_TRANSCRIPT_EVENT,
   speakerLabelForChannel,
   useLiveTranscript,
+  type LivePartial,
+  type LiveSegment,
   type LiveTranscriptEventPayload,
   type LiveTranscriptSnapshot,
   type LiveTranscriptTransport,
@@ -125,6 +129,99 @@ describe("useLiveTranscript helpers", () => {
         "0:19  Me: Let me open the notes",
       ].join("\n"),
     );
+  });
+
+  const seg = (
+    id: string,
+    startMs: number,
+    endMs: number,
+    text = id,
+    over: Partial<LiveSegment> = {},
+  ): LiveSegment => ({ id, channel: "mic", startMs, endMs, text, ...over });
+  const shape = (segments: LiveSegment[], partials: LivePartial[] = []) =>
+    liveTranscriptRows({ segments, partials }).map((row) => [
+      row.channel,
+      row.startMs,
+      finishedRowText(row),
+      row.liveText,
+    ]);
+
+  test("a 20 second sentence without a pause is one line, finished and live", () => {
+    const cuts = [
+      seg("a", 0, 12_000, "We looked at the numbers"),
+      seg("b", 12_000, 20_000, "from the last quarter."),
+    ];
+    const next = seg("c", 20_450, 22_000, "Next point.");
+    expect(shape([...cuts, next])).toEqual([
+      ["mic", 0, "We looked at the numbers from the last quarter.", null],
+      ["mic", 20_450, "Next point.", null],
+    ]);
+    const tail: LivePartial = { channel: "mic", startMs: 12_000, endMs: 14_000, text: "from the" };
+    expect(shape(cuts.slice(0, 1), [tail])).toEqual([
+      ["mic", 0, "We looked at the numbers", "from the"],
+    ]);
+    expect(
+      formatLiveTranscriptCopy({ ...EMPTY_LIVE_TRANSCRIPT, segments: [...cuts, next], partials: [] }),
+    ).toBe("0:00  Me: We looked at the numbers from the last quarter.\n0:20  Me: Next point.");
+    expect(
+      formatLiveTranscriptCopy({ ...EMPTY_LIVE_TRANSCRIPT, segments: cuts.slice(0, 1), partials: [tail] }),
+    ).toBe("0:00  Me: We looked at the numbers from the");
+  });
+
+  test("a gap of 100 ms, another speaker and Resume start a new line", () => {
+    expect(shape([seg("a", 0, 1_000), seg("b", 1_099, 2_000), seg("c", 2_100, 3_000)])).toEqual([
+      ["mic", 0, "a b", null],
+      ["mic", 2_100, "c", null],
+    ]);
+    expect(shape([seg("a", 0, 1_000), seg("b", 1_000, 2_000, "b", { channel: "remote" })])).toHaveLength(2);
+    expect(shape([seg("a", 0, 1_000, "a", { take: 0 }), seg("b", 1_000, 2_000, "b", { take: 1 })])).toHaveLength(2);
+    expect(
+      shape([seg("a", 0, 1_000, "a", { take: 0 })], [{ channel: "mic", take: 1, startMs: 1_000, endMs: 2_000, text: "b" }]),
+    ).toEqual([
+      ["mic", 0, "a", null],
+      ["mic", 1_000, "", "b"],
+    ]);
+  });
+
+  test("lines are in the order they started, finished or not", () => {
+    expect(
+      shape(
+        [seg("early", 0, 1_000), seg("late", 5_000, 6_000, "late", { channel: "remote" })],
+        [{ channel: "mic", startMs: 3_000, endMs: 7_000, text: "still talking" }],
+      ),
+    ).toEqual([
+      ["mic", 0, "early", null],
+      ["mic", 3_000, "", "still talking"],
+      ["remote", 5_000, "late", null],
+    ]);
+    // An interjection does not cut the sentence it falls into.
+    expect(
+      shape([
+        seg("a", 0, 12_000),
+        seg("yes", 6_000, 6_500, "yes", { channel: "remote" }),
+        seg("b", 12_000, 20_000),
+      ]),
+    ).toEqual([
+      ["mic", 0, "a b", null],
+      ["remote", 6_000, "yes", null],
+    ]);
+  });
+
+  test("live words make way for their finished text at once", () => {
+    const stale: LivePartial = { channel: "mic", startMs: 1_000, endMs: 3_200, text: "hello wor" };
+    expect(shape([seg("a", 1_000, 3_000, "Hello world.")], [stale])).toEqual([
+      ["mic", 1_000, "Hello world.", null],
+    ]);
+    expect(shape([seg("a", 1_000, 3_000, "Hi.", { channel: "remote" })], [stale])).toHaveLength(2);
+  });
+
+  test("Chinese and Japanese pieces join without a space", () => {
+    expect(shape([seg("a", 0, 1_000, "我们看了"), seg("b", 1_000, 2_000, "上个季度")])).toEqual([
+      ["mic", 0, "我们看了上个季度", null],
+    ]);
+    expect(shape([seg("a", 0, 1_000, "이것은"), seg("b", 1_000, 2_000, "문장이다")])).toEqual([
+      ["mic", 0, "이것은 문장이다", null],
+    ]);
   });
 
   test("isTauriRuntime returns false when __TAURI_INTERNALS__ is absent", () => {

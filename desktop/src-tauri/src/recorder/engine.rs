@@ -884,12 +884,10 @@ pub async fn recorder_start(
     }
     app.state::<Engine>().0.lock().layout = layout;
     super::live_transcript::begin_recording(&app, &id, &segment_id, &live);
-    if let Some((spec, model_dir)) = live.tstt_target.clone() {
-        super::tstt_live::start_segment(&app, &segment_id, spec, model_dir, system_audio);
-    }
+    super::tstt_live::start_segment(&app, &segment_id, live.tstt_target.clone(), system_audio);
     let result = start_segment(&app, &segment_id, Some(input), &live).await;
     let cleanup = if result.is_err() {
-        super::tstt_live::stop_segment(&app, false).await;
+        super::tstt_live::finish_recording(&app, false).await;
         super::live_transcript::clear(&app).await;
         journal::clear(&app)
     } else {
@@ -1296,7 +1294,7 @@ pub async fn recorder_pause(app: tauri::AppHandle) -> Result<CaptureStatus, Stri
         )
     };
     if let Err(stall) = end_segment(&app, &segment_id, elapsed).await {
-        super::tstt_live::stop_segment(&app, false).await;
+        super::tstt_live::finish_recording(&app, false).await;
         super::live_transcript::finish_recording(&app).await;
         return Err(stall_stop(&app, stop_at, stall, None));
     }
@@ -1441,9 +1439,7 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
         return Err(error);
     }
     super::live_transcript::resume_segment(&app, &segment_id, previous.recorded_ms, &live);
-    if let Some((spec, model_dir)) = live.tstt_target.clone() {
-        super::tstt_live::start_segment(&app, &segment_id, spec, model_dir, segment_enabled);
-    }
+    super::tstt_live::start_segment(&app, &segment_id, live.tstt_target.clone(), segment_enabled);
     let result = start_segment(&app, &segment_id, Some(input), &live).await;
     let cleanup = if result.is_err() {
         super::tstt_live::stop_segment(&app, false).await;
@@ -1511,16 +1507,27 @@ pub async fn recorder_stop(app: tauri::AppHandle) -> Result<CaptureStatus, Strin
     if step == Step::StopSource {
         recorder_pause(app.clone()).await?;
     }
-    // JS acknowledges the journal only after its durable metadata commit.
-    let status = {
-        let state = app.state::<Engine>();
-        let mut state = state.0.lock();
+    {
+        let engine = app.state::<Engine>();
+        let mut state = engine.0.lock();
         if state.busy {
             return Err("recorder_busy".into());
         }
         if state.id.is_none() {
             return Err("no_recording".into());
         }
+        state.busy = true;
+    }
+    let mut busy_guard = BusyGuard::new(app.clone());
+    // The live transcript ends before another recording can start.
+    super::tstt_live::finish_recording(&app, true).await;
+    super::live_transcript::finish_recording(&app).await;
+    // JS acknowledges the journal only after its durable metadata commit.
+    let status = {
+        let state = app.state::<Engine>();
+        let mut state = state.0.lock();
+        state.busy = false;
+        busy_guard.disarm();
         let mut status = state.status();
         status.state = "idle";
         status.intent = "stopped";
@@ -1540,8 +1547,6 @@ pub async fn recorder_stop(app: tauri::AppHandle) -> Result<CaptureStatus, Strin
         state.last_stop_reason = status.reason;
         status
     };
-    super::tstt_live::stop_segment(&app, true).await;
-    super::live_transcript::finish_recording(&app).await;
     emit_status(&app);
     Ok(status)
 }
@@ -1754,6 +1759,9 @@ pub async fn recorder_stop_durable(app: tauri::AppHandle) -> Result<CaptureStatu
         }
     };
     let outcome = if empty { Stop::Empty } else { Stop::SessionFinalized };
+    // The live transcript ends before another recording can start.
+    super::tstt_live::finish_recording(&app, true).await;
+    super::live_transcript::finish_recording(&app).await;
     let status = {
         let engine = app.state::<Engine>();
         let mut state = engine.0.lock();
@@ -1788,8 +1796,6 @@ pub async fn recorder_stop_durable(app: tauri::AppHandle) -> Result<CaptureStatu
     };
     tracing::info!(target: "exo_dev::recorder", kind = "pipeline", source_id = %id,
         operation = "recorder", phase = "source_durable");
-    super::tstt_live::stop_segment(&app, true).await;
-    super::live_transcript::finish_recording(&app).await;
     emit_status(&app);
     Ok(status)
 }
@@ -1901,6 +1907,9 @@ pub async fn recorder_discard_durable(
         return Err(error);
     }
 
+    // The live transcript ends before another recording can start.
+    super::tstt_live::finish_recording(&app, false).await;
+    super::live_transcript::clear(&app).await;
     let status = {
         let engine = app.state::<Engine>();
         let mut state = engine.0.lock();
@@ -1940,8 +1949,6 @@ pub async fn recorder_discard_durable(
         status.discard_cleanup_pending = !state.pending_discard_cleanup.is_empty();
         status
     };
-    super::tstt_live::stop_segment(&app, false).await;
-    super::live_transcript::clear(&app).await;
     schedule_pending_discard_cleanup(&app);
     emit_status(&app);
     Ok(DurableDiscardResult::Retired(status))

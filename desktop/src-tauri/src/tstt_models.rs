@@ -295,12 +295,16 @@ pub fn is_present(dir: &Path, spec: &ModelSpec) -> bool {
             .all(|file| regular_file_len(&dir.join(file.name)) == Some(file.bytes))
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+/// Hex SHA-256 of a file, or `None` once `cancelled`.
+fn sha256_file(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Option<String>, String> {
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("Opening {}: {e}", file_label(path)))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; COPY_BUFFER];
     loop {
+        if cancelled() {
+            return Ok(None);
+        }
         let read = file
             .read(&mut buffer)
             .map_err(|e| format!("Reading {}: {e}", file_label(path)))?;
@@ -309,7 +313,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(Some(hex::encode(hasher.finalize())))
 }
 
 fn file_label(path: &Path) -> String {
@@ -322,6 +326,16 @@ fn file_label(path: &Path) -> String {
 /// and exact SHA-256 digest of the pinned artifact. Removes the corrupt model directory on any
 /// size, file-type, or digest mismatch so the user can download a clean copy without looping.
 pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String> {
+    verify_model_integrity_unless(dir, spec, &|| false).map(|_| ())
+}
+
+/// `verify_model_integrity` that stops early once `cancelled`, leaving the files in place.
+/// Returns whether the check ran to the end.
+pub fn verify_model_integrity_unless(
+    dir: &Path,
+    spec: &ModelSpec,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<bool, String> {
     if !real_dir(dir) {
         if std::fs::symlink_metadata(dir).is_ok() {
             let _ = remove_entry(dir);
@@ -355,7 +369,9 @@ pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String
                 return Err(CORRUPT_DOWNLOAD_ERROR.into());
             }
         }
-        let actual = sha256_file(&path)?;
+        let Some(actual) = sha256_file(&path, cancelled)? else {
+            return Ok(false);
+        };
         if actual != file.sha256 {
             tracing::warn!(
                 target: "exo_dev::whisper",
@@ -369,7 +385,54 @@ pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String
             return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
     }
-    Ok(())
+    Ok(true)
+}
+
+#[cfg(unix)]
+type FileStamp = (u64, u64, u64, (i64, i64), (i64, i64));
+#[cfg(not(unix))]
+type FileStamp = (u64, Option<std::time::SystemTime>);
+
+#[cfg(unix)]
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    use std::os::unix::fs::MetadataExt;
+    (
+        meta.dev(),
+        meta.ino(),
+        meta.size(),
+        (meta.mtime(), meta.mtime_nsec()),
+        (meta.ctime(), meta.ctime_nsec()),
+    )
+}
+
+#[cfg(not(unix))]
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    (meta.len(), meta.modified().ok())
+}
+
+/// Identifies the exact files of a downloaded model, so a model already verified and loaded from
+/// them needs no second check. Any write or replacement changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFingerprint {
+    id: &'static str,
+    files: Vec<(PathBuf, FileStamp)>,
+}
+
+/// Returns `None` when a file is missing or is not a regular file.
+pub fn fingerprint(dir: &Path, spec: &ModelSpec) -> Option<ModelFingerprint> {
+    if !real_dir(dir) {
+        return None;
+    }
+    let files = spec
+        .files
+        .iter()
+        .map(|file| {
+            let path = dir.join(file.name);
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            meta.is_file().then(|| (path, file_stamp(&meta)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ModelFingerprint { id: spec.id, files })
 }
 
 /// Checks presence and full SHA-256 integrity before short-circuiting a download.
@@ -961,6 +1024,40 @@ mod tests {
             assert!(std::fs::symlink_metadata(&linked).is_err());
             assert!(dir.exists(), "removing symlink must not delete target dir");
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_check_keeps_the_files() {
+        let root = temp_root();
+        let dir = root.join("model");
+        write_small(&dir);
+        std::fs::write(dir.join("model.q8.tstt"), "world").unwrap();
+        assert_eq!(verify_model_integrity_unless(&dir, &SMALL, &|| true), Ok(false));
+        assert!(is_present(&dir, &SMALL));
+        write_small(&dir);
+        assert_eq!(verify_model_integrity_unless(&dir, &SMALL, &|| false), Ok(true));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_the_file_only() {
+        let root = temp_root();
+        let dir = root.join("model");
+        assert_eq!(fingerprint(&dir, &SMALL), None);
+        write_small(&dir);
+        let first = fingerprint(&dir, &SMALL).expect("the model is there");
+        verify_model_integrity(&dir, &SMALL).unwrap();
+        assert_eq!(fingerprint(&dir, &SMALL).as_ref(), Some(&first), "reading changes nothing");
+
+        // A same-size replacement of the file.
+        std::fs::write(root.join("other"), "world").unwrap();
+        std::fs::rename(root.join("other"), dir.join("model.q8.tstt")).unwrap();
+        let replaced = fingerprint(&dir, &SMALL).expect("the model is there");
+        assert_ne!(replaced, first);
+
+        std::fs::remove_file(dir.join("model.q8.tstt")).unwrap();
+        assert_eq!(fingerprint(&dir, &SMALL), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 

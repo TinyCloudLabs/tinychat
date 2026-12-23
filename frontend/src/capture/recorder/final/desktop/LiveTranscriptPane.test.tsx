@@ -56,7 +56,7 @@ describe("LiveTranscriptPane pause-based lines and continuations", () => {
     expect(isContinuationLine("remote", 5_000, "mic", 6_000)).toBe(false);
   });
 
-  test("renders pause-separated rows with tight continuation grouping, live caret, and provider label", () => {
+  test("renders pause-separated rows with tight continuation grouping and a live caret", () => {
     const html = renderToStaticMarkup(
       <LiveTranscriptPane snapshot={sampleSnapshot} paused={false} />,
     );
@@ -64,7 +64,8 @@ describe("LiveTranscriptPane pause-based lines and continuations", () => {
     expect(html).toContain('role="log"');
     expect(html).toContain('aria-live="polite"');
     expect(html).toContain('data-testid="desktop-live-transcript"');
-    expect(html).toContain("Cohere Transcribe 2.0 Nano");
+    // The recorder bar names the model.
+    expect(html).not.toContain("Cohere Transcribe 2.0 Nano");
     expect(html).toContain('class="nv-tr-caret"');
     expect(html).not.toContain("•••");
 
@@ -96,6 +97,40 @@ describe("LiveTranscriptPane pause-based lines and continuations", () => {
     expect(articles[4]).toContain('data-continuation="true"');
     expect(articles[4]).not.toContain(">Me<");
     expect(articles[4]).toContain("nv-tr-caret");
+  });
+
+  test("a long sentence stays in one bubble and a pause starts the next one", () => {
+    const html = renderToStaticMarkup(
+      <LiveTranscriptPane
+        paused={false}
+        snapshot={{
+          ...sampleSnapshot,
+          segments: [
+            { id: "a", channel: "mic", startMs: 0, endMs: 15_480, text: "We looked at the numbers" },
+            { id: "b", channel: "mic", startMs: 15_480, endMs: 20_000, text: "from the last quarter." },
+            { id: "c", channel: "mic", startMs: 20_700, endMs: 23_000, text: "Next point" },
+          ],
+          partials: [{ channel: "mic", startMs: 23_000, endMs: 24_000, text: "is hiring" }],
+        }}
+      />,
+    );
+    const articles = html.match(/<article[^>]*>[\s\S]*?<\/article>/g) ?? [];
+    expect(articles).toHaveLength(2);
+    const text = (article: string | undefined) => article?.replace(/<[^>]*>/g, "");
+    expect(text(articles[0])).toBe("Me0:00We looked at the numbers from the last quarter.");
+    expect(text(articles[1])).toBe("0:20Next point is hiring");
+    expect(articles[1]).not.toContain("data-partial");
+  });
+
+  test("a screen reader hears finished lines only", () => {
+    const html = renderToStaticMarkup(
+      <LiveTranscriptPane snapshot={sampleSnapshot} paused={false} />,
+    );
+    const articles = html.match(/<article[^>]*>/g) ?? [];
+    expect(articles.map((article) => article.includes('aria-live="off"'))).toEqual([
+      false, false, false, false, true,
+    ]);
+    expect(html).toContain('<span class="nv-tr-live" aria-live="off">');
   });
 
   test("formatLiveTranscriptCopy places each pause-separated segment on its own line", () => {
