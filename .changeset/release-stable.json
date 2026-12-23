@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.37.0",
+    "@tinychat/frontend": "0.37.0"
+  },
+  "changesets": [
+    ".changeset/pre/tstt-realtime-live-transcript.md"
+  ]
+}
