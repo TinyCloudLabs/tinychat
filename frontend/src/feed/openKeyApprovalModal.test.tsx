@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, setSystemTime, test } f
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
-import type { NewFeedResponse } from "@tinycloud/sdk-services/feed";
+import type { NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { installDom } from "@/test/dom";
 import { nativeBrowser } from "./inAppLink";
 import {
@@ -82,13 +82,14 @@ function makeCodeRecord(overrides: Record<string, unknown> = {}): Record<string,
 
 function makeFixture(
   record: Record<string, unknown>,
-  options: { saveError?: Error } = {},
+  options: { saveError?: Error; messageError?: Error } = {},
 ) {
   const owner = {
     answers: [] as unknown[],
     states: [] as unknown[],
     claimDecisions: [] as unknown[],
     threads: [] as unknown[],
+    threadResponses: {} as Record<string, string>,
     deliveries: [] as unknown[],
     heldNotes: [] as unknown[],
   };
@@ -131,6 +132,8 @@ function makeFixture(
 
   let entries: HomeFeedEntry[] = [makeEntry(record)];
   const saved: Array<{ response: NewFeedResponse; payload?: PrivatePayload }> = [];
+  const attempts: string[] = [];
+  const told: Array<{ message: NewFeedMessage; payload?: PrivatePayload & { data: { text: string; messageId: string } } }> = [];
   const listeners = new Set<() => void>();
 
   const source: HomeFeedSource = {
@@ -161,8 +164,14 @@ function makeFixture(
       }
       return value;
     },
-    async sendMessage(_target, message) {
-      return { ...message, sequence: saved.length + 1 };
+    async sendMessage(_target, message, payload) {
+      attempts.push(message.responseId);
+      if (options.messageError) throw options.messageError;
+      const data = (payload as (typeof told)[number]["payload"])!.data;
+      told.push(structuredClone({ message, payload: payload as (typeof told)[number]["payload"] }));
+      owner.threads.push(data);
+      owner.threadResponses[JSON.stringify([record.kind, record.id, data.messageId])] = message.responseId;
+      return { ...message, sequence: saved.length + told.length };
     },
     async saveOwnerState() {},
     async saveHeldNote() {},
@@ -177,8 +186,17 @@ function makeFixture(
   return {
     source,
     saved,
-    replaceWith(nextRecord: Record<string, unknown>, revision = 2, issuanceId = "issuance-2") {
-      const prior = entries.map((candidate) => ({ ...candidate, currentIssuance: false }));
+    told,
+    attempts,
+    options,
+    /** The agent's receipt for the last comment, as its runner writes it. */
+    acknowledge() {
+      const responseId = told.at(-1)!.message.responseId;
+      for (const entry of entries) entry.responseHandling = { [responseId]: { acknowledgement: { responseId, createdAt: new Date().toISOString() } } } as unknown as HomeFeedEntry["responseHandling"];
+      for (const listener of listeners) listener();
+    },
+    replaceWith(nextRecord: Record<string, unknown>, revision = 2, issuanceId = "issuance-2", keepPrior = true) {
+      const prior = keepPrior ? entries.map((candidate) => ({ ...candidate, currentIssuance: false })) : [];
       entries = [...prior, { ...makeEntry(nextRecord, revision, issuanceId), currentIssuance: true }];
       for (const listener of listeners) listener();
     },
@@ -238,6 +256,30 @@ async function flushMicrotasks() {
   });
 }
 
+/** Opens the card's OpenKey link in the modal and reports `result` from the frame. */
+async function report(container: HTMLElement, url: string, result: { outcome: "approved" | "declined"; code?: string }) {
+  const link = container.querySelector<HTMLAnchorElement>(`a[href="${url}"]`)!;
+  await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+  const iframe = getIframe()!;
+  const requestId = new URL(iframe.src).searchParams.get("requestId")!;
+  await dispatchEmbedMessage(iframe, { type: "openkey:approval:result", protocolVersion: 1, requestId, ...result });
+  await flushMicrotasks();
+}
+const resultSection = (container: HTMLElement) => container.querySelector<HTMLElement>('[aria-label="OpenKey result"]');
+const buttonNamed = (container: HTMLElement, name: string) => [...container.querySelectorAll("button")].find((candidate) => candidate.textContent === name);
+async function remount(source: HomeFeedSource) {
+  await act(async () => root!.unmount());
+  host!.remove();
+  return mount(source);
+}
+/** Presses OK, then ends the undo window at once with its "send now" (a hidden page). */
+async function pressOk(container: HTMLElement) {
+  await act(async () => buttonNamed(resultSection(container)!, "OK")!.click());
+  expect(container.ownerDocument.querySelector('[aria-label^="Undo,"]')).not.toBeNull();
+  await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+  await flushMicrotasks();
+}
+
 describe("openKeyApprovalEmbed helpers", () => {
   test("checks URL eligibility strictly", () => {
     expect(isEmbeddableOpenKeyApprovalUrl(DELEGATE_URL)).toBe(true);
@@ -292,7 +334,7 @@ describe("openKeyApprovalEmbed helpers", () => {
 });
 
 describe("OpenKeyApprovalModal inside SitrepCard", () => {
-  test("1 & 2. plain click on durable code card opens modal, validates messages, and immediately sends code", async () => {
+  test("1 & 2. plain click on durable code card opens modal, validates messages, and tells the agent the code without answering", async () => {
     const fixture = makeFixture(makeCodeRecord());
     const container = await mount(fixture.source);
     const link = container.querySelector<HTMLAnchorElement>(`a[href="${DELEGATE_URL}"]`)!;
@@ -324,13 +366,36 @@ describe("OpenKeyApprovalModal inside SitrepCard", () => {
     expect(fixture.saved).toHaveLength(0);
     expect(getModal()).not.toBeNull();
 
-    // Valid result closes modal and writes immediately without waiting 5s.
+    // A valid result closes the modal and goes to the agent as a comment, at once. The card is not answered.
     await dispatchEmbedMessage(iframe, { type: "openkey:approval:result", protocolVersion: 1, requestId, outcome: "approved", code: "SF23-22CS" });
     // Duplicate post-settlement result is ignored.
     await dispatchEmbedMessage(iframe, { type: "openkey:approval:result", protocolVersion: 1, requestId, outcome: "approved", code: "DUPE-CODE" });
     await flushMicrotasks();
 
     expect(getModal()).toBeNull();
+    expect(fixture.saved).toHaveLength(0);
+    expect(fixture.told).toHaveLength(1);
+    expect(fixture.told[0]?.payload).toMatchObject({
+      type: "sitrep.thread",
+      version: 1,
+      data: { side: "sam", kind: "approval", text: "Approved in OpenKey. Approval code: SF23-22CS" },
+    });
+    expect(fixture.told[0]!.payload!.data).not.toHaveProperty("delivery");
+    // The feed's own header line carries no code.
+    expect(fixture.told[0]!.message.text).toBe("Card message saved");
+
+    // The card stays open with the code filled in, its own section, and the comment box; the result is not repeated as a comment.
+    const section = resultSection(container)!;
+    expect(section.textContent).toContain("Approved in OpenKey");
+    expect(section.textContent).toContain("Sent to SyntheticAgent");
+    expect(section.querySelector<HTMLInputElement>('[aria-label="Approval code"]')!.value).toBe("SF23-22CS");
+    expect(buttonNamed(container, "Decline")).toBeUndefined();
+    expect(container.textContent).toContain("Leave a comment for SyntheticAgent");
+    expect(container.querySelector("[data-mine]")).toBeNull();
+
+    // OK is what answers it, after the usual undo window.
+    await pressOk(container);
+    expect(fixture.told).toHaveLength(1);
     expect(fixture.saved).toHaveLength(1);
     expect(fixture.saved[0]?.payload).toMatchObject({
       type: "sitrep.answer",
@@ -339,8 +404,8 @@ describe("OpenKeyApprovalModal inside SitrepCard", () => {
     });
   });
 
-  test("3. keeps returned approval code in input if saveResponse fails", async () => {
-    const fixture = makeFixture(makeCodeRecord(), { saveError: new Error("offline") });
+  test("3. keeps the returned code and OK when telling the agent fails, and tries the same comment again", async () => {
+    const fixture = makeFixture(makeCodeRecord(), { messageError: new Error("offline") });
     const container = await mount(fixture.source);
     const link = container.querySelector<HTMLAnchorElement>(`a[href="${DELEGATE_URL}"]`)!;
 
@@ -356,10 +421,31 @@ describe("OpenKeyApprovalModal inside SitrepCard", () => {
     expect(getModal()).toBeNull();
     const input = container.querySelector<HTMLInputElement>('[aria-label="Approval code"]')!;
     expect(input.value).toBe("SF23-22CS");
-    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(resultSection(container)!.querySelector('[role="alert"]')!.textContent).toBe("Couldn't tell SyntheticAgent");
+    expect(buttonNamed(container, "OK")!.disabled).toBe(false);
+
+    delete fixture.options.messageError;
+    await act(async () => buttonNamed(container, "Try again")!.click());
+    await flushMicrotasks();
+    expect(fixture.attempts).toHaveLength(2);
+    expect(new Set(fixture.attempts).size).toBe(1);
+    expect(fixture.told).toHaveLength(1);
+    expect(resultSection(container)!.textContent).toContain("Sent to SyntheticAgent");
+    expect(fixture.saved).toHaveLength(0);
   });
 
-  test("4. one-tap card auto-acks done when modal reports approved", async () => {
+  test("3b. keeps the result and OK when saving the answer fails", async () => {
+    const fixture = makeFixture(makeCodeRecord(), { saveError: new Error("offline") });
+    const container = await mount(fixture.source);
+    await report(container, DELEGATE_URL, { outcome: "approved", code: "SF23-22CS" });
+    await pressOk(container);
+    expect(fixture.saved).toHaveLength(0);
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Approval code"]')!.value).toBe("SF23-22CS");
+    expect(buttonNamed(container, "OK")!.disabled).toBe(false);
+  });
+
+  test("4. one-tap card tells the agent, and OK confirms it", async () => {
     const fixture = makeFixture(makeRecord());
     const container = await mount(fixture.source);
     const link = container.querySelector<HTMLAnchorElement>(`a[href="${OPENKEY_ONE_TAP_VALID_URL}"]`)!;
@@ -374,6 +460,11 @@ describe("OpenKeyApprovalModal inside SitrepCard", () => {
     await flushMicrotasks();
 
     expect(getModal()).toBeNull();
+    expect(fixture.saved).toHaveLength(0);
+    expect(fixture.told.map((sent) => sent.payload?.data.text)).toEqual(["Approved in OpenKey."]);
+    expect(buttonNamed(container, "I approved in OpenKey")).toBeUndefined();
+
+    await pressOk(container);
     expect(fixture.saved).toHaveLength(1);
     expect(fixture.saved[0]?.payload).toMatchObject({
       type: "sitrep.answer",
@@ -382,7 +473,7 @@ describe("OpenKeyApprovalModal inside SitrepCard", () => {
     });
   });
 
-  test("5. declined outcome immediately saves decline", async () => {
+  test("5. declining tells the agent, and OK declines the card", async () => {
     const fixture = makeFixture(makeRecord());
     const container = await mount(fixture.source);
     const link = container.querySelector<HTMLAnchorElement>(`a[href="${OPENKEY_ONE_TAP_VALID_URL}"]`)!;
@@ -397,12 +488,104 @@ describe("OpenKeyApprovalModal inside SitrepCard", () => {
     await flushMicrotasks();
 
     expect(getModal()).toBeNull();
+    expect(fixture.saved).toHaveLength(0);
+    expect(fixture.told.map((sent) => sent.payload?.data.text)).toEqual(["Declined in OpenKey."]);
+    expect(resultSection(container)!.textContent).toContain("Declined in OpenKey");
+
+    await pressOk(container);
     expect(fixture.saved).toHaveLength(1);
     expect(fixture.saved[0]?.payload).toMatchObject({
       type: "sitrep.answer",
       version: 1,
       data: { action: "decline" },
     });
+  });
+
+  test("5b. approving after a decline replaces the result, and the earlier one stays as a comment", async () => {
+    const fixture = makeFixture(makeRecord());
+    const container = await mount(fixture.source);
+    await report(container, OPENKEY_ONE_TAP_VALID_URL, { outcome: "declined" });
+    setSystemTime(new Date(Date.parse(SITREP_NOW) + 60_000));
+    await report(container, OPENKEY_ONE_TAP_VALID_URL, { outcome: "approved" });
+    expect(resultSection(container)!.textContent).toContain("Approved in OpenKey");
+    expect([...container.querySelectorAll("[data-mine] p")].map((line) => line.textContent)).toContain("Declined in OpenKey.");
+    await pressOk(container);
+    expect(fixture.saved.map((sent) => (sent.payload!.data as { action: string }).action)).toEqual(["done"]);
+  });
+
+  test("5c. the result, its code and OK come back after a reload, and show when the agent has it", async () => {
+    const fixture = makeFixture(makeCodeRecord());
+    let container = await mount(fixture.source);
+    await report(container, DELEGATE_URL, { outcome: "approved", code: "SF23-22CS" });
+    container = await remount(fixture.source);
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Approval code"]')!.value).toBe("SF23-22CS");
+    await act(async () => fixture.acknowledge());
+    for (let i = 0; i < 20 && !resultSection(container)!.textContent!.includes("got it"); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(resultSection(container)!.textContent).toContain("SyntheticAgent got it");
+    await pressOk(container);
+    expect(fixture.told).toHaveLength(1);
+    expect(fixture.saved[0]?.payload).toMatchObject({ data: { action: "code", text: "SF23-22CS" } });
+  });
+
+  test("5d. a comment can still be written before OK", async () => {
+    const fixture = makeFixture(makeCodeRecord());
+    const container = await mount(fixture.source);
+    await report(container, DELEGATE_URL, { outcome: "approved", code: "SF23-22CS" });
+    await act(async () => [...container.querySelectorAll("button")].find((candidate) => candidate.textContent?.startsWith("Leave a comment for"))!.click());
+    const box = container.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Leave a comment for"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Use it for staging only.");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => box.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    await flushMicrotasks();
+    expect(fixture.told.map((sent) => sent.payload?.data.text)).toEqual(["Approved in OpenKey. Approval code: SF23-22CS", "Use it for staging only."]);
+    expect(fixture.saved).toHaveLength(0);
+    expect(buttonNamed(resultSection(container)!, "OK")!.disabled).toBe(false);
+  });
+
+  test("5e. approved without a code: nothing is sent, and the card asks for the code", async () => {
+    const fixture = makeFixture(makeCodeRecord());
+    const container = await mount(fixture.source);
+    await report(container, DELEGATE_URL, { outcome: "approved" });
+    expect(fixture.told).toHaveLength(0);
+    expect(resultSection(container)).toBeNull();
+    expect(container.textContent).toContain("no code was returned");
+  });
+
+  test("5f. the agent revises the card before OK: the result and OK are on the new version, and only there", async () => {
+    const record = makeCodeRecord();
+    const fixture = makeFixture(record);
+    const container = await mount(fixture.source);
+    const cards = () => [...container.querySelectorAll<HTMLElement>("li[data-card-key]")];
+    const withOk = () => cards().filter((card) => [...card.querySelectorAll("button")].some((candidate) => candidate.textContent === "OK"));
+    await report(container, DELEGATE_URL, { outcome: "approved", code: "SF23-22CS" });
+    await act(async () => { fixture.replaceWith({ ...record, body: "SyntheticAgent is redeeming the code." }, 2, "issuance-2", false); });
+    for (let i = 0; i < 20 && !container.textContent!.includes("A newer version of this card arrived"); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    // The open card stays put, with its result but no OK that would answer the old version.
+    expect(container.textContent).toContain("A newer version of this card arrived");
+    expect(withOk()).toHaveLength(0);
+    await act(async () => buttonNamed(container, "Show the newer version")!.click());
+    await flushMicrotasks();
+    expect(withOk()).toHaveLength(1);
+    expect(withOk()[0]!.textContent).toContain("Sent to SyntheticAgent");
+    await pressOk(withOk()[0]!);
+    expect(fixture.told).toHaveLength(1);
+    expect(fixture.saved[0]?.response).toMatchObject({ revision: 2, issuanceId: "issuance-2" });
+  });
+
+  test("5g. the link expires before OK: the result stays, with nothing left to press or ask for again", async () => {
+    const fixture = makeFixture(makeRecord({ expiresAt: "2026-10-29T12:30:00.000Z" }));
+    const container = await mount(fixture.source);
+    await report(container, OPENKEY_ONE_TAP_VALID_URL, { outcome: "approved" });
+    await act(async () => buttonNamed(resultSection(container)!, "OK")!.click());
+    setSystemTime(new Date("2026-10-29T12:31:00.000Z"));
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    await flushMicrotasks();
+    expect(fixture.saved).toHaveLength(0);
+    expect(container.textContent).toContain("This approval expired before it was sent. SyntheticAgent already has your OpenKey result.");
+    expect(container.textContent).not.toContain("Nothing was sent");
   });
 
   test("6. closing modal via button, Escape, backdrop, or close message saves nothing", async () => {
@@ -522,5 +705,6 @@ describe("OpenKeyApprovalModal inside SitrepCard", () => {
     await dispatchEmbedMessage(iframe, { type: "openkey:approval:result", protocolVersion: 1, requestId, outcome: "approved", code: "STALE-123" });
     await flushMicrotasks();
     expect(fixture.saved).toHaveLength(0);
+    expect(fixture.told).toHaveLength(0);
   });
 });

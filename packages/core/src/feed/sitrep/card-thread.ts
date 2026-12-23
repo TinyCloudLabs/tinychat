@@ -9,7 +9,7 @@ export const threadReceiptKey = (kind: Kind, id: string, messageId: string): str
 export const THREAD_MESSAGE_MAX_LENGTH = 2500;
 const ID = /^(\d{8}T\d{9}Z)-([0-9a-f]{32})$/;
 const timestamp = z.string().datetime({ offset: true });
-const text = z.string().trim().min(1).max(THREAD_MESSAGE_MAX_LENGTH).refine((value) => !findSecrets(value).length, "keep secrets and approval codes out of card threads");
+const text = z.string().trim().min(1).max(THREAD_MESSAGE_MAX_LENGTH).refine((value) => !findSecrets(value).length, "keep secrets out of card threads");
 const fields = { kind: z.enum(["ask", "task", "approval", "incident", "work", "ship", "order", "claim", "hold", "progress"]), id: z.string(), at: timestamp, text };
 export const SamThreadMessageSchema = z.object({ ...fields, resendOf: z.string().regex(ID).optional() }).strict();
 export const OfficerThreadMessageSchema = z.object({ ...fields, from: z.string().trim().min(1).max(40), replyTo: z.string().regex(ID).optional() }).strict();

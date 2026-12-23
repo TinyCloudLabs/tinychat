@@ -4,6 +4,7 @@ import type { HomeFeedEntry } from "./feedStoreTypes";
 import { CardConversation, type ConversationLine } from "./CardConversation";
 import { isOwnerAction } from "./ownerActions";
 import { isCardRating } from "./cardRatingNames";
+import { latestOpenKeyUpdate } from "./openKeyUpdate";
 
 interface Props {
   entry: HomeFeedEntry;
@@ -94,8 +95,10 @@ export function HomeCardThread({ entry, record, owner, busy, closed, stale = fal
       received: !!handling?.acknowledgement, ...(uncertain && !waitingClaim ? { uncertain: true } : {}), ...(!routed || closed ? { noResend: true } : {}), ...(note ? { note } : {}) };
   }
 
+  // What OpenKey reported has its own section on the card, so it is not repeated here.
+  const reported = latestOpenKeyUpdate(record, owner.threads)?.message.messageId;
   const lines: ConversationLine[] = [
-    ...messages.map((message) => {
+    ...messages.filter((message) => message.side !== "sam" || message.messageId !== reported).map((message) => {
       if (message.side === "sam") return ownLine(message);
       const origin = owner.threadOrigins?.[ownerThreadResponseKey(message)];
       // Only output this card's registered agent published carries its name; archived
