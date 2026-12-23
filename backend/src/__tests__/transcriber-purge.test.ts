@@ -10,7 +10,7 @@ import express from "express";
 import { createTranscriberRouter } from "../routes/transcriber.js";
 import { BackendStorageLane } from "../services/backend-storage-lane.js";
 import { JsonTranscriberIndexStore, KvPreconditionFailedError, MemoryTranscriberIndexStore, type JsonKv } from "../services/transcriber-index.js";
-import { PurgeSweeper, purgeBackoffMs, purgeMeeting } from "../services/transcriber-purge.js";
+import { LOGGED_CODES, LOGGED_REASONS, PurgeSweeper, purgeBackoffMs, purgeMeeting } from "../services/transcriber-purge.js";
 import { createTranscriptionApiClient, TranscriptionApiError, type TranscriptionApiClient, type TranscriptionMeeting } from "../services/transcription-api.js";
 
 const OWNER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -288,14 +288,22 @@ describe("a failed removal logs one line that says why", () => {
 
   test.each([
     "row_not_purged", "recordings_remain", "transcript_remains", "objects_remain", "object_store_unavailable",
-    "object_store_unconfigured", "provider_row_unlinked", "provider_row_mismatch",
+    "provider_row_unlinked", "provider_row_mismatch",
   ])("the service's reason %s is logged as is", async (reason) => {
     expect(await linesFor(refused(unconfirmed(reason)))).toEqual([
       `[transcriber] purge_unconfirmed code=provider_unavailable reason=${reason} upstream_status=503`,
     ]);
   });
 
+  test("every code and reason token is short enough for the log shipper to keep", () => {
+    // log-shipper/vector.yaml replaces any run of 32 or more of these characters, `=` included, before it reads the fields.
+    const tokens = [...LOGGED_CODES.map((code) => `code=${code}`), ...LOGGED_REASONS.map((reason) => `reason=${reason}`)];
+    expect(tokens).toContain("reason=object_store_unavailable");
+    expect(tokens.filter((token) => token.length >= 32)).toEqual([]);
+  });
+
   test.each([
+    [refused(unconfirmed("object_store_unconfigured")), "code=provider_unavailable reason=object_store_unset upstream_status=503"],
     [refused("Could not delete the meeting from the capture provider"), "code=provider_unavailable reason=provider_delete_failed upstream_status=503"],
     [refused("Another request for the same meeting code is in progress; try again"), "code=provider_unavailable reason=meeting_code_busy upstream_status=503"],
     [refused(unconfirmed("something_new")), "code=provider_unavailable reason=other upstream_status=503"],
@@ -353,6 +361,25 @@ describe("a failed removal logs one line that says why", () => {
     }
   });
 
+  test("a removal's retries are logged with console.warn, and with console.error from the 5th attempt", async () => {
+    const h = await setup([["mtg_1", "retain"]]);
+    await h.index.markPurging(OWNER, "mtg_1");
+    h.sweeper.track(OWNER);
+    const levels: string[] = [];
+    const warn = spyOn(console, "warn").mockImplementation(() => { levels.push("warn"); });
+    const error = spyOn(console, "error").mockImplementation(() => { levels.push("error"); });
+    try {
+      for (let attempt = 1; attempt <= 6; attempt++) {
+        await h.sweeper.sweep();
+        h.clock.now += 3_600_000;
+      }
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+    expect(levels).toEqual(["warn", "warn", "warn", "warn", "error", "error"]);
+  });
+
   test("a failed index write has its own line", async () => {
     const h = await setup([["mtg_1", "retain"]]);
     await h.index.markPurging(OWNER, "mtg_1");
@@ -368,8 +395,8 @@ describe("a failed removal logs one line that says why", () => {
 describe("the sweeper's retry times with the stored index", () => {
   afterEach(() => { setSystemTime(); });
 
-  /** The backend KV as the index uses it: versioned reads, conditional writes and a change feed. */
-  function versionedKv() {
+  /** The backend KV as the index uses it: versioned reads, conditional writes and, when `feed` is on, a change feed. */
+  function versionedKv(feed: boolean) {
     const rows = new Map<string, { value: unknown; etag: string }>();
     const log: string[] = [];
     let conflicts = 0;
@@ -396,17 +423,18 @@ describe("the sweeper's retry times with the stored index", () => {
         return put(key, value);
       },
       async changes(_prefix, cursor) {
+        if (!feed) return null;
         return { changes: log.slice(Number(cursor ?? 0)).map((key) => ({ key, deleted: !rows.has(key) })), cursor: String(log.length), more: false };
       },
     };
     return { kv, conflicts: () => conflicts };
   }
 
-  test("each retry waits for its stored time, across cache refreshes, another writer and a restart", async () => {
+  test.each([["with", true], ["without", false]])("%s the change feed, each retry waits for its stored time across cache refreshes, another writer and a restart", async (_name, feed) => {
     const start = Date.now();
     let now = start;
     setSystemTime(now);
-    const { kv, conflicts } = versionedKv();
+    const { kv, conflicts } = versionedKv(feed);
     const ptx = fakePtx();
     ptx.add("mtg_1", OWNER, "retain");
     const boot = async () => {

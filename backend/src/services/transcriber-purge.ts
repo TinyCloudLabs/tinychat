@@ -41,20 +41,30 @@ class PurgeUnconfirmed extends Error {
 /** The reasons the transcription service puts in brackets when it could not confirm a removal. */
 const UNCONFIRMED_REASONS = [
   "row_not_purged", "recordings_remain", "transcript_remains", "objects_remain", "object_store_unavailable",
-  "object_store_unconfigured", "provider_row_unlinked", "provider_row_mismatch",
+  "provider_row_unlinked", "provider_row_mismatch",
 ];
+const unconfirmedMessage = (reason: string) => `Could not confirm the capture provider deleted the recording (${reason})`;
 
 /** The service's exact refusal messages and the reason logged for each. Any other message is logged as `other`. */
 const REFUSAL_REASONS = new Map([
-  ...UNCONFIRMED_REASONS.map((reason) => [`Could not confirm the capture provider deleted the recording (${reason})`, reason] as const),
+  ...UNCONFIRMED_REASONS.map((reason) => [unconfirmedMessage(reason), reason] as const),
+  // Shortened: log-shipper/vector.yaml replaces any run of 32 or more characters, and `reason=` counts.
+  [unconfirmedMessage("object_store_unconfigured"), "object_store_unset"],
   ["Could not delete the meeting from the capture provider", "provider_delete_failed"],
   ["Another request for the same meeting code is in progress; try again", "meeting_code_busy"],
 ]);
 
-/** Every code that can be logged; anything else is `other`. */
-const REFUSAL_CODES = [...MEETING_FAILURE_CODES, "unauthorized", "insufficient_scope", "invalid_request"];
+/** Reasons that do not come from the service's message. */
+const LOCAL_REASONS = ["still_readable", "timeout", "connection_failed", "index_write_failed", "other"] as const;
+type LocalReason = (typeof LOCAL_REASONS)[number];
 
-function noAnswerReason(error: unknown): string {
+/** Every reason that can be logged. */
+export const LOGGED_REASONS = [...REFUSAL_REASONS.values(), ...LOCAL_REASONS];
+
+/** Every code that can be logged; anything else is `other`. */
+export const LOGGED_CODES = [...MEETING_FAILURE_CODES, "unauthorized", "insufficient_scope", "invalid_request"];
+
+function noAnswerReason(error: unknown): LocalReason {
   if (error instanceof PurgeUnconfirmed) return "still_readable";
   if (!(error instanceof Error)) return "other";
   if (error.name === "TimeoutError") return "timeout";
@@ -65,7 +75,7 @@ function noAnswerReason(error: unknown): string {
 /** `key=value` fields log-shipper/vector.yaml keeps. Values come from the lists above, never from the service's text. */
 function failureFields(error: unknown): string {
   if (!(error instanceof TranscriptionApiError)) return `code=other reason=${noAnswerReason(error)}`;
-  const code = REFUSAL_CODES.find((known) => known === error.code) ?? "other";
+  const code = LOGGED_CODES.find((known) => known === error.code) ?? "other";
   return `code=${code} reason=${REFUSAL_REASONS.get(error.message) ?? "other"} upstream_status=${error.status}`;
 }
 
@@ -188,7 +198,7 @@ export class PurgeSweeper {
             await this.index.remove(address, id);
             gone++;
           } catch {
-            console.warn("[transcriber] purge_index_write_failed reason=index_write_failed");
+            console.warn(`[transcriber] purge_index_write_failed reason=${"index_write_failed" satisfies LocalReason}`);
           }
         }
         try {
