@@ -589,12 +589,12 @@ const WELCOME_SUGGESTIONS = [
 // the model and usage chips and Send. Its bottom padding follows the shell:
 // above the tab bar it needs no safe area (the bar has it), over the keyboard
 // it tightens to 8 px, and at the screen's edge it clears the home indicator.
-// An open update or install prompt adds its own height, so it never covers Send.
+// An open update or install prompt, and a short account notice, add their height, so they never cover Send or the model button.
 const Composer: FC<{ selection: SelectionView; toolbar?: ReactNode; isEmpty: boolean }> = ({ selection, toolbar, isEmpty }) => {
   // A typed draft and a reply being written live only in this page: a held tinycloud.chat page must not move under them.
   useOriginMoveDeferral(useAuiState((s) => s.thread.isRunning || s.composer.text.trim() !== ""));
   return (
-    <div className="sticky bottom-0 z-10 w-full max-w-[46rem] bg-gradient-to-t from-background via-background to-transparent pb-[calc(max(1rem,env(safe-area-inset-bottom))+var(--tc-prompt-clearance,0px))] pt-2 [html[data-keyboard=open]_&]:pb-2 [html[data-nav=tabbar]:not([data-keyboard=open]):not([data-pill])_&]:pb-[calc(0.75rem+var(--tc-prompt-clearance,0px))] [html[data-pill]:not([data-keyboard=open])_&]:pb-[calc(var(--tc-bottom-chrome)+0.75rem)]">
+    <div className="sticky bottom-0 z-10 w-full max-w-[46rem] bg-gradient-to-t from-background via-background to-transparent pb-[calc(max(1rem,env(safe-area-inset-bottom))+var(--tc-prompt-clearance,0px))] pt-2 [html[data-keyboard=open]_&]:pb-[calc(0.5rem+var(--tc-prompt-clearance,0px))] [html[data-nav=tabbar]:not([data-keyboard=open]):not([data-pill])_&]:pb-[calc(0.75rem+var(--tc-prompt-clearance,0px))] [html[data-pill]:not([data-keyboard=open])_&]:pb-[calc(var(--tc-bottom-chrome)+0.75rem)]">
       <div className="relative">
         <ScrollToBottom hidden={isEmpty} />
       </div>

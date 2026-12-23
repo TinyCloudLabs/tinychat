@@ -127,7 +127,7 @@ import { HomeEntryGate } from "./home/HomeEntryGate";
 import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore";
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
 import { LocalModelOfferPill } from "./capture/recorder/LocalModelOfferPill";
-import { FloatingPill, FloatingPillHost } from "./components/FloatingPill";
+import { AppNotice } from "./components/AppNotice";
 import { RecorderProvider, recorderActive, useOptionalRecorder } from "./capture/recorder/RecorderProvider";
 import { RecorderShell } from "./capture/recorder/RecorderShell";
 import { TinyCloudButtonSync } from "./chat/TinyCloudButtonSync";
@@ -2305,14 +2305,7 @@ export function App() {
       {state === "ready" && tcw && <TinyCloudButtonSync tcw={tcw} />}
       {!LOCAL_VALIDATION && <WordFixesSync tcw={state === "ready" ? tcw ?? null : null} />}
 
-      {billingNotice && (
-        <FloatingPillHost centered zIndex={60} className="[html[data-keyboard=open]_&]:flex" role="status" aria-live="polite" aria-atomic="true">
-          <FloatingPill className="px-3.5 py-2">
-            <span className="size-1.5 shrink-0 rounded-full bg-green-500" />
-            {billingNotice}
-          </FloatingPill>
-        </FloatingPillHost>
-      )}
+      {billingNotice && <AppNotice>{billingNotice}</AppNotice>}
     </div>
     <LocalModelOfferPill
       enabled={voiceNotesInApp && !LOCAL_VALIDATION}

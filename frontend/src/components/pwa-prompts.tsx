@@ -43,7 +43,7 @@ export function installOffered(input: { canInstall: boolean; installDismissed: b
 
 /**
  * The app's update and install prompts, one at a time: the desktop app's "Restart to update" (lib/desktopUpdate.ts,
- * offered only while no recording is in progress), the PWA's "New version available — Reload", and, on Chromium only,
+ * offered only while no recording is in progress), the PWA's "Update available — Reload", and, on Chromium only,
  * "Install TinyCloud One". The PWA store never flips in the native shells, on iOS or once installed; the desktop offer
  * exists only in the desktop app.
  */
@@ -101,8 +101,9 @@ export function PwaPrompts() {
         onAction={applyUpdate}
         dismiss="Later"
         onDismiss={() => setUpdateDismissed(true)}
+        oneRow
       >
-        New version of {APP_NAME} available.
+        Update available.
       </PromptPill>
     );
   }
@@ -131,17 +132,19 @@ export function PwaPrompts() {
   return null;
 }
 
-function PromptPill({ icon: Icon, action, onAction, dismiss, onDismiss, children }: {
+function PromptPill({ icon: Icon, action, onAction, dismiss, onDismiss, oneRow = false, children }: {
   icon: LucideIcon;
   action: string;
   onAction: () => void;
   dismiss: string;
   onDismiss: () => void;
+  /** The text fits next to the buttons on the smallest phone. */
+  oneRow?: boolean;
   children: ReactNode;
 }) {
   return (
     <FloatingPillHost role="status" zIndex={50} clearsContent>
-      <FloatingPill variant="action">
+      <FloatingPill variant={oneRow ? "action" : "wrappingAction"}>
         <span className="flex min-w-0 flex-auto items-center gap-2.5">
           <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="min-w-0">{children}</span>

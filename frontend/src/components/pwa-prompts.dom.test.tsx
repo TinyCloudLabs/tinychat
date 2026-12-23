@@ -43,7 +43,7 @@ async function show(platform: Platform = "web") {
   });
 }
 
-const PROMPTS: { name: string; platform: Platform; open: () => void; text: string; action: string; dismiss: string }[] = [
+const PROMPTS: { name: string; platform: Platform; open: () => void; text: string; action: string; dismiss: string; variant: "action" | "wrappingAction" }[] = [
   {
     name: "desktop update",
     platform: "tauri",
@@ -51,14 +51,17 @@ const PROMPTS: { name: string; platform: Platform; open: () => void; text: strin
     text: "0.37.0 is ready.",
     action: "Restart to update",
     dismiss: "Later",
+    variant: "wrappingAction",
   },
   {
     name: "web update",
     platform: "web",
     open: () => __setPwaStateForTests({ updateReady: true }),
-    text: "New version of TinyCloud One available.",
+    text: "Update available.",
     action: "Reload",
     dismiss: "Later",
+    // Short enough for one row on the smallest phone.
+    variant: "action",
   },
   {
     name: "install",
@@ -70,15 +73,16 @@ const PROMPTS: { name: string; platform: Platform; open: () => void; text: strin
     text: "Install TinyCloud One as an app.",
     action: "Install",
     dismiss: "Not now",
+    variant: "wrappingAction",
   },
 ];
 
 /** The classes a shared pill gets, read from the component so this never drifts from it. */
-async function sharedClasses() {
+async function sharedClasses(variant: "action" | "wrappingAction") {
   const probe = document.createElement("div");
   const probeRoot = createRoot(probe);
   await act(async () => {
-    probeRoot.render(<FloatingPillHost zIndex={50}><FloatingPill variant="action" /></FloatingPillHost>);
+    probeRoot.render(<FloatingPillHost zIndex={50}><FloatingPill variant={variant} /></FloatingPillHost>);
   });
   const outer = [...probe.firstElementChild!.classList];
   const inner = [...probe.firstElementChild!.firstElementChild!.classList];
@@ -98,7 +102,7 @@ describe("PwaPrompts use the shared floating pill", () => {
       const status = host.querySelector('[role="status"]')!;
       expect(status.textContent).toContain(prompt.text);
 
-      const { outer, inner } = await sharedClasses();
+      const { outer, inner } = await sharedClasses(prompt.variant);
       expect([...status.classList]).toEqual(expect.arrayContaining(outer));
       expect([...status.firstElementChild!.classList]).toEqual(expect.arrayContaining(inner));
 
@@ -130,44 +134,4 @@ describe("PwaPrompts use the shared floating pill", () => {
     root = null;
     expect(getPwaPromptVisibility()).toBeNull();
   });
-});
-
-test("page content makes room for an open pill, and takes the room back when it closes", async () => {
-  const measured: { element: Element; run: () => void }[] = [];
-  const original = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class {
-    constructor(private readonly callback: ResizeObserverCallback) {}
-    observe(element: Element) {
-      measured.push({ element, run: () => this.callback([], this as unknown as ResizeObserver) });
-    }
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-  const page = document.documentElement;
-  const measure = (height: number) => {
-    const { element, run } = measured.at(-1)!;
-    Object.defineProperty(element, "offsetHeight", { configurable: true, value: height });
-    run();
-  };
-  try {
-    await act(async () => { root!.render(<FloatingPillHost><FloatingPill>Notice</FloatingPill></FloatingPillHost>); });
-    expect(measured).toHaveLength(0);
-
-    await act(async () => { root!.render(<FloatingPillHost clearsContent><FloatingPill>Offer</FloatingPill></FloatingPillHost>); });
-    measure(48);
-    expect(page.style.getPropertyValue("--tc-prompt-clearance")).toBe("calc(48px + 0.875rem)");
-    expect(page.hasAttribute("data-floating-pill")).toBe(true);
-
-    // The keyboard hides the pill.
-    measure(0);
-    expect(page.style.getPropertyValue("--tc-prompt-clearance")).toBe("0px");
-    expect(page.hasAttribute("data-floating-pill")).toBe(false);
-
-    measure(48);
-    await act(async () => { root!.render(null); });
-    expect(page.style.getPropertyValue("--tc-prompt-clearance")).toBe("");
-    expect(page.hasAttribute("data-floating-pill")).toBe(false);
-  } finally {
-    globalThis.ResizeObserver = original;
-  }
 });

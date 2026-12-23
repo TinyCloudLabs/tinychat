@@ -125,7 +125,7 @@
     --tc-control-height-sm: 2.75rem;
     /* What covers the bottom of the screen: the safe area, plus the tab bar and
        the recording island once the shell sets data-nav and data-island
-       (--tc-nav-chrome), plus an open floating pill (FloatingPill.tsx sets
+       (--tc-nav-chrome), plus the open floating pills (FloatingPill.tsx sets
        --tc-prompt-clearance). */
     --tc-nav-chrome: env(safe-area-inset-bottom);
     --tc-bottom-chrome: calc(var(--tc-nav-chrome) + var(--tc-prompt-clearance, 0px));
@@ -181,8 +181,10 @@
   }
   /* Safari can pan the page as it opens the keyboard. Keep the shortened
      chat aligned with the visible area. Leave sheets and page zoom alone. */
-  html[data-keyboard="open"] .tc-app-viewport:has([data-chat-composer]:focus) {
+  html[data-keyboard="open"] .tc-app-viewport {
     position: relative;
+  }
+  html[data-keyboard="open"] .tc-app-viewport:has([data-chat-composer]:focus) {
     top: var(--tc-app-top, 0px);
   }
   /* main.tsx measures UIKit's body size and normalizes it into this root scale.

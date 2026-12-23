@@ -163,9 +163,9 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
     isDesktop ? getDesktopCaptureExtras : getNullExtras,
     getNullExtras,
   );
-  // Model state is followed on the Recording page, and anywhere once the pill has started a download.
-  const [downloadStarted, setDownloadStarted] = useState(false);
-  const followModels = onRecordingPage || downloadStarted;
+  // Model state is followed on the Recording page, and anywhere while a download the pill started is running.
+  const [downloadsInFlight, setDownloadsInFlight] = useState(0);
+  const followModels = onRecordingPage || downloadsInFlight > 0;
   const shouldUseOnDeviceStore =
     !isDesktop && followModels && enabled && !signedOut && (platform !== "web" || localTranscriptionCap);
   const onDeviceStatus = useSyncExternalStore(
@@ -186,7 +186,10 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
   const mountedRef = useRef(true);
   const desktopModelsRef = useRef<WhisperModelInfo[]>([]);
   desktopModelsRef.current = desktopModels;
-  const initiatedByPillRef = useRef(new Set<string>());
+  /** Downloads the pill started, each with the sign-in it belongs to. */
+  const initiatedByPillRef = useRef(new Map<string, number>());
+  const signInRef = useRef(0);
+  const refreshModelsRef = useRef<(() => void) | null>(null);
   const readyShownForRef = useRef(new Set<string>());
   const readyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -209,6 +212,19 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
     };
   }, []);
 
+  // The next account starts without this one's failed or hidden download, also when a download fails later.
+  useEffect(() => {
+    if (!signedOut) return;
+    signInRef.current += 1;
+    setDownloadError(null);
+    setHiddenDownloadId(null);
+  }, [signedOut]);
+
+  // Back on the page while a download is still followed: read the list again. Otherwise the effect below reads it.
+  useEffect(() => {
+    if (onRecordingPage) refreshModelsRef.current?.();
+  }, [onRecordingPage]);
+
   useEffect(() => {
     if (!isDesktop || !followModels || !enabled || signedOut || !extras) return;
     let active = true;
@@ -219,6 +235,8 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
           if (!active) return;
           setDesktopModels(rows);
           setDesktopModelsLoaded(true);
+          // The model may have arrived another way since, such as from Settings.
+          setDownloadError((current) => (rows.some((row) => row.downloaded && row.id === current?.target.id) ? null : current));
         })
         .catch((error: unknown) => {
           console.warn("[LocalModelOfferPill] Could not list desktop models", error);
@@ -226,6 +244,7 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
     };
 
     refreshModels();
+    refreshModelsRef.current = refreshModels;
     const stopProgress = extras.models.onProgress((progress) => {
       if (!active) return;
       if (progress.status === "downloading") {
@@ -246,7 +265,7 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
       refreshModels();
       if (progress.status === "done") {
         setDownloadError((current) => (current?.target.id === progress.id ? null : current));
-      } else if (progress.status === "error" && initiatedByPillRef.current.has(progress.id)) {
+      } else if (progress.status === "error" && initiatedByPillRef.current.get(progress.id) === signInRef.current) {
         const message = progress.error ? readableError(progress.error) : "Download failed";
         setDownloadError((current) => {
           if (current?.target.id === progress.id) return current;
@@ -267,6 +286,7 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
 
     return () => {
       active = false;
+      refreshModelsRef.current = null;
       stopProgress();
       // Models can change while nobody follows them, so coming back starts from a fresh list.
       setDesktopModels([]);
@@ -287,11 +307,18 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
 
   const startDownload = useCallback(
     (target: LocalModelOfferTarget) => {
-      setDownloadStarted(true);
+      const signIn = signInRef.current;
+      const fail = (message: string) => {
+        if (mountedRef.current && signIn === signInRef.current) setDownloadError({ target, message });
+      };
+      const follow = (download: Promise<void>) => {
+        setDownloadsInFlight((count) => count + 1);
+        void download.finally(() => setDownloadsInFlight((count) => count - 1));
+      };
       setDownloadError(null);
       setHiddenDownloadId(null);
       readyShownForRef.current.delete(target.id);
-      initiatedByPillRef.current.add(target.id);
+      initiatedByPillRef.current.set(target.id, signIn);
       setStarting({ id: target.id, label: target.label });
 
       if (target.kind === "desktop") {
@@ -299,7 +326,7 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
           setStarting(null);
           return;
         }
-        void extras.models
+        follow(extras.models
           .download(target.id as WhisperModelId)
           .then(async () => {
             const updatedRows = await extras.models.list().catch(() => []);
@@ -325,18 +352,18 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
           .catch((error: unknown) => {
             if (!mountedRef.current) return;
             setStarting((current) => (current?.id === target.id ? null : current));
-            setDownloadError({ target, message: readableError(error) });
-          });
+            fail(readableError(error));
+          }));
         return;
       }
 
       if (target.kind === "ios-or-web") {
-        void downloadLocalModel(target.id as IosLocalModelId).then(async (error) => {
+        follow(downloadLocalModel(target.id as IosLocalModelId).then(async (error) => {
           if (mountedRef.current) {
             setStarting((current) => (current?.id === target.id ? null : current));
           }
           if (error !== null) {
-            if (mountedRef.current) setDownloadError({ target, message: error });
+            fail(error);
             return;
           }
           const latest = onDeviceSttStore.snapshot();
@@ -351,16 +378,16 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
             await enableLocalDefault();
           }
           showReady(target.id, target.label);
-        });
+        }));
         return;
       }
 
-      void downloadOnDeviceModel().then(async (error) => {
+      follow(downloadOnDeviceModel().then(async (error) => {
         if (mountedRef.current) {
           setStarting((current) => (current?.id === target.id ? null : current));
         }
         if (error !== null) {
-          if (mountedRef.current) setDownloadError({ target, message: error });
+          fail(error);
           return;
         }
         if (isOnDeviceReady(onDeviceSttStore.snapshot())) {
@@ -369,7 +396,7 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
           }
           showReady(target.id, target.label);
         }
-      });
+      }));
     },
     [extras, enableLocalDefault, showReady],
   );
@@ -435,10 +462,10 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
         <span className="truncate">{readyLabel} ready</span>
       </FloatingPill>
     );
-  } else if (downloadError) {
+  } else if (downloadError && (!isDesktop || desktopModelsLoaded)) {
     announcement = `Couldn’t download ${downloadError.target.label}.`;
     content = (
-      <FloatingPill variant="action" data-testid="local-model-error-pill">
+      <FloatingPill variant="wrappingAction" data-testid="local-model-error-pill">
         <span className="min-w-0 flex-1 truncate max-sm:basis-full">
           Couldn’t download {downloadError.target.label}
         </span>
@@ -487,7 +514,7 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
   } else if (offer && !dismissed) {
     announcement = `${offer.label} available for local transcription (${offer.sizeText}).`;
     content = (
-      <FloatingPill variant="action" data-testid="local-model-offer-pill" className="min-h-12">
+      <FloatingPill variant="wrappingAction" data-testid="local-model-offer-pill" className="min-h-12">
         <DownloadIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <div className="min-w-0 flex-1 leading-tight max-sm:basis-[calc(100%-1.75rem)]">
           <span className="block truncate">{offer.label}</span>

@@ -9,6 +9,7 @@ import { PlatformContext } from "@/lib/platform";
 import { __resetPwaForTests } from "@/lib/pwa";
 import { __setPwaStateForTests } from "@/lib/pwa";
 import { __resetPwaPromptVisibilityForTests } from "@/lib/pwaPromptVisibility";
+import { installPillHeights } from "@/test/pillHeights";
 import { PwaPrompts } from "@/components/pwa-prompts";
 import { setSignedIn } from "@/lib/signedIn";
 import { readTranscriberPreference } from "@/lib/voiceNotes/transcriberPreference";
@@ -454,11 +455,11 @@ describe("LocalModelOfferPill suppression guards", () => {
 const PILLS = '[data-testid^="local-model-"]';
 const pillText = () => host!.querySelector('[data-testid="local-model-pill-host"]')?.textContent ?? null;
 
-async function mountAt(platform: "tauri" | "ios", onRecordingPage: boolean, withPrompts = false) {
+async function mountAt(platform: "tauri" | "ios", onRecordingPage: boolean, withPrompts = false, signedOut = false) {
   await act(async () => {
     root!.render(
       <PlatformContext.Provider value={platform}>
-        <LocalModelOfferPill enabled signedOut={false} onRecordingPage={onRecordingPage} />
+        <LocalModelOfferPill enabled signedOut={signedOut} onRecordingPage={onRecordingPage} />
         {withPrompts && <PwaPrompts />}
       </PlatformContext.Provider>,
     );
@@ -561,6 +562,97 @@ describe("LocalModelOfferPill shows only on the Recording page", () => {
     expect(host!.querySelector(PILLS)).toBeNull();
   });
 
+  const lists = (fake: ReturnType<typeof desktop>) => fake.calls.filter((call) => call === "models.list").length;
+
+  test("once its download is over, other pages never read the model list, not even after signing out and in", async () => {
+    for (const end of ["finish", "fail"] as const) {
+      const fake = desktop();
+      await mountAt("tauri", true);
+      await click("Download");
+      await mountAt("tauri", false);
+      await act(async () => {
+        if (end === "finish") fake.finishDownload(nano);
+        else fake.failDownload(nano, "Network lost");
+      });
+      await settle();
+
+      // A later download from Settings is not the pill's to follow here.
+      const before = lists(fake);
+      await act(async () => {
+        void fake.extras.models.download(nano);
+        fake.emitProgress(nano, 0.5);
+        fake.finishDownload(nano);
+      });
+      await mountAt("tauri", false, false, true);
+      await mountAt("tauri", false);
+      expect(lists(fake)).toBe(before);
+      await act(async () => root!.render(null));
+    }
+  });
+
+  test("coming back reads the model list again: a model that Settings downloaded since is neither offered nor failed", async () => {
+    const fake = desktop();
+    await mountAt("tauri", true);
+    await click("Download");
+    await act(async () => { fake.failDownload(nano, "Network lost"); });
+    await settle();
+    await mountAt("tauri", false);
+    await act(async () => {
+      void fake.extras.models.download(nano);
+      fake.finishDownload(nano);
+    });
+
+    const before = lists(fake);
+    await mountAt("tauri", true);
+    expect(lists(fake)).toBe(before + 1);
+    expect(host!.querySelector(PILLS)).toBeNull();
+  });
+
+  test("coming back while its download still runs reads the model list again too", async () => {
+    const fake = desktop();
+    await mountAt("tauri", true);
+    expect(lists(fake)).toBe(1);
+    await click("Download");
+    await mountAt("tauri", false);
+    const before = lists(fake);
+    await mountAt("tauri", true);
+    expect(lists(fake)).toBe(before + 1);
+  });
+
+  test("signing out clears a failed download, and one that fails later stays out of the next account", async () => {
+    const fake = desktop();
+    const error = () => host!.querySelector('[data-testid="local-model-error-pill"]');
+    await mountAt("tauri", true);
+    await click("Download");
+    await act(async () => { fake.failDownload(nano, "Network lost"); });
+    await settle();
+    expect(error()).not.toBeNull();
+    await mountAt("tauri", true, false, true);
+    await mountAt("tauri", true);
+    expect(error()).toBeNull();
+    expect(host!.querySelector('[data-testid="local-model-offer-pill"]')).not.toBeNull();
+
+    await click("Download");
+    await mountAt("tauri", true, false, true);
+    await mountAt("tauri", true);
+    await act(async () => { fake.failDownload(nano, "Network lost"); });
+    await settle();
+    expect(error()).toBeNull();
+  });
+
+  test("signing out brings a hidden download's status back for the next account", async () => {
+    const fake = desktop();
+    await mountAt("tauri", true);
+    await click("Download");
+    await act(async () => { fake.emitProgress(nano, 0.4); });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('button[aria-label="Hide download status"]')!.click(); });
+    const download = () => host!.querySelector('[data-testid="local-model-download-pill"]');
+    expect(download()).toBeNull();
+    await mountAt("tauri", true, false, true);
+    await mountAt("tauri", true);
+    expect(download()).not.toBeNull();
+  });
+
   test("on the iPhone, a download that finishes on another page is selected and made the default", async () => {
     __setInstalledEngineForTests("native", MOBILE_CAPS);
     const fake = createFakeOnDeviceStt("full");
@@ -598,16 +690,13 @@ describe("LocalModelOfferPill shows only on the Recording page", () => {
 });
 
 describe("LocalModelOfferPill and the update and install prompts take turns", () => {
-  let stopPwa: (() => void) | null = null;
   beforeEach(() => {
     __resetPwaPromptVisibilityForTests();
     __setInstalledEngineForTests("tauri", DESKTOP_CAPS);
     registerDesktopCaptureExtras(createFakeDesktopCaptureExtras({ downloaded: [], selected: null }).extras);
   });
-  afterEach(() => {
-    stopPwa?.();
-    stopPwa = null;
-    setSignedIn(false);
+  afterEach(async () => {
+    await act(async () => setSignedIn(false));
   });
 
   const offer = () => host!.querySelector('[data-testid="local-model-offer-pill"]');
@@ -640,5 +729,27 @@ describe("LocalModelOfferPill and the update and install prompts take turns", ()
       __setPwaStateForTests({ canInstall: true });
     });
     await yieldsTo("Install", "Not now");
+  });
+
+  test("the page keeps room for the prompt that takes over, then for the offer again", async () => {
+    const heights = installPillHeights((element) => (element.textContent!.includes("Restart to update") ? 60 : 48));
+    const clearance = () => document.documentElement.style.getPropertyValue("--tc-prompt-clearance");
+    try {
+      await mountAt("tauri", true, true);
+      await heights.measure();
+      expect(clearance()).toBe("calc(48px + 0.875rem)");
+
+      await act(async () => { __setDesktopUpdateForTests({ phase: "ready", version: "0.37.0", recordingBlocked: false }); });
+      await heights.measure();
+      expect(offer()).toBeNull();
+      expect(clearance()).toBe("calc(60px + 0.875rem)");
+      expect(document.documentElement.hasAttribute("data-floating-pill")).toBe(true);
+
+      await act(async () => { host!.querySelector<HTMLButtonElement>('button[aria-label="Later"]')!.click(); });
+      await heights.measure();
+      expect(clearance()).toBe("calc(48px + 0.875rem)");
+    } finally {
+      heights.restore();
+    }
   });
 });
