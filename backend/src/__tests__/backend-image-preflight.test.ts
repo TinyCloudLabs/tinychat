@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { load as loadYaml } from "js-yaml";
 
-// The "Backend image preflight" job builds and scans the image when a file that decides its packages changes. These
-// tests run the job's own script against a scratch repository, with docker and the scanner replaced by recorders.
+// The "Backend image preflight" job builds and scans the image when a file that decides its packages, or the
+// scan itself, changes. These tests run the job's own script against a scratch repository, with docker and the scanner
+// replaced by recorders.
 
 const repoRoot = resolve(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(repoRoot, path), "utf8");
@@ -69,7 +70,8 @@ function runPreflight(baseSha: string, headSha: string) {
 
 function changing(path: string) {
   git("checkout", "-q", "--detach", base);
-  write(path, "changed\n");
+  // The job runs the scanner install script, so a changed one must still be a script that works.
+  write(path, path.endsWith(".sh") ? "true # changed\n" : "changed\n");
   git("add", "-f", path);
   git("commit", "-qm", path);
   return runPreflight(base, git("rev-parse", "HEAD"));
@@ -88,12 +90,17 @@ function installedManifests() {
 }
 
 describe("Backend image preflight", () => {
-  test.each(["backend/Dockerfile", ".dockerignore", ".trivyignore", "bun.lock", "patches/example.patch"])(
-    "builds and scans when %s changes",
-    (path) => {
-      expect(changing(path)).toEqual({ exitCode: 0, built: true, scanned: true });
-    },
-  );
+  test.each([
+    "backend/Dockerfile",
+    ".dockerignore",
+    ".trivyignore",
+    "bun.lock",
+    "patches/example.patch",
+    ".github/workflows/backend.yml",
+    ".github/scripts/install-security-tool.sh",
+  ])("builds and scans when %s changes", (path) => {
+    expect(changing(path)).toEqual({ exitCode: 0, built: true, scanned: true });
+  });
 
   test("builds and scans when the manifest of any workspace the image installs changes", () => {
     const manifests = installedManifests();
@@ -114,7 +121,7 @@ describe("Backend image preflight", () => {
 
   test("scans the way the deploy does", () => {
     const flags = (script: string) => {
-      const command = script.replace(/\\\n\s*/g, "").split("\n").find((line) => line.includes("/trivy/trivy\" image"));
+      const command = script.replace(/\\\n\s*/g, " ").split("\n").find((line) => line.includes("/trivy/trivy\" image"));
       // The image name and the checkout that holds the ignore file differ.
       return command?.trim().replace(".scan-policy/", "").split(/\s+/).slice(0, -1);
     };

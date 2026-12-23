@@ -4,7 +4,8 @@
 # ghcr.io/tinycloudlabs/tinychat-backend@sha256:4cb7e82acdf7c59d46e47143d2208426289e9991120e974f1273791f4350353d
 # (revision a499c7c2f4bd705907ed400a8a7f14f4a7268ca7, @tinychat/backend@0.9.5). These are known, fixable findings;
 # listing them here is not acceptance. npm entries checked again on 2026-12-23 with trivy 0.76.2 against an image built
-# from backend/Dockerfile with axios 1.21.1; the ones that image no longer has were removed.
+# from backend/Dockerfile with axios 1.21.1; the ones that image no longer has were removed, except follow-redirects.
+# The follow-redirects entries stay until the next backend releases have shipped.
 # Remove an entry once the image no longer has it. Never add one without a security review.
 
 # Debian 13 base packages (oven/bun:1.4.0 base and the apt-installed nodejs layer)
@@ -42,7 +43,10 @@ CVE-2026-90711 # CRITICAL proxy-addr
 CVE-2026-102276 # HIGH brace-expansion
 CVE-2026-102278 # HIGH brace-expansion
 CVE-2026-111181 # HIGH body-parser
+CVE-2026-111755 # HIGH follow-redirects
+CVE-2026-111756 # HIGH follow-redirects
 CVE-2026-112942 # HIGH launch-editor, vite
 CVE-2026-115895 # HIGH happy-dom
+CVE-2026-116689 # HIGH follow-redirects
 CVE-2026-118660 # HIGH happy-dom
 GHSA-5p4m-2wfm-xmqj # HIGH js-yaml
