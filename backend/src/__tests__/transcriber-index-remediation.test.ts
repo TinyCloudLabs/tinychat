@@ -212,4 +212,218 @@ describe("transcriber-index remediation", () => {
     expect(await enabled.changes(TRANSCRIBER_INDEX_KEY_PREFIX)).toBeNull();
     expect(calls).toBe(3);
   });
+
+  test("baseline !hadCursor sync evicts all pre-cached keys before reusing the cursor", async () => {
+    const start = Date.now();
+    setSystemTime(start);
+    let step = 0;
+    const f = fakeJsonKv({
+      initial: {
+        [`${TRANSCRIBER_INDEX_KEY_PREFIX}0xalice`]: { ids: ["a1"] },
+        [`${TRANSCRIBER_INDEX_KEY_PREFIX}0xbob`]: { ids: ["b1"] },
+      },
+      changes: async () => {
+        step++;
+        if (step === 1) throw new Error("initial_sync_failed");
+        return { changes: [], cursor: "c1", more: false };
+      },
+    });
+    const store = new JsonTranscriberIndexStore(f.kv, new BackendStorageLane());
+    expect(await store.list("0xalice")).toEqual(["a1"]);
+    expect(await store.list("0xbob")).toEqual(["b1"]);
+    expect(f.counts()).toEqual({ gets: 2, puts: 0, changesCalls: 1 });
+
+    // Backing rows change while no cursor exists.
+    f.rows.set(`${TRANSCRIBER_INDEX_KEY_PREFIX}0xalice`, { ids: ["a2"] });
+    f.rows.set(`${TRANSCRIBER_INDEX_KEY_PREFIX}0xbob`, { ids: ["b2"] });
+
+    // Establishing the initial cursor (!hadCursor) evicts both pre-cached keys.
+    setSystemTime(start + CACHE_TTL_MS + 1);
+    expect(await store.list("0xalice")).toEqual(["a2"]);
+    expect(await store.list("0xbob")).toEqual(["b2"]);
+    expect(f.counts()).toEqual({ gets: 4, puts: 0, changesCalls: 2 });
+
+    // Subsequent sync with established cursor extends both keys with zero extra kv.get calls.
+    setSystemTime(start + 2 * CACHE_TTL_MS + 2);
+    expect(await store.list("0xalice")).toEqual(["a2"]);
+    expect(await store.list("0xbob")).toEqual(["b2"]);
+    expect(f.counts()).toEqual({ gets: 4, puts: 0, changesCalls: 3 });
+  });
+
+  test("KvJsonKv.changes() refreshes session on 401 and latches syncUnavailable only after post-refresh failure or 403", async () => {
+    let signInCalls = 0;
+    let calls = 0;
+    const responses: Array<Record<string, unknown>> = [
+      { ok: false, error: { code: "AUTH_UNAUTHORIZED", meta: { status: 401 } } },
+      { ok: true, data: { changes: [{ key: "0xalice", deleted: false }], cursor: "c1", more: false } },
+      { ok: false, error: { code: "AUTH_EXPIRED", meta: { status: 401 } } },
+      { ok: true, data: { changes: [], cursor: "c2", more: false } },
+    ];
+    const node = {
+      spaceId: "tinycloud:pkh:eip155:1:0xAbCdEf0123456789012345678901234567890123:applications",
+      getVerifiedSessionCapabilities: () => [
+        { service: "tinycloud.kv", space: "applications", path: "/", actions: ["tinycloud.kv/sync"] },
+      ],
+      signIn: async () => { signInCalls++; },
+      kv: { changes: async () => { calls++; return responses.shift()!; } },
+    } as unknown as TinyCloudNode;
+    const kv = new KvJsonKv(node);
+
+    expect(await kv.changes(TRANSCRIBER_INDEX_KEY_PREFIX)).toEqual({
+      changes: [{ key: `${TRANSCRIBER_INDEX_KEY_PREFIX}0xalice`, deleted: false }],
+      cursor: "c1",
+      more: false,
+    });
+    expect(signInCalls).toBe(1);
+    expect(calls).toBe(2);
+
+    expect(await kv.changes(TRANSCRIBER_INDEX_KEY_PREFIX, "c1")).toEqual({
+      changes: [],
+      cursor: "c2",
+      more: false,
+    });
+    expect(signInCalls).toBe(2);
+    expect(calls).toBe(4);
+
+    // Persistent 401 after refresh latches syncUnavailable instead of retrying forever.
+    let failCalls = 0;
+    let failSignIns = 0;
+    const always401 = {
+      spaceId: "tinycloud:pkh:eip155:1:0xAbCdEf0123456789012345678901234567890123:applications",
+      getVerifiedSessionCapabilities: () => [
+        { service: "tinycloud.kv", space: "tinycloud:pkh:eip155:1:0xabcdef0123456789012345678901234567890123:applications", path: "transcriber/", actions: ["tinycloud.kv/sync"] },
+      ],
+      signIn: async () => { failSignIns++; },
+      kv: { changes: async () => { failCalls++; return { ok: false, error: { code: "AUTH_REQUIRED", meta: { status: 401 } } }; } },
+    } as unknown as TinyCloudNode;
+    const latched = new KvJsonKv(always401);
+    expect(await latched.changes(TRANSCRIBER_INDEX_KEY_PREFIX)).toBeNull();
+    expect(await latched.changes(TRANSCRIBER_INDEX_KEY_PREFIX)).toBeNull();
+    expect(failSignIns).toBe(1);
+    expect(failCalls).toBe(2);
+
+    // AUTH_UNAUTHORIZED with status 403 does not refresh session and latches immediately.
+    let forbiddenSignIns = 0;
+    let forbiddenCalls = 0;
+    const forbidden403 = {
+      signIn: async () => { forbiddenSignIns++; },
+      kv: { changes: async () => { forbiddenCalls++; return { ok: false, error: { code: "AUTH_UNAUTHORIZED", meta: { status: 403 } } }; } },
+    } as unknown as TinyCloudNode;
+    const forbiddenKv = new KvJsonKv(forbidden403);
+    expect(await forbiddenKv.changes(TRANSCRIBER_INDEX_KEY_PREFIX)).toBeNull();
+    expect(await forbiddenKv.changes(TRANSCRIBER_INDEX_KEY_PREFIX)).toBeNull();
+    expect(forbiddenSignIns).toBe(0);
+    expect(forbiddenCalls).toBe(1);
+
+    // Mismatched entry.space is rejected without calling kv.changes().
+    let wrongSpaceCalls = 0;
+    const wrongSpace = {
+      spaceId: "tinycloud:pkh:eip155:1:0xAbCdEf0123456789012345678901234567890123:applications",
+      getVerifiedSessionCapabilities: () => [
+        { service: "tinycloud.kv", space: "secrets", path: "/", actions: ["tinycloud.kv/sync"] },
+      ],
+      kv: { changes: async () => { wrongSpaceCalls++; return { ok: true, data: { changes: [], cursor: "c1", more: false } }; } },
+    } as unknown as TinyCloudNode;
+    expect(await new KvJsonKv(wrongSpace).changes(TRANSCRIBER_INDEX_KEY_PREFIX)).toBeNull();
+    expect(wrongSpaceCalls).toBe(0);
+  });
+
+  test("failed kv.put in update() and beginCreate() evicts cached rows so subsequent writes re-read", async () => {
+    const aliceKey = `${TRANSCRIBER_INDEX_KEY_PREFIX}0xalice`;
+    const bobKey = `${TRANSCRIBER_INDEX_KEY_PREFIX}0xbob`;
+    const rows = new Map<string, unknown>([
+      [aliceKey, { ids: ["a1"] }],
+      [bobKey, { ids: ["b1"] }],
+    ]);
+    let failPut = false;
+    let gets = 0;
+    const kv: JsonKv = {
+      async get<T>(key: string) {
+        gets++;
+        return (rows.has(key) ? structuredClone(rows.get(key)) : null) as T | null;
+      },
+      async put(key, value) {
+        if (failPut) throw new Error("put_failed");
+        rows.set(key, structuredClone(value));
+      },
+      async remove(key) { rows.delete(key); },
+      async keys(prefix) { return [...rows.keys()].filter(key => key.startsWith(prefix)); },
+    };
+    const store = new JsonTranscriberIndexStore(kv, new BackendStorageLane());
+
+    // Warm both entries.
+    expect(await store.list("0xalice")).toEqual(["a1"]);
+    expect(await store.list("0xbob")).toEqual(["b1"]);
+    expect(gets).toBe(2);
+
+    // Fail update() and simulate external state advancement before retry.
+    failPut = true;
+    await expect(store.add("0xalice", "a2")).rejects.toThrow("put_failed");
+    rows.set(aliceKey, { ids: ["a_remote"] });
+    failPut = false;
+    await store.add("0xalice", "a3");
+    expect(gets).toBe(3);
+    expect(await store.list("0xalice")).toEqual(["a3", "a_remote"]);
+
+    // Fail beginCreate() and simulate external state advancement before retry.
+    failPut = true;
+    await expect(store.beginCreate("0xbob", { key: "k1", hash: "h1", createdAt: 1 })).rejects.toThrow("put_failed");
+    rows.set(bobKey, { ids: ["b_remote"] });
+    failPut = false;
+    const created = await store.beginCreate("0xbob", { key: "k1", hash: "h1", createdAt: 1 });
+    expect(gets).toBe(4);
+    expect(created.ids).toEqual(["b_remote"]);
+    expect(await store.listPending("0xbob")).toEqual([{ key: "k1", hash: "h1", createdAt: 1 }]);
+  });
+
+  test("forget() and update() prevent stale view() results from repopulating cache", async () => {
+    const aliceKey = `${TRANSCRIBER_INDEX_KEY_PREFIX}0xalice`;
+    const rows = new Map<string, unknown>([[aliceKey, { ids: ["stale"] }]]);
+    let gets = 0;
+    let releaseGet: (() => void) | undefined;
+    let markGetStarted: (() => void) | undefined;
+    const getStarted = new Promise<void>(resolve => { markGetStarted = resolve; });
+    let holdFirstGet = true;
+    const kv: JsonKv = {
+      async get<T>(key: string) {
+        gets++;
+        const snapshot = rows.has(key) ? structuredClone(rows.get(key)) : null;
+        if (holdFirstGet) {
+          holdFirstGet = false;
+          markGetStarted?.();
+          await new Promise<void>(resolve => { releaseGet = resolve; });
+        }
+        return snapshot as T | null;
+      },
+      async put(key, value) { rows.set(key, structuredClone(value)); },
+      async remove(key) { rows.delete(key); },
+      async keys(prefix) { return [...rows.keys()].filter(key => key.startsWith(prefix)); },
+    };
+    const store = new JsonTranscriberIndexStore(kv, new BackendStorageLane());
+
+    // forget() called mid-view() bumps generation immediately, blocking stale cache fill.
+    const inflightView = store.list("0xalice");
+    await getStarted;
+    const forgetting = store.forget("0xalice");
+    releaseGet?.();
+    const [seen] = await Promise.all([inflightView, forgetting]);
+    expect(seen).toEqual(["stale"]);
+    expect(await store.list("0xalice")).toEqual([]);
+    expect(gets).toBe(2);
+
+    // update() queued behind an in-flight view() supersedes the cached entry.
+    holdFirstGet = true;
+    rows.set(aliceKey, { ids: ["m1"] });
+    await store.forget("0xalice");
+    rows.set(aliceKey, { ids: ["m1"] });
+    let markSecondGet: (() => void) | undefined;
+    const secondGetStarted = new Promise<void>(resolve => { markSecondGet = resolve; });
+    markGetStarted = () => markSecondGet?.();
+    const pendingRead = store.list("0xalice");
+    await secondGetStarted;
+    const pendingAdd = store.add("0xalice", "m2");
+    releaseGet?.();
+    await Promise.all([pendingRead, pendingAdd]);
+    expect(await store.list("0xalice")).toEqual(["m2", "m1"]);
+  });
 });

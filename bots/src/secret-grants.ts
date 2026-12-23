@@ -303,7 +303,7 @@ export function startSecretPollLoop(
   grants: Pick<SecretGrants, "poll" | "onChange">,
   options: SecretPollLoopOptions = {},
 ): SecretPollLoop {
-  const intervals = options.intervalsMs ?? SECRET_POLL_BACKOFF_MS;
+  const intervals = options.intervalsMs && options.intervalsMs.length > 0 ? options.intervalsMs : SECRET_POLL_BACKOFF_MS;
   const setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   let step = 0;
@@ -335,7 +335,9 @@ export function startSecretPollLoop(
     changedDuringTick = false;
     timer = undefined;
     try {
-      await grants.poll().catch(() => undefined);
+      await grants.poll();
+    } catch {
+      // Guard both synchronous throws and rejected promises so the loop stays scheduled.
     } finally {
       running = false;
       if (!stopped) {
@@ -693,6 +695,7 @@ export class SecretGrants {
     const found = await this.#links.discoverApprovalResult(state);
     keys.grantKeyProof = true;
     this.#save(id, record); // lost only costs one more refused poll after a restart
+    this.#notifyChange();
     return found;
   }
 

@@ -26,7 +26,11 @@ export const HISTORY_PREFIX = "xyz.tinycloud.tinychat/threads/bots/v1/";
 export const HISTORY_DOMAIN = "tinychat.bot-history.storage/v1\n";
 /** Where the backend keeps each bot's history grant, in its own space. */
 export const BOT_HISTORY_GRANT_KEY_PREFIX = "bot-history/grants/";
-/** Short TTL for cached grant key listings. Local accept/forget invalidate immediately. */
+/**
+ * Short TTL for cached grant key listings. Local accept/forget invalidate immediately.
+ * Account erase removes Main's grant key via EraseKv after closing sibling bots while keeping
+ * the address gated for the 60-minute settle window (SETTLE_DELAY_MS), well beyond this 60s TTL.
+ */
 export const GRANT_KEYS_CACHE_TTL_MS = 60_000;
 export interface BotHistoryGrantList {
   owners: string[];

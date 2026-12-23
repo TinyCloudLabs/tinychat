@@ -82,6 +82,7 @@ function createBackend(options: { putEtag?: string; putFail?: boolean; listDelay
       delete: async (key: string) => (grants.delete(key) ? { ok: true, data: {} } : notFound(key)),
       list: async ({ prefix }: { prefix: string }) => {
         listCalls++;
+        const snapshot = [...grants.keys()].filter(key => key.startsWith(prefix));
         markListStarted?.();
         if (options.listDelayMs) {
           await new Promise<void>(resolve => {
@@ -91,7 +92,7 @@ function createBackend(options: { putEtag?: string; putFail?: boolean; listDelay
         } else if (releaseList) {
           await new Promise<void>(resolve => { releaseList = resolve; });
         }
-        return { ok: true, data: { keys: [...grants.keys()].filter(key => key.startsWith(prefix)), truncated: false } };
+        return { ok: true, data: { keys: snapshot, truncated: false } };
       },
     },
   } as unknown as TinyCloudNode;
@@ -216,5 +217,66 @@ describe("bot-history poller remediation", () => {
     await failing.history.acceptKeyDescriptor(owner, grant.signKeyDescriptor());
     await expect(failing.history.archive(owner, batchFor(2), async () => {})).rejects.toThrow("history_storage_unavailable");
     expect(failing.counts().archiveGetCalls).toBe(1);
+  });
+
+  test("accept() during an in-flight listKeys() prevents stale cache fill and invalidates warm cache", async () => {
+    const f = createBackend();
+    const { envelope: mainEnv } = await grantFor();
+    const { envelope: sibEnv } = await grantFor(KEY_A);
+    await f.history.accept(owner, mainEnv);
+    f.resetCounts();
+
+    // Warm cache, then verify post-cache accept() invalidates immediately.
+    const initial = await f.history.listKeys();
+    expect(initial).toHaveLength(1);
+    expect(f.counts().listCalls).toBe(1);
+    await f.history.listKeys();
+    expect(f.counts().listCalls).toBe(1);
+
+    await f.history.accept(owner, sibEnv, KEY_A);
+    const afterAccept = await f.history.listKeys();
+    expect(f.counts().listCalls).toBe(2);
+    expect(afterAccept).toHaveLength(2);
+
+    // Start a fresh in-flight listKeys() after removing KEY_A from grants directly to simulate an older snapshot.
+    const KEY_B = "cd".repeat(16);
+    const { envelope: sibBEnv } = await grantFor(KEY_B);
+    await f.history.forget(owner, KEY_A);
+    f.resetCounts();
+    f.pauseNextList();
+    const staleInFlight = f.history.listKeys();
+    await f.listStarted();
+    await f.history.accept(owner, sibBEnv, KEY_B);
+    f.releaseList();
+    const stale = await staleInFlight;
+    expect(stale.some(key => key.endsWith(`/${KEY_B}`))).toBe(false);
+
+    // Stale in-flight result did not populate the cache; next read re-lists and includes KEY_B.
+    const fresh = await f.history.listKeys();
+    expect(f.counts().listCalls).toBe(2);
+    expect(fresh.some(key => key.endsWith(`/${KEY_B}`))).toBe(true);
+  });
+
+  test("forget() during an in-flight listKeys() prevents stale cache fill", async () => {
+    const f = createBackend();
+    const { envelope: mainEnv } = await grantFor();
+    const { envelope: sibEnv } = await grantFor(KEY_A);
+    await f.history.accept(owner, mainEnv);
+    await f.history.accept(owner, sibEnv, KEY_A);
+    f.resetCounts();
+
+    f.pauseNextList();
+    const staleInFlight = f.history.listKeys();
+    await f.listStarted();
+    await f.history.forget(owner, KEY_A);
+    f.releaseList();
+    const stale = await staleInFlight;
+    expect(stale.some(key => key.endsWith(`/${KEY_A}`))).toBe(true);
+
+    // Stale in-flight result did not populate the cache; next read re-lists without KEY_A.
+    const fresh = await f.history.listKeys();
+    expect(f.counts().listCalls).toBe(2);
+    expect(fresh.some(key => key.endsWith(`/${KEY_A}`))).toBe(false);
+    expect(fresh).toHaveLength(1);
   });
 });

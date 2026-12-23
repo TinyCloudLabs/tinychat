@@ -1,5 +1,5 @@
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
-import { assertKvResult, isKvMissingKeyResult, withSessionRefresh } from "@tinyboilerplate/server";
+import { KvResultError, assertKvResult, isKvMissingKeyResult, withSessionRefresh } from "@tinyboilerplate/server";
 import type { BackendStorageLane } from "./backend-storage-lane.js";
 import { BackendStorageLane as StorageLane, REQUEST_LANE_WAIT_MS } from "./backend-storage-lane.js";
 import { TranscriptionApiError, type IdempotencyLookup, type TranscriptionApiClient } from "./transcription-api.js";
@@ -122,6 +122,26 @@ export interface JsonKv {
   changes?(prefix: string, cursor?: string): Promise<JsonKvChangesPage | null>;
 }
 
+const normalizeSpaceAddress = (space: string): string => {
+  const match = /^(tinycloud:pkh:eip155:\d+:)(0x[0-9a-fA-F]{40})(:.+)$/.exec(space);
+  return match === null ? space : `${match[1]}${match[2].toLowerCase()}${match[3]}`;
+};
+
+const shortSpaceName = (space: string): string => {
+  if (!space.startsWith("tinycloud:")) return space;
+  const lastColon = space.lastIndexOf(":");
+  return lastColon === -1 || lastColon === space.length - 1 ? space : space.slice(lastColon + 1);
+};
+
+function syncSpaceMatches(entrySpace: string | undefined, primarySpace: string | undefined): boolean {
+  if (entrySpace === undefined || entrySpace === "") return true;
+  if (!primarySpace) return entrySpace === "applications";
+  if (entrySpace.startsWith("tinycloud:") && primarySpace.startsWith("tinycloud:")) {
+    return normalizeSpaceAddress(entrySpace) === normalizeSpaceAddress(primarySpace);
+  }
+  return shortSpaceName(entrySpace) === shortSpaceName(primarySpace);
+}
+
 /** A TinyCloud KV adapter; no network calls are made outside the store's storage lane. */
 export class KvJsonKv implements JsonKv {
   private syncUnavailable = false;
@@ -184,14 +204,46 @@ export class KvJsonKv implements JsonKv {
         const canSync = caps.some((entry) =>
           entry.service === "tinycloud.kv" &&
           entry.actions.includes("tinycloud.kv/sync") &&
-          (entry.path === "" || entry.path === prefix || (entry.path.endsWith("/") && prefix.startsWith(entry.path))));
+          syncSpaceMatches(entry.space, this.node.spaceId) &&
+          (entry.path === "" || entry.path === "/" || entry.path === prefix || (entry.path.endsWith("/") && prefix.startsWith(entry.path))));
         if (!canSync) {
           this.syncUnavailable = true;
           return null;
         }
       }
     }
-    const response = await withSessionRefresh(this.node, () => this.node.kv.changes({ prefix, cursor }));
+    let response: Awaited<ReturnType<TinyCloudNode["kv"]["changes"]>>;
+    try {
+      response = await withSessionRefresh(this.node, async () => {
+        const result = await this.node.kv.changes({ prefix, cursor });
+        if (!result.ok) {
+          const status = typeof result.error.meta?.status === "number" ? result.error.meta.status : undefined;
+          const code = result.error.code;
+          const refreshable =
+            code === "AUTH_REQUIRED" ||
+            code === "AUTH_EXPIRED" ||
+            status === 401 ||
+            (code === "AUTH_UNAUTHORIZED" && status !== 403);
+          if (refreshable) assertKvResult(result);
+        }
+        return result;
+      });
+    } catch (error) {
+      if (
+        error instanceof KvResultError &&
+        (error.status === 401 ||
+          error.status === 403 ||
+          error.status === 404 ||
+          error.status === 501 ||
+          error.code === "AUTH_REQUIRED" ||
+          error.code === "AUTH_EXPIRED" ||
+          error.code === "AUTH_UNAUTHORIZED")
+      ) {
+        this.syncUnavailable = true;
+        return null;
+      }
+      throw error;
+    }
     if (!response.ok) {
       const status = typeof response.error.meta?.status === "number" ? response.error.meta.status : undefined;
       if (response.error.code === "KV_SYNC_RESET_REQUIRED" || status === 410) {
@@ -377,6 +429,13 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
                   entry.until = Math.max(entry.until, syncStartedAt + this.cacheTtlMs);
                 }
               }
+            } else {
+              for (const cachedKey of [...this.cache.keys()]) {
+                if ((this.cacheGeneration.get(cachedKey) ?? 0) === (genSnapshot.get(cachedKey) ?? 0)) {
+                  this.cache.delete(cachedKey);
+                  this.bumpGeneration(cachedKey);
+                }
+              }
             }
             return true;
           }
@@ -442,7 +501,14 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
     const key = indexKey(address);
     await this.lane.run(async () => {
       const next = change(await this.read(key));
-      await this.json.put(key, next);
+      try {
+        await this.json.put(key, next);
+      } catch (error) {
+        this.cache.delete(key);
+        this.inFlightReads.delete(key);
+        this.bumpGeneration(key);
+        throw error;
+      }
       this.inFlightReads.delete(key);
       const gen = this.bumpGeneration(key);
       this.remember(key, next, gen);
@@ -521,7 +587,14 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
       if (!existing && (row.pending?.length ?? 0) >= MAX_PENDING) throw new TooManyPendingCreatesError();
       const next = existing ? row : { ...row, pending: [...(row.pending ?? []), { ...intent }] };
       if (!existing) {
-        await this.json.put(key, next);
+        try {
+          await this.json.put(key, next);
+        } catch (error) {
+          this.cache.delete(key);
+          this.inFlightReads.delete(key);
+          this.bumpGeneration(key);
+          throw error;
+        }
         this.inFlightReads.delete(key);
         const gen = this.bumpGeneration(key);
         this.remember(key, next, gen);

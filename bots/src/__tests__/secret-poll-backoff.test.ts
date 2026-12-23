@@ -10,6 +10,7 @@ import {
   SecretGrants,
   startSecretPollLoop,
 } from "../secret-grants";
+import { jwkFromSeed } from "../secret-start";
 import type { GrantStore } from "../secret-store";
 
 const ORIGINS = { node: "https://node.example", linksApi: "https://links.example", openkey: "https://openkey.so", openkeyApi: "https://api.openkey.example" };
@@ -199,5 +200,88 @@ describe("secret poll backoff loop", () => {
     loop.stop();
     expect(listeners.size).toBe(0);
     expect(timers.active()).toBeUndefined();
+  });
+
+  test("falls back to SECRET_POLL_BACKOFF_MS when intervalsMs is empty and catches synchronous throws", async () => {
+    const timers = fakeTimers();
+    let calls = 0;
+    const grants = {
+      poll: () => {
+        calls++;
+        throw new Error("sync poll failure");
+      },
+      onChange: () => () => undefined,
+    } as unknown as Pick<SecretGrants, "poll" | "onChange">;
+    const loop = startSecretPollLoop(grants, {
+      intervalsMs: [],
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+    });
+    try {
+      expect(loop.currentDelayMs()).toBe(5_000);
+      await timers.fireNext();
+      expect(calls).toBe(1);
+      expect(timers.active()?.delayMs).toBe(10_000);
+      await timers.fireNext();
+      expect(calls).toBe(2);
+      expect(timers.active()?.delayMs).toBe(30_000);
+    } finally {
+      loop.stop();
+    }
+  });
+
+  test("grantKeyProof transition in #discover() notifies change listeners and resets poll backoff", async () => {
+    const stableJwk = jwkFromSeed(new Uint8Array(32).fill(9));
+    const stable = realLinks.signerFromJwk(stableJwk);
+    let rejectStable = false;
+    const links = {
+      generateRelayKey: realLinks.generateRelayKey,
+      signerFromJwk: realLinks.signerFromJwk,
+      isApprovalClientError: realLinks.isApprovalClientError,
+      createApprovalRequest: async (input: { expiresAt: Date }) => ({
+        link: "https://openkey.so/a/req-1#k",
+        id: "req-1",
+        bodyCid: "bafy-req-1",
+        expiresAt: input.expiresAt.toISOString(),
+        record: { header: "h", signature: "s" },
+      }),
+      discoverApprovalResult: async (state: { signingKey: { x: string } }) => {
+        if (rejectStable && state.signingKey.x === stableJwk.x) {
+          throw new realLinks.ApprovalClientError("request_binding", "refused proof", 401);
+        }
+        return { status: "pending" as const };
+      },
+      fetchApprovalResult: async () => ({}),
+      openRelayResult: async () => ({}),
+      checkApprovalResultBinding: () => { throw new Error("unexpected"); },
+      ackApprovalResult: async () => "acknowledged",
+    } as unknown as ApprovalLinks;
+
+    const timers = fakeTimers();
+    const grants = new SecretGrants({
+      store: memoryStore(),
+      reader,
+      links,
+      origins: ORIGINS,
+      now: () => T0,
+      requester: () => stable,
+      requesterJwk: stableJwk,
+    });
+    const loop = startSecretPollLoop(grants, { setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    try {
+      await grants.ask(BOT, ID_1, ASK);
+      // Advance to the 30s capped delay while still using the stable requester key.
+      await timers.fireNext();
+      await timers.fireNext();
+      expect(timers.active()?.delayMs).toBe(30_000);
+
+      // Flipping grantKeyProof to true resets backoff immediately back to 5s.
+      rejectStable = true;
+      await timers.fireNext();
+      expect(loop.currentDelayMs()).toBe(5_000);
+      expect(timers.active()?.delayMs).toBe(5_000);
+    } finally {
+      loop.stop();
+    }
   });
 });
