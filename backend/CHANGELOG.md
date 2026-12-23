@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.19.2-beta.3
+
+### Patch Changes
+
+- 78ab18f: Log more of the reasons why a recording removal was refused.
+
 ## 0.19.2-beta.2
 
 ### Patch Changes
