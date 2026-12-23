@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.36.2",
+    "@tinychat/frontend": "0.36.2"
+  },
+  "changesets": [
+    ".changeset/pre/secrets-links-new-tab.md"
+  ]
+}
