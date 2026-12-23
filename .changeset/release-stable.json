@@ -1,0 +1,11 @@
+{
+  "versions": {
+    "exo-desktop": "0.36.0",
+    "@tinychat/frontend": "0.36.0",
+    "@tinychat/backend": "0.19.0"
+  },
+  "changesets": [
+    ".changeset/pre/fast-resume-trustbot-sync.md",
+    ".changeset/pre/recorder-transcript-jump.md"
+  ]
+}
