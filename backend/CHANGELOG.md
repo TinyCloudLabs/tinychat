@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.19.2-beta.2
+
+### Patch Changes
+
+- bf2e46b: Update axios to 1.21.1.
+
 ## 0.19.2-beta.1
 
 ### Patch Changes
