@@ -11,6 +11,7 @@ import { type ActionReply, type ActionRequest, type ActionResult, type ApproveRe
 import { parseAreas, type ReadArea, type ReadsSetting } from "./reads";
 import { isMeetingRevision } from "./sibling-meetings";
 import { isRecord } from "./guards";
+import { readBody } from "./gateway";
 import { ANNOUNCED_STATES, type AnnouncedState, type BotState, OwnerBotLimit } from "./manifest";
 import { legacyOwnerHeaderAccepted } from "./config";
 import { MESSAGING_STRINGS } from "./messaging-strings";
@@ -317,8 +318,10 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     if (mcpWebhookMatch) {
       if (incoming.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
       if (!options.mcpEventsControlSocket) return new Response(null, { status: 404 });
-      const body = await incoming.arrayBuffer().catch(() => null);
-      if (!body || body.byteLength > 64 * 1024) return new Response(null, { status: body ? 413 : 400 });
+      const body = await readBody(incoming, 64 * 1024, 10_000).catch(() => null);
+      if (body === "too_large") return new Response(null, { status: 413 });
+      if (body === "timeout") return new Response(null, { status: 408 });
+      if (body === null) return new Response(null, { status: 400 });
       try {
         const headers = new Headers();
         for (const key of ["content-type", "webhook-id", "webhook-timestamp", "webhook-signature", "mcp-subscription-id"]) {
@@ -329,7 +332,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
           unix: options.mcpEventsControlSocket,
           method: "POST",
           headers,
-          body,
+          body: Buffer.from(body),
           redirect: "error",
           signal: AbortSignal.timeout(10_000),
         } as RequestInit & { unix: string });

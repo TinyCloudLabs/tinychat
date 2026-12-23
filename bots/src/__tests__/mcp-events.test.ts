@@ -420,5 +420,45 @@ describe("TrustBot SEP-3415 MCP Events", () => {
       body: "{}",
     }));
     expect(hookRes.status).toBe(404);
+
+    // Oversized webhook payload (> 64 KiB) is rejected incrementally with 413.
+    const bigRes = await app(new Request(`http://bots/v1/mcp-events/webhook/${OWNER_ID}/${"e".repeat(32)}`, {
+      method: "POST",
+      body: "x".repeat(65 * 1024),
+    }));
+    expect(bigRes.status).toBe(413);
+  });
+
+  test("enforces redirect:error and re-checks DNS before every outbound MCP request", async () => {
+    const root = mkdtempSync(join(tmpdir(), "trustbot-mcp-rebind-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+
+    let lookupCalls = 0;
+    let sawRedirectMode: RequestRedirect | undefined;
+    const demo = createSep3415TestServer({
+      webhookDispatch: async () => new Response(null, { status: 204 }),
+    });
+    const started = await startMcpEventsGateway({
+      root,
+      sealKey: async () => new Uint8Array(SEAL_KEY),
+      lookup: async () => {
+        lookupCalls++;
+        // First lookup (addWatch) returns public IP; second lookup (outbound dial) rebinds to loopback!
+        return lookupCalls === 1 ? ["93.184.216.34"] : ["127.0.0.1"];
+      },
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        sawRedirectMode = input instanceof Request ? input.redirect : init?.redirect;
+        return demo.serverFetch(input, init);
+      }) as typeof fetch,
+    });
+    cleanups.push(() => started.stop());
+
+    await expect(started.runtime.addWatchByOwnerId(OWNER_ID, {
+      serverUrl: "https://mcp-rebind.example.com/mcp",
+      eventName: "demo.item.created",
+      delivery: "poll",
+    })).rejects.toThrow(/blocked|non-public/i);
+    expect(lookupCalls).toBeGreaterThanOrEqual(2);
+    expect(sawRedirectMode).toBeUndefined();
   });
 });

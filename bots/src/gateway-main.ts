@@ -333,6 +333,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     feedPosts?.stop();
     feedTasks?.stop();
     courier?.stop();
+    void mcpEvents?.stop();
     for (const botId of [...listeners.keys()]) unlisten(botId);
     void control.stop(true);
     process.exit(0);

@@ -209,6 +209,20 @@ export class McpEventsRuntime {
   }
 
   async #connectClient(watch: McpEventWatch): Promise<{ client: Client; events: EventsClientExtension }> {
+    const baseFetch = this.options.fetch ?? globalThis.fetch;
+    const guardedFetch: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const targetUrl = typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+      await this.#assertSafeDestination(targetUrl);
+      if (input instanceof Request) {
+        return baseFetch(new Request(input, { ...init, redirect: "error" }));
+      }
+      return baseFetch(input, { ...init, redirect: "error" });
+    }) as typeof fetch;
+
     const events = new EventsClientExtension();
     const client = new Client(
       { name: "trustbot-mcp-events", version: "1.0.0" },
@@ -216,7 +230,7 @@ export class McpEventsRuntime {
     );
     const transport = new StreamableHTTPClientTransport(new URL(watch.serverUrl), {
       ...(watch.bearerToken ? { authProvider: { token: async () => watch.bearerToken! } } : {}),
-      ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
+      fetch: guardedFetch,
     });
     await client.connect(transport);
     return { client, events };
@@ -270,16 +284,21 @@ export class McpEventsRuntime {
 
     let client: Client | undefined;
     let subscription: EventSubscription<Record<string, unknown>> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     const cancel = async () => {
       if (cancelled) return;
       cancelled = true;
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
       this.#active.delete(activeKey);
       await subscription?.cancel().catch(() => undefined);
       await client?.close().catch(() => undefined);
     };
 
-    try {
+    const connectAndSubscribe = async () => {
       const connected = await this.#connectClient(watch);
       client = connected.client;
       subscription = await connected.events.subscribe<Record<string, unknown>>({
@@ -288,30 +307,62 @@ export class McpEventsRuntime {
         delivery: watch.delivery === "push" ? "push" : "poll",
         ...(watch.cursor !== null ? { cursor: watch.cursor } : {}),
       });
+    };
+
+    try {
+      await connectAndSubscribe();
       if (cancelled || this.#stopped) {
         await cancel();
         return;
       }
       this.#active.set(activeKey, { watchId: watch.id, ownerId, cancel });
       void (async () => {
-        try {
-          for await (const occ of subscription as AsyncIterable<EventOccurrence>) {
-            if (cancelled || this.#stopped) break;
-            if (subscription?.cursor) watch.cursor = subscription.cursor;
-            const eventId = typeof occ.id === "string" && occ.id.length > 0
-              ? occ.id
-              : `${watch.eventName}:${this.#now()}:${randomBytes(6).toString("hex")}`;
-            this.#recordVerifiedEvent(ownerId, watch, eventId, occ.data, occ.timestamp);
+        let backoffMs = 1_000;
+        while (!cancelled && !this.#stopped) {
+          if (subscription) {
+            try {
+              for await (const occ of subscription as AsyncIterable<EventOccurrence>) {
+                if (cancelled || this.#stopped) break;
+                backoffMs = 1_000;
+                if (subscription?.cursor) watch.cursor = subscription.cursor;
+                const eventId = typeof occ.id === "string" && occ.id.length > 0
+                  ? occ.id
+                  : `${watch.eventName}:${this.#now()}:${randomBytes(6).toString("hex")}`;
+                this.#recordVerifiedEvent(ownerId, watch, eventId, occ.data, occ.timestamp);
+              }
+            } catch (error) {
+              if (!cancelled && !this.#stopped) {
+                watch.lastError = error instanceof Error ? error.message.slice(0, 240) : "stream_error";
+                const st = this.#states.get(ownerId);
+                if (st) this.#save(ownerId, st);
+              }
+            }
           }
-        } catch (error) {
-          if (!cancelled && !this.#stopped) {
-            watch.lastError = error instanceof Error ? error.message.slice(0, 240) : "stream_error";
-            const st = this.#states.get(ownerId);
-            if (st) this.#save(ownerId, st);
+          await subscription?.cancel().catch(() => undefined);
+          await client?.close().catch(() => undefined);
+          subscription = undefined;
+          client = undefined;
+          if (cancelled || this.#stopped) break;
+          await new Promise<void>(resolve => {
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              resolve();
+            }, backoffMs);
+            retryTimer.unref?.();
+          });
+          backoffMs = Math.min(backoffMs * 2, 30_000);
+          if (cancelled || this.#stopped) break;
+          try {
+            await connectAndSubscribe();
+          } catch (error) {
+            if (!cancelled && !this.#stopped) {
+              watch.lastError = error instanceof Error ? error.message.slice(0, 240) : "reconnect_error";
+              const st = this.#states.get(ownerId);
+              if (st) this.#save(ownerId, st);
+            }
           }
-        } finally {
-          await cancel();
         }
+        await cancel();
       })();
     } catch (error) {
       await cancel();
