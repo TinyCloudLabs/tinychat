@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
-import type { RegistryRepairClient, RegistryRepairOutcome } from "@/lib/registryConsent/adapter";
+import { reportRegistryPublishError, type RegistryRepairClient, type RegistryRepairOutcome } from "@/lib/registryConsent/adapter";
 import { REPAIR_STORAGE_BANNER_COPY } from "@/lib/registryConsent/copy";
 import { repairBannerVisible, repairStorageSettings } from "@/lib/registryConsent/repair";
 import { fakeRepairSdk, fakeSdk } from "@/lib/registryConsent/testClient.fixture";
@@ -78,7 +78,7 @@ describe("when the repair card shows", () => {
 
 describe("the repair answer", () => {
   for (const outcome of ["repaired", "already-complete"] as const) {
-    test(`"${outcome}" hides the card and says the settings were repaired, briefly`, async () => {
+    test(`"${outcome}" hides the card and says the settings were updated, briefly`, async () => {
       const sdk = fakeRepairSdk("incomplete", outcome);
       const view = await mount({ tcw: sdk.client, repair: (tcw) => repairStorageSettings(tcw, "https://tinycloud.one", async () => {}), repairedStatusMs: 20 });
       await view.click();
@@ -122,6 +122,36 @@ describe("the repair answer", () => {
     const view = await mount({ tcw: refusing, repair: (tcw) => repairStorageSettings(tcw, "https://tinycloud.one", async () => {}) });
     await view.click();
     expect(view.shown()).toBe(true);
+    expect(view.text()).toContain(copy.failed);
+    expect(view.button()?.textContent).toBe(copy.retry);
+  });
+
+  test("closing OpenKey's approval returns the card to its idle state with no error, and the next tap asks again", async () => {
+    let asked = 0;
+    // The SDK gives the signer's error to its error hook and answers "unavailable".
+    const cancelling = { ...fakeRepairSdk("incomplete").client, repairOwnerRegistryRecord: async (): Promise<RegistryRepairOutcome> => {
+      asked += 1;
+      if (asked > 1) return "repaired";
+      reportRegistryPublishError(Object.assign(new Error("closed"), { code: "USER_CANCELLED" }));
+      return "unavailable";
+    } };
+    const view = await mount({ tcw: cancelling, repair: (tcw) => repairStorageSettings(tcw, "https://tinycloud.one", async () => {}) });
+    const idle = view.text();
+    await view.click();
+    expect(view.text()).toBe(idle);
+    expect(view.button()?.textContent).toBe(copy.action);
+    expect(view.button()?.disabled).toBe(false);
+    await view.click();
+    expect(view.text()).toBe(copy.repaired);
+  });
+
+  test("a failure the SDK reports to its error hook keeps the plain error and Try again", async () => {
+    const failing = { ...fakeRepairSdk("incomplete").client, repairOwnerRegistryRecord: async (): Promise<RegistryRepairOutcome> => {
+      reportRegistryPublishError(new Error("registry 503"));
+      return "unavailable";
+    } };
+    const view = await mount({ tcw: failing, repair: (tcw) => repairStorageSettings(tcw, "https://tinycloud.one", async () => {}) });
+    await view.click();
     expect(view.text()).toContain(copy.failed);
     expect(view.button()?.textContent).toBe(copy.retry);
   });

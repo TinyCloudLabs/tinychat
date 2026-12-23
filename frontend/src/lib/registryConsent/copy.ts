@@ -21,18 +21,18 @@ export const FINISH_SETUP_NOTICE_COPY = {
 } as const;
 
 /**
- * The Home card that repairs storage settings listing only some of the owner's spaces (incident 2026-11-30). The public
+ * The Home card that adds the spaces missing from the owner's storage settings (their public registry record). The public
  * record words match the finish-setup card's.
  */
 export const REPAIR_STORAGE_BANNER_COPY = {
-  lead: "Some of your data can't be reached",
+  lead: "Add new spaces to your storage settings",
   support:
-    "Your storage settings are missing some of your spaces. Repair them to reconnect your apps and agents. " +
-    "This adds the missing spaces to your public record: anyone can see your account address, the names of your spaces " +
-    "and which servers hold them. It doesn't include anything stored in your spaces.",
-  action: "Repair storage settings",
-  working: "Repairing…",
-  failed: "Your storage settings couldn't be repaired.",
+    "TinyCloud has new spaces that aren't in your storage settings yet. Add them so your apps and agents can use them. " +
+    "OpenKey will ask you to approve. This updates your public record: anyone can see your account address, the names of " +
+    "your spaces and which servers hold them. It doesn't include anything stored in your spaces.",
+  action: "Update storage settings",
+  working: "Updating…",
+  failed: "Your storage settings couldn't be updated.",
   retry: "Try again",
-  repaired: "Storage settings repaired.",
+  repaired: "Storage settings updated.",
 } as const;
