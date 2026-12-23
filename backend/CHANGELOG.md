@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.19.1-beta.1
+
+### Patch Changes
+
+- ec4547d: Keep sending messages to TrustBot working in installed apps.
+
 ## 0.19.1-beta.0
 
 ### Patch Changes
