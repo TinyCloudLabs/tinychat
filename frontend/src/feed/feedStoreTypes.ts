@@ -52,7 +52,7 @@ export interface HomeFeedEntry {
   owner?: SitrepOwnerData;
   /** The agent's handling (acknowledged, succeeded or failed) of each of `responses`, by responseId; absent: none yet. */
   responseHandling?: Record<string, FeedResponseHandling>;
-  /** A plain card's private `feed.page` answer payloads (a post's answers), by responseId. */
+  /** A plain card's private answer payloads, by responseId: a post's answers (`feed.page`), the rule that answered (`feed.rule-answer`). */
   responsePayloads?: Record<string, FeedResponsePayload>;
   recipientRoute?: { recipients: PreparedRecipient[]; unresolved: string[]; receiptRecipients?: PreparedRecipient[] };
   /** Only validated owner archives may join relationships across registered sources. */
@@ -150,6 +150,11 @@ export interface HomeFeedSource {
   sendMessage?: (entry: HomeFeedEntry, message: HomeFeedMessageDraft, payload?: FeedResponsePayload) => Promise<FeedResponse>;
   /** The owner's rules from every agent's response database (feedRules.ts). */
   listRules?(): Promise<FeedRuleRecord[]>;
+  /**
+   * Answers this card by the owner's approved rule, when one may answer it on data read right now (ruleEnforcer.ts).
+   * Undefined: the card waits for the owner. `leaveAlone` is true while the owner is dealing with the card.
+   */
+  answerByRule?(entry: HomeFeedEntry, leaveAlone: () => boolean): Promise<FeedResponse | undefined>;
   saveOwnerState?: (entry: HomeFeedEntry, event: HomeFeedOwnerEvent) => Promise<void>;
   saveHeldNote?: (entry: HomeFeedEntry, note: SitrepHeldNote) => Promise<void>;
   setGroupPriority?: (entry: HomeFeedEntry, group: string, on: boolean) => Promise<void>;

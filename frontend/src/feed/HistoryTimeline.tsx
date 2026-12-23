@@ -2,6 +2,7 @@ import type { FeedResponse } from "@tinycloud/sdk-services/feed";
 import { answerHandling } from "./AnswerSteps";
 import { plainConversation } from "./CardConversation";
 import { isCardRating } from "./cardRatingNames";
+import { RULE_ANSWER_TYPE } from "./feedRuleNames";
 import { cardRatingReasonLabel, parseCardRating } from "./cardRating";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { isOwnerAction } from "./ownerActions";
@@ -129,7 +130,7 @@ export function historyFromEntry(entry: HomeFeedEntry, revisions: readonly HomeF
       const choices = rev.state.card.choices ?? entry.state.card.choices;
       const choice = response.choiceId ? choices?.find((option) => option.id === response.choiceId)?.label ?? response.choiceId : undefined;
       const said = [choice, response.text].filter(Boolean).join("\n");
-      const title = response.kind === "message" ? "You commented" : response.kind === "followup" ? "Follow-up" : "You answered";
+      const title = response.kind === "message" ? "You commented" : response.kind === "followup" ? "Follow-up" : response.payloadType === RULE_ANSWER_TYPE ? "Your rule answered" : "You answered";
       items.push({ key: `response-${response.responseId}`, at: response.createdAt, title, ...(said ? { detail: said } : {}) });
 
       const revHandling = answerHandling(rev, response.responseId);

@@ -8,8 +8,8 @@ import type { HomeFeedEntry } from "./feedStoreTypes";
 import { RuleCenter } from "./RulesPanel";
 import { DISMISSED_RULES_KEY } from "./ruleDismissedStore";
 
-// Approving a rule is behind VITE_FEED_RULE_APPROVAL_ENABLED (default off): nothing applies an approved rule or enforces
-// its floor. With it off the suggestion and the approve steps are not rendered and nothing can write a rule; the Rules
+// Approving a rule and answering with it are behind VITE_FEED_RULE_APPROVAL_ENABLED (answering: ruleEnforcer.test.ts).
+// With it off the suggestion and the approve steps are not rendered and nothing can write a rule; the Rules
 // list and Revoke work either way.
 const FLAG = "VITE_FEED_RULE_APPROVAL_ENABLED";
 const env = import.meta.env as Record<string, unknown>;
@@ -19,7 +19,7 @@ function answered(cardId: string, day: number): HomeFeedEntry {
   return {
     source: { sourceId: "agent-one", agentDid: "did:key:rules-test-agent", label: "Avery" },
     state: {
-      card: { cardId, revision: 1, issuanceId: `issuance-${cardId}`, kind: "decision", needsResponse: true, title: `Review ${cardId}?`, body: "", urgency: 1, createdAt: "2026-12-01T10:00:00Z", choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "tinychat", priority: 3 } },
+      card: { cardId, revision: 1, issuanceId: `issuance-${cardId}`, kind: "decision", needsResponse: true, title: `Review ${cardId}?`, body: "", urgency: 1, createdAt: "2026-12-01T10:00:00Z", choices: [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }], payload: { type: "review", project: "tinychat", priority: 3, outward: false, destructive: false } },
       response: { responseId: `answer-${cardId}`, cardId, revision: 1, issuanceId: `issuance-${cardId}`, kind: "answer", choiceId: "ok", createdAt: `2026-12-0${day}T09:00:00Z`, sequence: day } as FeedResponse,
       acknowledgement: null, outcome: null,
     },
