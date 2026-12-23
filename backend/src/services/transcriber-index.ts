@@ -7,6 +7,8 @@ import { TranscriptionApiError, type IdempotencyLookup, type TranscriptionApiCli
 export const TRANSCRIBER_INDEX_KEY_PREFIX = "transcriber/index/";
 export const CACHE_TTL_MS = 5 * 60_000;
 const CACHE_LIMIT = 10_000;
+const MAX_GENERATION_ENTRIES = 4_096;
+const MAX_WRITE_ATTEMPTS = 3;
 const MAX_PENDING = 20;
 const MISSING_INTENT_GRACE_MS = 15 * 60_000;
 const MAX_SYNC_PAGES = 50;
@@ -113,6 +115,18 @@ export class KvSyncResetError extends Error {
   }
 }
 
+export class KvPreconditionFailedError extends Error {
+  constructor() {
+    super("kv_precondition_failed");
+    this.name = "KvPreconditionFailedError";
+  }
+}
+
+export interface JsonKvEntry<T> {
+  value: T | null;
+  etag?: string;
+}
+
 export interface JsonKv {
   get<T>(key: string): Promise<T | null>;
   put(key: string, value: unknown): Promise<void>;
@@ -120,6 +134,22 @@ export interface JsonKv {
   keys(prefix: string): Promise<string[]>;
   /** Optional incremental change feed. Returns null when unavailable or not granted. */
   changes?(prefix: string, cursor?: string): Promise<JsonKvChangesPage | null>;
+  /** Optional ETag-aware read for conditional updates across backend instances. */
+  getWithEtag?<T>(key: string): Promise<JsonKvEntry<T>>;
+  /** Optional compare-and-swap write. Throws KvPreconditionFailedError on precondition mismatch. */
+  putConditional?(
+    key: string,
+    value: unknown,
+    condition: { ifMatch?: string; ifNoneMatch?: "*" },
+  ): Promise<string | undefined>;
+}
+
+function strongEtag(container: unknown): string | undefined {
+  if (!container || typeof container !== "object" || !("headers" in container)) return undefined;
+  const headers = (container as { headers?: unknown }).headers;
+  if (!headers || typeof headers !== "object" || !("etag" in headers)) return undefined;
+  const etag = (headers as { etag?: unknown }).etag;
+  return typeof etag === "string" && etag !== "" && !etag.startsWith("W/") ? etag : undefined;
 }
 
 const normalizeSpaceAddress = (space: string): string => {
@@ -148,24 +178,47 @@ export class KvJsonKv implements JsonKv {
   constructor(private readonly node: TinyCloudNode) {}
 
   async get<T>(key: string): Promise<T | null> {
+    return (await this.getWithEtag<T>(key)).value;
+  }
+
+  async getWithEtag<T>(key: string): Promise<JsonKvEntry<T>> {
     const result = await withSessionRefresh(this.node, async () => {
       const response = await this.node.kv.get(key);
       return isKvMissingKeyResult(response, key) ? null : assertKvResult(response);
     });
-    if (result === null) return null;
+    if (result === null) return { value: null };
     if (!result || typeof result !== "object" || !("data" in result)) {
       throw new Error("transcriber_index_invalid");
     }
     const outer = result.data;
+    const etag = strongEtag(outer);
     const raw = outer && typeof outer === "object" && "data" in outer ? outer.data : outer;
     if (raw === null || raw === undefined) throw new Error("transcriber_index_invalid");
-    return (typeof raw === "string" ? JSON.parse(raw) : raw) as T;
+    return {
+      value: (typeof raw === "string" ? JSON.parse(raw) : raw) as T,
+      ...(etag ? { etag } : {}),
+    };
   }
 
   async put(key: string, value: unknown): Promise<void> {
     await withSessionRefresh(this.node, async () => {
       assertKvResult(await this.node.kv.put(key, value));
     });
+  }
+
+  async putConditional(
+    key: string,
+    value: unknown,
+    condition: { ifMatch?: string; ifNoneMatch?: "*" },
+  ): Promise<string | undefined> {
+    const result = await withSessionRefresh(this.node, async () => {
+      const response = await this.node.kv.put(key, value, condition);
+      if (!response.ok && response.error.code === "KV_PRECONDITION_FAILED") {
+        throw new KvPreconditionFailedError();
+      }
+      return assertKvResult(response);
+    });
+    return result && typeof result === "object" && "data" in result ? strongEtag(result.data) : undefined;
   }
 
   /** Atomically enroll a new durable marker. An existing marker is never overwritten. */
@@ -341,12 +394,27 @@ function withShare(row: IndexRecord, meetingId: string, provenance: ShareProvena
   return { ...withId(row, meetingId), shared: { ...row.shared, [meetingId]: structuredClone(provenance) } };
 }
 
+type EtagState =
+  | { kind: "missing" }
+  | { kind: "match"; etag: string }
+  | { kind: "none" };
+
+interface CachedIndexEntry {
+  row: IndexRecord;
+  until: number;
+  gen: number;
+  etagState?: EtagState;
+}
+
 /** Every write keeps the whole document, so no write drops another id's provenance or intent. */
 export class JsonTranscriberIndexStore implements TranscriberIndexStore {
-  private readonly cache = new Map<string, { row: IndexRecord; until: number }>();
+  private readonly cache = new Map<string, CachedIndexEntry>();
   private readonly cacheGeneration = new Map<string, number>();
   private readonly inFlightReads = new Map<string, Promise<IndexRecord>>();
   private readonly cacheTtlMs: number;
+  private readonly maxGenerationEntries: number;
+  private nextGeneration = 0;
+  private generationFloor = 0;
   private syncCursor: string | undefined;
   private lastSyncAt = 0;
   private syncInFlight: Promise<boolean> | undefined;
@@ -355,36 +423,74 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   constructor(
     private readonly json: JsonKv,
     private readonly lane: BackendStorageLane,
-    options?: { cacheTtlMs?: number },
+    options?: { cacheTtlMs?: number; maxGenerationEntries?: number },
   ) {
     this.cacheTtlMs = options?.cacheTtlMs ?? CACHE_TTL_MS;
+    this.maxGenerationEntries = options?.maxGenerationEntries ?? MAX_GENERATION_ENTRIES;
+  }
+
+  private get supportsConditional(): boolean {
+    return typeof this.json.getWithEtag === "function" && typeof this.json.putConditional === "function";
+  }
+
+  private currentGeneration(key: string): number {
+    return this.cacheGeneration.get(key) ?? this.generationFloor;
+  }
+
+  private pruneGenerations(keepKey?: string): void {
+    if (this.cacheGeneration.size < this.maxGenerationEntries) return;
+    for (const [key, gen] of [...this.cacheGeneration]) {
+      if (key === keepKey || this.cache.has(key) || this.inFlightReads.has(key)) continue;
+      this.generationFloor = Math.max(this.generationFloor, gen);
+      this.cacheGeneration.delete(key);
+    }
   }
 
   private bumpGeneration(key: string): number {
-    const next = (this.cacheGeneration.get(key) ?? 0) + 1;
+    this.pruneGenerations(key);
+    const next = ++this.nextGeneration;
     this.cacheGeneration.set(key, next);
     return next;
   }
 
-  private remember(key: string, row: IndexRecord, expectedGen?: number): void {
-    if (expectedGen !== undefined && (this.cacheGeneration.get(key) ?? 0) !== expectedGen) return;
+  private evict(key: string): void {
     this.cache.delete(key);
-    this.cache.set(key, { row, until: Date.now() + this.cacheTtlMs });
+    this.inFlightReads.delete(key);
+    this.bumpGeneration(key);
+  }
+
+  private remember(key: string, row: IndexRecord, expectedGen?: number, etagState?: EtagState): void {
+    if (expectedGen !== undefined && this.currentGeneration(key) !== expectedGen) return;
+    this.cache.delete(key);
+    this.cache.set(key, {
+      row,
+      until: Date.now() + this.cacheTtlMs,
+      gen: this.currentGeneration(key),
+      ...(etagState !== undefined ? { etagState } : {}),
+    });
     if (this.cache.size > CACHE_LIMIT) {
       const oldest = this.cache.keys().next().value!;
       this.cache.delete(oldest);
-      this.cacheGeneration.delete(oldest);
+      const evictedGen = this.cacheGeneration.get(oldest);
+      if (evictedGen !== undefined) {
+        this.generationFloor = Math.max(this.generationFloor, evictedGen);
+        this.cacheGeneration.delete(oldest);
+      }
     }
   }
 
-  private fresh(key: string): IndexRecord | undefined {
+  private freshEntry(key: string): CachedIndexEntry | undefined {
     const cached = this.cache.get(key);
     if (!cached) return undefined;
     // Leave expired entries in place so kv.changes() can confirm them unchanged and extend their TTL.
     if (cached.until <= Date.now()) return undefined;
     this.cache.delete(key);
     this.cache.set(key, cached);
-    return cached.row;
+    return cached;
+  }
+
+  private fresh(key: string): IndexRecord | undefined {
+    return this.freshEntry(key)?.row;
   }
 
   /**
@@ -403,7 +509,8 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
     const changesFn = this.json.changes.bind(this.json);
     const run = (async () => {
       const hadCursor = this.syncCursor !== undefined;
-      const genSnapshot = new Map(this.cacheGeneration);
+      const entryGens = new Map<string, number>();
+      for (const [k, v] of this.cache) entryGens.set(k, v.gen);
       const syncStartedAt = Date.now();
       let cursor = this.syncCursor;
       const changedKeys = new Set<string>();
@@ -421,7 +528,7 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
             this.lastSyncAt = Date.now();
             if (hadCursor) {
               for (const [cachedKey, entry] of [...this.cache]) {
-                if ((this.cacheGeneration.get(cachedKey) ?? 0) !== (genSnapshot.get(cachedKey) ?? 0)) continue;
+                if (entry.gen !== entryGens.get(cachedKey)) continue;
                 if (changedKeys.has(cachedKey)) {
                   this.cache.delete(cachedKey);
                   this.bumpGeneration(cachedKey);
@@ -430,8 +537,8 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
                 }
               }
             } else {
-              for (const cachedKey of [...this.cache.keys()]) {
-                if ((this.cacheGeneration.get(cachedKey) ?? 0) === (genSnapshot.get(cachedKey) ?? 0)) {
+              for (const [cachedKey, entry] of [...this.cache]) {
+                if (entry.gen === entryGens.get(cachedKey)) {
                   this.cache.delete(cachedKey);
                   this.bumpGeneration(cachedKey);
                 }
@@ -445,8 +552,8 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
         this.syncCursor = undefined;
         this.lastSyncAt = Date.now();
         // Reset invalidated cache entries (unless written locally during sync) so callers fall back to full reads.
-        for (const cachedKey of [...this.cache.keys()]) {
-          if ((this.cacheGeneration.get(cachedKey) ?? 0) === (genSnapshot.get(cachedKey) ?? 0)) {
+        for (const [cachedKey, entry] of [...this.cache]) {
+          if (entry.gen === entryGens.get(cachedKey)) {
             this.cache.delete(cachedKey);
             this.bumpGeneration(cachedKey);
           }
@@ -462,16 +569,52 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
     }
   }
 
+  private async readEntry(key: string, options?: { bypassCache?: boolean; requireEtag?: boolean }): Promise<{ row: IndexRecord; etagState?: EtagState }> {
+    if (!options?.bypassCache) {
+      const cached = this.freshEntry(key);
+      if (cached && (!options?.requireEtag || cached.etagState !== undefined)) {
+        return { row: cached.row, etagState: cached.etagState };
+      }
+      if (!options?.requireEtag) {
+        await this.syncChangesIfDue();
+        const revalidated = this.freshEntry(key);
+        if (revalidated) return { row: revalidated.row, etagState: revalidated.etagState };
+      }
+    }
+    const gen = this.currentGeneration(key);
+    let row: IndexRecord;
+    let etagState: EtagState | undefined;
+    if (this.supportsConditional) {
+      const entry = await this.json.getWithEtag!<IndexRecord>(key);
+      row = parseRecord(entry.value);
+      etagState = entry.value === null
+        ? { kind: "missing" }
+        : entry.etag !== undefined
+          ? { kind: "match", etag: entry.etag }
+          : { kind: "none" };
+    } else {
+      row = parseRecord(await this.json.get<IndexRecord>(key));
+    }
+    this.remember(key, row, gen, etagState);
+    return { row, etagState };
+  }
+
   private async read(key: string): Promise<IndexRecord> {
-    const cached = this.fresh(key);
-    if (cached) return cached;
-    await this.syncChangesIfDue();
-    const revalidated = this.fresh(key);
-    if (revalidated) return revalidated;
-    const gen = this.cacheGeneration.get(key) ?? 0;
-    const row = parseRecord(await this.json.get<IndexRecord>(key));
-    this.remember(key, row, gen);
-    return row;
+    return (await this.readEntry(key)).row;
+  }
+
+  private async writeRow(key: string, next: IndexRecord, etagState: EtagState | undefined): Promise<void> {
+    let nextEtagState: EtagState | undefined = etagState;
+    if (this.supportsConditional && etagState && etagState.kind !== "none") {
+      const condition = etagState.kind === "missing" ? { ifNoneMatch: "*" as const } : { ifMatch: etagState.etag };
+      const newEtag = await this.json.putConditional!(key, next, condition);
+      nextEtagState = newEtag !== undefined ? { kind: "match", etag: newEtag } : undefined;
+    } else {
+      await this.json.put(key, next);
+    }
+    this.inFlightReads.delete(key);
+    const gen = this.bumpGeneration(key);
+    this.remember(key, next, gen, nextEtagState);
   }
 
   /**
@@ -500,18 +643,21 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   private async update(address: string, change: (current: IndexRecord) => IndexRecord): Promise<void> {
     const key = indexKey(address);
     await this.lane.run(async () => {
-      const next = change(await this.read(key));
-      try {
-        await this.json.put(key, next);
-      } catch (error) {
-        this.cache.delete(key);
-        this.inFlightReads.delete(key);
-        this.bumpGeneration(key);
-        throw error;
+      for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+        const { row, etagState } = await this.readEntry(key, {
+          bypassCache: attempt > 0,
+          requireEtag: this.supportsConditional,
+        });
+        const next = change(row);
+        try {
+          await this.writeRow(key, next, etagState);
+          return;
+        } catch (error) {
+          this.evict(key);
+          if (error instanceof KvPreconditionFailedError && attempt + 1 < MAX_WRITE_ATTEMPTS) continue;
+          throw error;
+        }
       }
-      this.inFlightReads.delete(key);
-      const gen = this.bumpGeneration(key);
-      this.remember(key, next, gen);
     });
   }
 
@@ -555,14 +701,10 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   /** Account erase: deletes the address's index row and drops its cached copy, so a cached document cannot be written back. */
   async forget(address: string): Promise<void> {
     const key = indexKey(address);
-    this.cache.delete(key);
-    this.inFlightReads.delete(key);
-    this.bumpGeneration(key);
+    this.evict(key);
     await this.lane.run(async () => {
       await this.json.remove(key);
-      this.cache.delete(key);
-      this.inFlightReads.delete(key);
-      this.bumpGeneration(key);
+      this.evict(key);
     });
   }
 
@@ -581,25 +723,27 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
   beginCreate(address: string, intent: PendingTranscriberCreate): Promise<TranscriberIndexEntries> {
     const key = indexKey(address);
     return this.lane.run(async () => {
-      const row = await this.read(key);
-      const existing = row.pending?.find(candidate => candidate.key === intent.key);
-      if (existing && existing.hash !== intent.hash) throw new DuplicateCreateIntentError();
-      if (!existing && (row.pending?.length ?? 0) >= MAX_PENDING) throw new TooManyPendingCreatesError();
-      const next = existing ? row : { ...row, pending: [...(row.pending ?? []), { ...intent }] };
-      if (!existing) {
-        try {
-          await this.json.put(key, next);
-        } catch (error) {
-          this.cache.delete(key);
-          this.inFlightReads.delete(key);
-          this.bumpGeneration(key);
-          throw error;
+      for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+        const { row, etagState } = await this.readEntry(key, {
+          bypassCache: attempt > 0,
+          requireEtag: this.supportsConditional,
+        });
+        const existing = row.pending?.find(candidate => candidate.key === intent.key);
+        if (existing && existing.hash !== intent.hash) throw new DuplicateCreateIntentError();
+        if (!existing && (row.pending?.length ?? 0) >= MAX_PENDING) throw new TooManyPendingCreatesError();
+        const next = existing ? row : { ...row, pending: [...(row.pending ?? []), { ...intent }] };
+        if (!existing) {
+          try {
+            await this.writeRow(key, next, etagState);
+          } catch (error) {
+            this.evict(key);
+            if (error instanceof KvPreconditionFailedError && attempt + 1 < MAX_WRITE_ATTEMPTS) continue;
+            throw error;
+          }
         }
-        this.inFlightReads.delete(key);
-        const gen = this.bumpGeneration(key);
-        this.remember(key, next, gen);
+        return structuredClone({ ids: next.ids, shared: next.shared ?? {}, ...pendingPurges(next) });
       }
-      return structuredClone({ ids: next.ids, shared: next.shared ?? {}, ...pendingPurges(next) });
+      throw new KvPreconditionFailedError();
     });
   }
 

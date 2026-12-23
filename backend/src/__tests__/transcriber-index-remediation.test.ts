@@ -5,6 +5,7 @@ import {
   CACHE_TTL_MS,
   JsonTranscriberIndexStore,
   KvJsonKv,
+  KvPreconditionFailedError,
   KvSyncResetError,
   TRANSCRIBER_INDEX_KEY_PREFIX,
   type JsonKv,
@@ -425,5 +426,129 @@ describe("transcriber-index remediation", () => {
     releaseGet?.();
     await Promise.all([pendingRead, pendingAdd]);
     expect(await store.list("0xalice")).toEqual(["m2", "m1"]);
+  });
+
+  test("bounds cacheGeneration while preserving stale in-flight read protection via generationFloor", async () => {
+    const aliceKey = `${TRANSCRIBER_INDEX_KEY_PREFIX}0xalice`;
+    const rows = new Map<string, unknown>([[aliceKey, { ids: ["stale"] }]]);
+    let gets = 0;
+    let releaseGet: (() => void) | undefined;
+    let markGetStarted: (() => void) | undefined;
+    const getStarted = new Promise<void>(resolve => { markGetStarted = resolve; });
+    let holdFirstGet = true;
+    const kv: JsonKv = {
+      async get<T>(key: string) {
+        gets++;
+        const snapshot = rows.has(key) ? structuredClone(rows.get(key)) : null;
+        if (holdFirstGet) {
+          holdFirstGet = false;
+          markGetStarted?.();
+          await new Promise<void>(resolve => { releaseGet = resolve; });
+        }
+        return snapshot as T | null;
+      },
+      async put(key, value) { rows.set(key, structuredClone(value)); },
+      async remove(key) { rows.delete(key); },
+      async keys(prefix) { return [...rows.keys()].filter(key => key.startsWith(prefix)); },
+    };
+    const store = new JsonTranscriberIndexStore(kv, new BackendStorageLane(), { maxGenerationEntries: 4 });
+
+    const inflightView = store.list("0xalice");
+    await getStarted;
+    const forgettingAlice = store.forget("0xalice");
+
+    // Forget many unrelated keys so pruning evicts alice's generation entry and advances generationFloor.
+    const unrelatedForgets = Array.from({ length: 20 }, (_, i) => store.forget(`0xuser${i}`));
+    const genMap = (store as unknown as { cacheGeneration: Map<string, number> }).cacheGeneration;
+    expect(genMap.size).toBeLessThanOrEqual(4);
+
+    releaseGet?.();
+    const [seen] = await Promise.all([inflightView, forgettingAlice, ...unrelatedForgets]);
+    expect(seen).toEqual(["stale"]);
+
+    // Even after alice's generation map entry was pruned, the raised floor blocks stale repopulation.
+    expect(await store.list("0xalice")).toEqual([]);
+    expect(gets).toBe(2);
+  });
+
+  test("KvJsonKv uses conditional ifNoneMatch/ifMatch updates and reloads on conflict in update() and beginCreate()", async () => {
+    let version = 0;
+    const rows = new Map<string, { value: unknown; etag: string }>();
+    const conditions: Array<{ ifMatch?: string; ifNoneMatch?: "*" } | undefined> = [];
+    let omitPutEtag = false;
+    let alwaysConflict = false;
+    let getCalls = 0;
+
+    const node = {
+      kv: {
+        get: async (key: string) => {
+          getCalls++;
+          const entry = rows.get(key);
+          if (!entry) return { ok: false, error: { code: "KV_NOT_FOUND", message: `Key not found: ${key}`, service: "kv" } };
+          return { ok: true, data: { data: structuredClone(entry.value), headers: { etag: entry.etag } } };
+        },
+        put: async (key: string, value: unknown, options?: { ifMatch?: string; ifNoneMatch?: "*" }) => {
+          conditions.push(options);
+          const current = rows.get(key);
+          if (alwaysConflict) {
+            return { ok: false, error: { code: "KV_PRECONDITION_FAILED", message: "conflict", meta: { status: 412 } } };
+          }
+          if (options?.ifNoneMatch === "*" && current) {
+            return { ok: false, error: { code: "KV_PRECONDITION_FAILED", message: "exists", meta: { status: 412 } } };
+          }
+          if (options?.ifMatch !== undefined && current?.etag !== options.ifMatch) {
+            return { ok: false, error: { code: "KV_PRECONDITION_FAILED", message: "stale", meta: { status: 412 } } };
+          }
+          const etag = `"v${++version}"`;
+          rows.set(key, { value: structuredClone(value), etag });
+          return { ok: true, data: { data: undefined, headers: omitPutEtag ? {} : { etag } } };
+        },
+        delete: async (key: string) => {
+          rows.delete(key);
+          return { ok: true, data: {} };
+        },
+        list: async ({ prefix }: { prefix: string }) => ({
+          ok: true,
+          data: { keys: [...rows.keys()].filter(key => key.startsWith(prefix)), truncated: false },
+        }),
+      },
+    } as unknown as TinyCloudNode;
+
+    const aliceKey = `${TRANSCRIBER_INDEX_KEY_PREFIX}0xalice`;
+    const store = new JsonTranscriberIndexStore(new KvJsonKv(node), new BackendStorageLane());
+
+    // Initial write uses ifNoneMatch: "*".
+    await store.add("0xalice", "m1");
+    expect(conditions[0]).toEqual({ ifNoneMatch: "*" });
+    expect(rows.get(aliceKey)?.etag).toBe('"v1"');
+
+    // Simulate another backend updating the row before this instance writes again.
+    rows.set(aliceKey, { value: { ids: ["other", "m1"] }, etag: '"v99"' });
+    await store.add("0xalice", "m2");
+    expect(conditions[1]).toEqual({ ifMatch: '"v1"' });
+    expect(conditions[2]).toEqual({ ifMatch: '"v99"' });
+    expect(await store.list("0xalice")).toEqual(["m2", "other", "m1"]);
+
+    // beginCreate() also reloads and merges on precondition conflict.
+    rows.set(aliceKey, { value: { ids: ["remote", "m2", "other", "m1"] }, etag: '"v100"' });
+    const created = await store.beginCreate("0xalice", { key: "k1", hash: "h1", createdAt: 1 });
+    expect(created.ids).toEqual(["remote", "m2", "other", "m1"]);
+    expect(await store.listPending("0xalice")).toEqual([{ key: "k1", hash: "h1", createdAt: 1 }]);
+
+    // If put omits headers.etag, the next write re-reads via getWithEtag before conditional put.
+    omitPutEtag = true;
+    const getsBefore = getCalls;
+    await store.add("0xalice", "m3");
+    omitPutEtag = false;
+    await store.add("0xalice", "m4");
+    expect(getCalls).toBe(getsBefore + 1);
+
+    // Exhausting conflict retries rejects with KvPreconditionFailedError and evicts cache.
+    alwaysConflict = true;
+    await expect(store.add("0xalice", "m5")).rejects.toBeInstanceOf(KvPreconditionFailedError);
+    alwaysConflict = false;
+    const getsAfterConflict = getCalls;
+    expect(await store.list("0xalice")).toEqual(["m4", "m3", "remote", "m2", "other", "m1"]);
+    expect(getCalls).toBe(getsAfterConflict + 1);
   });
 });
