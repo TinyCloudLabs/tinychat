@@ -4,8 +4,11 @@
 // Mock ptx API and in-memory index only; no real recording is touched.
 
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
+import { join, resolve } from "node:path";
 import express from "express";
+import { load as loadYaml } from "js-yaml";
 
 import { createTranscriberRouter } from "../routes/transcriber.js";
 import { BackendStorageLane } from "../services/backend-storage-lane.js";
@@ -288,7 +291,8 @@ describe("a failed removal logs one line that says why", () => {
 
   test.each([
     "row_not_purged", "recordings_remain", "transcript_remains", "objects_remain", "object_store_unavailable",
-    "provider_row_unlinked", "provider_row_mismatch",
+    "provider_row_unlinked", "provider_row_mismatch", "provider_row_not_ours", "provider_row_unproven",
+    "attributed_audio_remains", "not_found_unproven",
   ])("the service's reason %s is logged as is", async (reason) => {
     expect(await linesFor(refused(unconfirmed(reason)))).toEqual([
       `[transcriber] purge_unconfirmed code=provider_unavailable reason=${reason} upstream_status=503`,
@@ -301,6 +305,39 @@ describe("a failed removal logs one line that says why", () => {
     expect(tokens).toContain("reason=object_store_unavailable");
     expect(tokens.filter((token) => token.length >= 32)).toEqual([]);
   });
+
+  test.skipIf(!process.env.VECTOR_BIN)("the log shipper keeps every reason whole", async () => {
+    const scratch = mkdtempSync("/var/tmp/transcriber-purge-vector-");
+    try {
+      const { transforms } = loadYaml(await Bun.file(resolve(import.meta.dir, "../../../log-shipper/vector.yaml")).text()) as {
+        transforms: Record<string, Record<string, unknown>>;
+      };
+      const path = join(scratch, "vector.json");
+      // The shipped redact and allowlist steps, read before the per-minute caps, which would drop some of these lines.
+      writeFileSync(path, JSON.stringify({
+        sources: { stdin: { type: "stdin", decoding: { codec: "json" } } },
+        transforms: { redact: { ...transforms.redact, inputs: ["stdin"] }, allowlist: transforms.allowlist },
+        sinks: { out: { type: "console", inputs: ["allowlist"], encoding: { codec: "json" } } },
+      }));
+      const input = LOGGED_REASONS.map((reason) => `${JSON.stringify({
+        "_tc.logship": "tinychat-backend", level: 3,
+        message: `[transcriber] purge_unconfirmed code=provider_unavailable reason=${reason} upstream_status=503 attempts=6 pending_since_ms=21600000`,
+      })}\n`).join("");
+      const proc = Bun.spawn([process.env.VECTOR_BIN!, "--quiet", "--config", path], {
+        env: { PATH: process.env.PATH ?? "", HOME: scratch, VECTOR_LOG: "error" },
+        stdin: new Blob([input]), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      expect(await proc.exited, err).toBe(0);
+      const rows = out.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(rows.map(({ ts: _ts, ...row }) => row)).toEqual(LOGGED_REASONS.map((reason) => ({
+        svc: "backend", event: "backend_log_error", level: "error", component: "transcriber",
+        code: "provider_unavailable", reason, upstream_status: 503,
+      })));
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   test.each([
     [refused(unconfirmed("object_store_unconfigured")), "code=provider_unavailable reason=object_store_unset upstream_status=503"],
