@@ -212,10 +212,14 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
     };
   }, []);
 
-  // The next account starts without this one's failed or hidden download, also when a download fails later.
+  // The next account starts without anything of this one's: a download that ends later changes nothing for it.
   useEffect(() => {
     if (!signedOut) return;
     signInRef.current += 1;
+    if (readyTimerRef.current) clearTimeout(readyTimerRef.current);
+    readyTimerRef.current = null;
+    setReadyLabel(null);
+    setStarting(null);
     setDownloadError(null);
     setHiddenDownloadId(null);
   }, [signedOut]);
@@ -240,6 +244,8 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
         })
         .catch((error: unknown) => {
           console.warn("[LocalModelOfferPill] Could not list desktop models", error);
+          // Still an answer: a failed download can show its Retry. Without rows there is nothing to offer.
+          if (active) setDesktopModelsLoaded(true);
         });
     };
 
@@ -261,7 +267,6 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
         next.delete(progress.id);
         return next;
       });
-      setStarting((current) => (current?.id === progress.id ? null : current));
       refreshModels();
       if (progress.status === "done") {
         setDownloadError((current) => (current?.target.id === progress.id ? null : current));
@@ -308,8 +313,14 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
   const startDownload = useCallback(
     (target: LocalModelOfferTarget) => {
       const signIn = signInRef.current;
+      const sameSignIn = () => signIn === signInRef.current;
+      const attempt = { id: target.id, label: target.label };
+      // Only its own attempt: a later one may already be starting.
+      const clearStarting = () => {
+        if (mountedRef.current) setStarting((current) => (current === attempt ? null : current));
+      };
       const fail = (message: string) => {
-        if (mountedRef.current && signIn === signInRef.current) setDownloadError({ target, message });
+        if (mountedRef.current && sameSignIn()) setDownloadError({ target, message });
       };
       const follow = (download: Promise<void>) => {
         setDownloadsInFlight((count) => count + 1);
@@ -319,7 +330,7 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
       setHiddenDownloadId(null);
       readyShownForRef.current.delete(target.id);
       initiatedByPillRef.current.set(target.id, signIn);
-      setStarting({ id: target.id, label: target.label });
+      setStarting(attempt);
 
       if (target.kind === "desktop") {
         if (!extras) {
@@ -329,39 +340,36 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
         follow(extras.models
           .download(target.id as WhisperModelId)
           .then(async () => {
+            if (!sameSignIn()) return;
             const updatedRows = await extras.models.list().catch(() => []);
+            if (!sameSignIn()) return;
             if (mountedRef.current && updatedRows.length > 0) {
               setDesktopModels(updatedRows);
               setDesktopModelsLoaded(true);
             }
             const currentSelected = await extras.models.get().catch(() => null);
+            if (!sameSignIn()) return;
             if (currentSelected !== target.id) {
               await extras.models.select(target.id as WhisperModelId).catch((error: unknown) => {
                 console.warn("[LocalModelOfferPill] Could not select downloaded model", error);
               });
+              if (!sameSignIn()) return;
             }
-            if (initiatedByPillRef.current.has(target.id)) {
-              await enableLocalDefault();
-            }
-            if (mountedRef.current) {
-              setStarting((current) => (current?.id === target.id ? null : current));
+            await enableLocalDefault();
+            if (mountedRef.current && sameSignIn()) {
               setDownloadError((current) => (current?.target.id === target.id ? null : current));
               showReady(target.id, target.label);
             }
           })
-          .catch((error: unknown) => {
-            if (!mountedRef.current) return;
-            setStarting((current) => (current?.id === target.id ? null : current));
-            fail(readableError(error));
-          }));
+          .catch((error: unknown) => fail(readableError(error)))
+          .finally(clearStarting));
         return;
       }
 
       if (target.kind === "ios-or-web") {
         follow(downloadLocalModel(target.id as IosLocalModelId).then(async (error) => {
-          if (mountedRef.current) {
-            setStarting((current) => (current?.id === target.id ? null : current));
-          }
+          clearStarting();
+          if (!sameSignIn()) return;
           if (error !== null) {
             fail(error);
             return;
@@ -373,28 +381,24 @@ export function LocalModelOfferPill({ enabled, signedOut, onRecordingPage = true
             await selectLocalModel(target.id as IosLocalModelId).catch((selectError: unknown) => {
               console.warn("[LocalModelOfferPill] Could not select downloaded model", selectError);
             });
+            if (!sameSignIn()) return;
           }
-          if (initiatedByPillRef.current.has(target.id)) {
-            await enableLocalDefault();
-          }
-          showReady(target.id, target.label);
+          await enableLocalDefault();
+          if (sameSignIn()) showReady(target.id, target.label);
         }));
         return;
       }
 
       follow(downloadOnDeviceModel().then(async (error) => {
-        if (mountedRef.current) {
-          setStarting((current) => (current?.id === target.id ? null : current));
-        }
+        clearStarting();
+        if (!sameSignIn()) return;
         if (error !== null) {
           fail(error);
           return;
         }
         if (isOnDeviceReady(onDeviceSttStore.snapshot())) {
-          if (initiatedByPillRef.current.has(target.id)) {
-            await enableLocalDefault();
-          }
-          showReady(target.id, target.label);
+          await enableLocalDefault();
+          if (sameSignIn()) showReady(target.id, target.label);
         }
       }));
     },

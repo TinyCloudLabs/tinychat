@@ -455,7 +455,7 @@ describe("LocalModelOfferPill suppression guards", () => {
 const PILLS = '[data-testid^="local-model-"]';
 const pillText = () => host!.querySelector('[data-testid="local-model-pill-host"]')?.textContent ?? null;
 
-async function mountAt(platform: "tauri" | "ios", onRecordingPage: boolean, withPrompts = false, signedOut = false) {
+async function mountAt(platform: "tauri" | "ios" | "android", onRecordingPage: boolean, withPrompts = false, signedOut = false) {
   await act(async () => {
     root!.render(
       <PlatformContext.Provider value={platform}>
@@ -679,6 +679,28 @@ describe("LocalModelOfferPill shows only on the Recording page", () => {
     expect(host!.querySelector(PILLS)).toBeNull();
   });
 
+  test("coming back when the model list cannot be read still shows the failed download and Retry", async () => {
+    const fake = desktop();
+    await mountAt("tauri", true);
+    await click("Download");
+    await mountAt("tauri", false);
+    await act(async () => { fake.failDownload(nano, "Network lost"); });
+    await settle();
+
+    fake.failNext("models.list", "Not now");
+    await mountAt("tauri", true);
+    expect(host!.querySelector('[data-testid="local-model-error-pill"]')).not.toBeNull();
+    expect(buttonByText(host!, "Retry")).toBeDefined();
+  });
+
+  test("a model list that cannot be read offers nothing", async () => {
+    const fake = desktop();
+    fake.failNext("models.list", "Not now");
+    await mountAt("tauri", true);
+    expect(fake.calls).toContain("models.list");
+    expect(host!.querySelector(PILLS)).toBeNull();
+  });
+
   test("App passes the Recording page, and no share link or sign-in screen", () => {
     const app = readFileSync(join(import.meta.dir, "../../App.tsx"), "utf8");
     const pill = app.slice(app.indexOf("<LocalModelOfferPill"), app.indexOf("/>", app.indexOf("<LocalModelOfferPill")));
@@ -686,6 +708,176 @@ describe("LocalModelOfferPill shows only on the Recording page", () => {
     expect(pill).toContain("!shareToken");
     expect(pill).toContain("!isShareLinkPath(location.pathname)");
     expect(pill).toContain("!nativeSignInFlow.screenShown");
+  });
+});
+
+describe("LocalModelOfferPill keeps a download with the account that started it", () => {
+  const nano = "cohere-transcribe-2.0-nano";
+  const transcriber = () => readTranscriberPreference().transcriber;
+  const ready = () => host!.querySelector('[data-testid="local-model-ready-pill"]');
+  const download = () => host!.querySelector('[data-testid="local-model-download-pill"]');
+
+  type Started = { finish: () => void; selected: () => boolean };
+  /** Each app, with the pill's download running. */
+  const start: Record<"tauri" | "ios" | "android", () => Promise<Started>> = {
+    async tauri() {
+      __setInstalledEngineForTests("tauri", DESKTOP_CAPS);
+      const fake = createFakeDesktopCaptureExtras({ cohere2B: false, downloaded: [], selected: null });
+      registerDesktopCaptureExtras(fake.extras);
+      await mountAt("tauri", true);
+      await click("Download");
+      return { finish: () => fake.finishDownload(nano), selected: () => fake.calls.some((call) => call.startsWith("models.select")) };
+    },
+    async ios() {
+      __setInstalledEngineForTests("native", MOBILE_CAPS);
+      const fake = createFakeOnDeviceStt("full");
+      let selected = false;
+      __setOnDeviceSttForTests({
+        ...fake.plugin,
+        async selectModel(options) {
+          selected = true;
+          return fake.plugin.selectModel(options);
+        },
+      });
+      fake.controls.useIosModels({ ramBytes: 8_000_000_000, appleSpeech: "asset_missing", selected: "apple-speech", ready: [] });
+      await onDeviceSttStore.refresh();
+      await mountAt("ios", true);
+      await click("Download");
+      return { finish: () => fake.controls.completeDownload(nano), selected: () => selected };
+    },
+    async android() {
+      __setInstalledEngineForTests("native", MOBILE_CAPS);
+      const fake = createFakeOnDeviceStt("full");
+      let done = false;
+      let resolve = () => {};
+      const status = (): OnDeviceSttStatus => ({
+        models: (["parakeet-tdt-0.6b-v3-int8", "parakeet-tdt-110m-en-int8", "silero-vad"] as const).map((id) => (
+          { id, state: done ? "ready" : "absent", bytes: done ? 1_000 : 0, totalBytes: 1_000, error: null })),
+        pack: "full",
+        autoDownload: false,
+        download: { policy: "wifi", state: "idle" },
+        engine: done ? "parakeet" : "none",
+        appleSpeech: "unsupported",
+        queue: [],
+      });
+      __setOnDeviceSttForTests({
+        ...fake.plugin,
+        async status() { return status(); },
+        downloadNow: () => new Promise<void>((settled) => { resolve = settled; }),
+        async addListener() { return { remove: async () => {} }; },
+      } as unknown as OnDeviceSttPlugin);
+      await onDeviceSttStore.refresh();
+      await mountAt("android", true);
+      await click("Download");
+      return { finish: () => { done = true; resolve(); }, selected: () => false };
+    },
+  };
+
+  beforeEach(() => window.localStorage.setItem("exo.voiceNotes.transcriber", "private-cloud"));
+
+  for (const platform of ["tauri", "ios", "android"] as const) {
+    test(`${platform}: finishing while signed in selects the model, makes it the default and says ready`, async () => {
+      const { finish, selected } = await start[platform]();
+      await act(async () => finish());
+      await settle();
+      expect(selected()).toBe(platform !== "android");
+      expect(transcriber()).toBe("on-device");
+      expect(ready()).not.toBeNull();
+
+      // The next account does not see the ready note.
+      await mountAt(platform, true, false, true);
+      await mountAt(platform, true);
+      expect(ready()).toBeNull();
+    });
+
+    test(`${platform}: finishing after sign-out changes nothing, then or for the next account`, async () => {
+      const { finish, selected } = await start[platform]();
+      await mountAt(platform, true, false, true);
+      await act(async () => finish());
+      await settle();
+      expect(selected()).toBe(false);
+      expect(transcriber()).toBe("private-cloud");
+      await mountAt(platform, true);
+      expect(ready()).toBeNull();
+      expect(transcriber()).toBe("private-cloud");
+    });
+
+    test(`${platform}: finishing after another account signs in changes nothing for it`, async () => {
+      const { finish, selected } = await start[platform]();
+      await mountAt(platform, true, false, true);
+      await mountAt(platform, true);
+      await act(async () => finish());
+      await settle();
+      expect(ready()).toBeNull();
+      expect(selected()).toBe(false);
+      expect(transcriber()).toBe("private-cloud");
+    });
+  }
+
+  test("signing out at any step after the download stops the rest", async () => {
+    for (const step of ["list", "get", "select"] as const) {
+      window.localStorage.setItem("exo.voiceNotes.transcriber", "private-cloud");
+      __setInstalledEngineForTests("tauri", DESKTOP_CAPS);
+      const fake = createFakeDesktopCaptureExtras({ cohere2B: false, downloaded: [], selected: null });
+      let hold = false;
+      let release = () => {};
+      const models = fake.extras.models;
+      const held = async () => { if (hold) await new Promise<void>((resolve) => { release = resolve; }); };
+      registerDesktopCaptureExtras({
+        ...fake.extras,
+        models: {
+          ...models,
+          async list() { if (step === "list") await held(); return models.list(); },
+          async get() { if (step === "get") await held(); return models.get(); },
+          async select(id) { if (step === "select") await held(); return models.select(id); },
+        },
+      });
+      await mountAt("tauri", true);
+      await click("Download");
+      hold = true;
+      await act(async () => { fake.finishDownload(nano); });
+      await mountAt("tauri", true, false, true);
+      hold = false;
+      await act(async () => release());
+      await settle();
+      await mountAt("tauri", true);
+      expect(fake.calls.includes(`models.select:${nano}`)).toBe(step === "select");
+      expect(transcriber()).toBe("private-cloud");
+      expect(ready()).toBeNull();
+      await act(async () => root!.render(null));
+    }
+  });
+
+  test("an earlier account's download that ends leaves the next account's own start on screen", async () => {
+    __setInstalledEngineForTests("tauri", DESKTOP_CAPS);
+    const fake = createFakeDesktopCaptureExtras({ cohere2B: false, downloaded: [], selected: null });
+    const ends: (() => void)[] = [];
+    let progress: Parameters<typeof fake.extras.models.onProgress>[0] = () => {};
+    registerDesktopCaptureExtras({
+      ...fake.extras,
+      models: {
+        ...fake.extras.models,
+        // The list does not show the downloads, so the pill's own start is all there is to show.
+        download: () => new Promise<void>((resolve) => { ends.push(resolve); }),
+        onProgress: (listener) => { progress = listener; return () => {}; },
+      },
+    });
+    await mountAt("tauri", true);
+    await click("Download");
+    expect(download()).not.toBeNull();
+    await mountAt("tauri", true, false, true);
+    await mountAt("tauri", true);
+    expect(download()).toBeNull();
+    await click("Download");
+    expect(download()).not.toBeNull();
+
+    await act(async () => {
+      progress({ id: nano, fraction: 1, status: "done" });
+      ends[0]!();
+    });
+    await settle();
+    expect(download()).not.toBeNull();
+    expect(ready()).toBeNull();
   });
 });
 
