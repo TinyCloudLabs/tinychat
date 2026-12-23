@@ -24,7 +24,8 @@ export class RootErrorBoundary extends Component<
     return (
       <div role="alert" className="grid h-dvh place-items-center overflow-y-auto p-6">
         <div className="mx-auto flex w-full max-w-sm flex-col items-center gap-5 text-center">
-          <img src="/icons/pwa-192.png" alt="" className="size-12 rounded-2xl" />
+          <img src="/icons/pwa-192.png" alt="" className="size-12 rounded-2xl dark:hidden" />
+          <img src="/icons/pwa-dark-192.png" alt="" className="hidden size-12 rounded-2xl dark:block" />
           <div className="flex flex-col gap-1.5">
             <h1 className="font-display text-title-2">TinyCloud One hit a snag</h1>
             <p className="text-callout text-muted-foreground">

@@ -16,11 +16,16 @@ fn main() {
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/voiceprint_keychain.m");
+        println!("cargo:rerun-if-changed=src/app_icon_macos.m");
         cc::Build::new()
             .file("src/voiceprint_keychain.m")
             .flag("-fobjc-arc")
             .compile("voiceprint_keychain");
-        for framework in ["Foundation", "Security", "LocalAuthentication"] {
+        cc::Build::new()
+            .file("src/app_icon_macos.m")
+            .flag("-fobjc-arc")
+            .compile("app_icon_macos");
+        for framework in ["AppKit", "Foundation", "Security", "LocalAuthentication"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

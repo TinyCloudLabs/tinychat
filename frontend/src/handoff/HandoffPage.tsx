@@ -230,7 +230,8 @@ export default function HandoffPage() {
       <header className="border-b bg-chrome">
         <div className={`${pageWidth} flex min-h-14 items-center justify-between gap-3 py-2`}>
           <div className="flex min-w-0 items-center gap-2.5 font-display font-semibold">
-            <img src="/icons/pwa-192.png" alt="" className="size-8 shrink-0 rounded-lg" />
+            <img src="/icons/pwa-192.png" alt="" className="size-8 shrink-0 rounded-lg dark:hidden" />
+            <img src="/icons/pwa-dark-192.png" alt="" className="hidden size-8 shrink-0 rounded-lg dark:block" />
             <span className="min-w-0 [overflow-wrap:anywhere]">{APP_NAME}</span>
           </div>
           <div className="shrink-0 [&_button]:size-11"><ThemeToggle /></div>

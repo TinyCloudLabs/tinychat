@@ -40,7 +40,8 @@ function Shell(props: { children: ReactNode }) {
     <main className="h-full pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]" data-testid="share-link-surface">
       <div className="flex min-h-full flex-col overflow-y-auto">
         <header className="flex items-center gap-3 border-b border-border px-4 py-3">
-          <img src="/icons/pwa-192.png" alt="" className="size-8 rounded-xl" />
+          <img src="/icons/pwa-192.png" alt="" className="size-8 rounded-xl dark:hidden" />
+          <img src="/icons/pwa-dark-192.png" alt="" className="hidden size-8 rounded-xl dark:block" />
           <span className="font-display text-headline">TinyCloud One</span>
         </header>
         <div className="mx-auto flex w-full min-w-0 max-w-md flex-1 flex-col px-4 pb-10 pt-10 lg:pt-20">{props.children}</div>
