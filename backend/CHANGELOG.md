@@ -1,5 +1,12 @@
 # @tinychat/backend
 
+## 0.19.1
+
+### Patch Changes
+
+- 8a619f2: Coalesce concurrent bot-history KV scans, add capped exponential backoff to secret grant polling, and cache the transcriber index to cut idle backend and bot KV reads.
+- ec4547d: Keep sending messages to TrustBot working in installed apps.
+
 ## 0.19.1-beta.1
 
 ### Patch Changes
