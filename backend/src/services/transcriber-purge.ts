@@ -1,5 +1,6 @@
 import { isTransientTransportError, MEETING_FAILURE_CODES, TranscriptionApiError, type TranscriptionApiClient } from "./transcription-api.js";
 import type { TranscriberIndexEntries, TranscriberIndexStore } from "./transcriber-index.js";
+import { PurgeSummary } from "./transcriber-purge-summary.js";
 
 /**
  * TC-3136: removing a notetaker recording (or deleting the account) must delete the copy the capture
@@ -73,11 +74,16 @@ function noAnswerReason(error: unknown): LocalReason {
   return isTransientTransportError(error) || typeof (error as { code?: unknown }).code === "string" ? "connection_failed" : "other";
 }
 
+/** One of LOGGED_REASONS, never the service's text. */
+const failureReason = (error: unknown): string =>
+  error instanceof TranscriptionApiError ? REFUSAL_REASONS.get(error.message) ?? "other" : noAnswerReason(error);
+
 /** `key=value` fields log-shipper/vector.yaml keeps. Values come from the lists above, never from the service's text. */
 function failureFields(error: unknown): string {
-  if (!(error instanceof TranscriptionApiError)) return `code=other reason=${noAnswerReason(error)}`;
+  const reason = failureReason(error);
+  if (!(error instanceof TranscriptionApiError)) return `code=other reason=${reason}`;
   const code = LOGGED_CODES.find((known) => known === error.code) ?? "other";
-  return `code=${code} reason=${REFUSAL_REASONS.get(error.message) ?? "other"} upstream_status=${error.status}`;
+  return `code=${code} reason=${reason} upstream_status=${error.status}`;
 }
 
 /** One pass: positive ownership, delete (404 = already gone), then read back. Throws when unconfirmed. */
@@ -107,7 +113,13 @@ export async function purgeMeeting(
   api: PurgeApi,
   address: string,
   id: string,
-  options: { delaysMs?: number[]; sleep?: (ms: number) => Promise<void>; retry?: { attempts: number; pendingMs: number } } = {},
+  options: {
+    delaysMs?: number[];
+    sleep?: (ms: number) => Promise<void>;
+    retry?: { attempts: number; pendingMs: number };
+    /** Told how the last try ended: `gone`, `not_ours` or one of LOGGED_REASONS. For the summary line only. */
+    onResult?: (result: string) => void;
+  } = {},
 ): Promise<PurgeOutcome> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const delays = options.delaysMs ?? REQUEST_PURGE_DELAYS_MS;
@@ -115,11 +127,14 @@ export async function purgeMeeting(
   for (const delay of delays) {
     if (delay > 0) await sleep(delay);
     try {
-      return await purgeOnce(api, address, id);
+      const outcome = await purgeOnce(api, address, id);
+      options.onResult?.(outcome);
+      return outcome;
     } catch (error) {
       last = error;
     }
   }
+  options.onResult?.(failureReason(last));
   // One line per failed try, with no meeting id or address.
   const { retry } = options;
   const line = `[transcriber] purge_unconfirmed ${failureFields(last)}${retry ? ` attempts=${retry.attempts} pending_since_ms=${retry.pendingMs}` : ""}`;
@@ -136,6 +151,7 @@ export class PurgeSweeper {
   private readonly addresses = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
+  private readonly summary = new PurgeSummary();
 
   constructor(
     private readonly api: PurgeApi,
@@ -148,27 +164,50 @@ export class PurgeSweeper {
     this.addresses.add(address.toLowerCase());
   }
 
+  /** A try made outside the sweeper (the owner asked again) ended this way. Only the summary line uses it. */
+  tried(address: string, id: string, result: string): void {
+    this.summary.tried(address, id, result, this.now());
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
   async seed(): Promise<void> {
     for (const address of await this.index.listAddresses()) {
       try {
-        if ((await this.index.entries(address)).purging !== undefined) this.track(address);
+        const { purging } = await this.index.entries(address);
+        if (purging !== undefined) this.track(address);
+        this.summary.read(address, Object.keys(purging ?? {}));
       } catch {
+        this.summary.unreadable(address);
         // An unreadable address is retried at the next start; it cannot be swept without its index.
         console.warn("[transcriber] purge_seed_unreadable");
       }
     }
+    this.summary.seeded("done");
   }
 
   start(): void {
     if (this.timer) return;
-    void this.seed().catch(() => console.warn("[transcriber] purge_seed_failed"));
-    this.timer = setInterval(() => void this.sweep(), this.options.intervalMs ?? 60_000);
+    void this.seed().catch(() => {
+      this.summary.seeded("failed");
+      console.warn("[transcriber] purge_seed_failed");
+    });
+    this.timer = setInterval(() => void this.tick(), this.options.intervalMs ?? 60_000);
     this.timer.unref?.();
   }
 
   stop(): void {
     clearInterval(this.timer);
     this.timer = undefined;
+  }
+
+  /** What the timer runs: a sweep, then the summary line when one is due. A sweep still running does not hold it back. */
+  async tick(): Promise<void> {
+    await this.sweep();
+    const line = this.summary.due(this.now());
+    if (line) console.log(JSON.stringify(line));
   }
 
   /** One pass over every tracked address; returns how many purges were attempted and confirmed. */
@@ -178,33 +217,41 @@ export class PurgeSweeper {
     let attempted = 0;
     let gone = 0;
     try {
-      const now = (this.options.now ?? Date.now)();
+      const now = this.now();
       for (const address of [...this.addresses]) {
         let purging: NonNullable<TranscriberIndexEntries["purging"]>;
         try {
           purging = (await this.index.entries(address)).purging ?? {};
         } catch {
+          this.summary.unreadable(address);
           continue; // Keep the address; the next pass reads it again.
         }
+        this.summary.read(address, Object.keys(purging));
         for (const [id, state] of Object.entries(purging)) {
           if (state.nextAt > now) continue;
           attempted++;
           const attempts = state.attempts + 1;
-          const outcome = await purgeMeeting(this.api, address, id, { delaysMs: [0], retry: { attempts, pendingMs: now - state.since } });
+          const outcome = await purgeMeeting(this.api, address, id, {
+            delaysMs: [0], retry: { attempts, pendingMs: now - state.since }, onResult: (result) => this.tried(address, id, result),
+          });
           try {
             if (outcome === "failed") {
               await this.index.notePurgeAttempt(address, id, now + purgeBackoffMs(attempts));
               continue;
             }
             await this.index.remove(address, id);
+            this.summary.removed(address, id);
             gone++;
           } catch {
             console.warn(`[transcriber] purge_index_write_failed reason=${"index_write_failed" satisfies LocalReason}`);
           }
         }
         try {
-          if ((await this.index.entries(address)).purging === undefined) this.addresses.delete(address);
+          const left = (await this.index.entries(address)).purging;
+          if (left === undefined) this.addresses.delete(address);
+          this.summary.read(address, Object.keys(left ?? {}));
         } catch {
+          this.summary.unreadable(address);
           /* keep tracking */
         }
       }

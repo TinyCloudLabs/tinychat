@@ -503,6 +503,23 @@ services:
                   out = {"svc": "backend", "event": name, "level": "error", "ts": ts, "alert": true, "indexes_unreadable": indexes_unreadable, "errors": retention_errors, "overdue_rows": overdue_rows, "consecutive_passes": consecutive_passes}
                 } else if name == "retention_sweep_recovered" {
                   out = {"svc": "backend", "event": name, "level": "info", "ts": ts}
+                } else if name == "transcriber_purge_summary" {
+                  # Recording removals waiting for confirmation: counts only. No address, recording id, reason text or hash is a field.
+                  if !is_integer(j.pending) || !is_integer(j.same_as_last) || !is_integer(j.refused_row_mismatch) || !is_integer(j.refused_other) || !is_integer(j.untried) || !is_integer(j.oldest_try_age_s) || !is_integer(j.gone) || !is_integer(j.left_unconfirmed) || !is_integer(j.unreadable) { abort }
+                  purge_pending = int(j.pending) ?? -2
+                  purge_same_as_last = int(j.same_as_last) ?? -2
+                  purge_refused_row_mismatch = int(j.refused_row_mismatch) ?? -2
+                  purge_refused_other = int(j.refused_other) ?? -2
+                  purge_untried = int(j.untried) ?? -2
+                  purge_oldest_try_age_s = int(j.oldest_try_age_s) ?? -2
+                  purge_gone = int(j.gone) ?? -2
+                  purge_left_unconfirmed = int(j.left_unconfirmed) ?? -2
+                  purge_unreadable = int(j.unreadable) ?? -2
+                  if purge_pending < 0 || purge_pending > 1000000 || purge_refused_row_mismatch < 0 || purge_refused_row_mismatch > 1000000 || purge_refused_other < 0 || purge_refused_other > 1000000 || purge_untried < 0 || purge_untried > 1000000 || purge_gone < 0 || purge_gone > 1000000 || purge_left_unconfirmed < 0 || purge_left_unconfirmed > 1000000 || purge_unreadable < 0 || purge_unreadable > 1000000 { abort }
+                  # -1 means no earlier summary in this process, and no try yet.
+                  if purge_same_as_last < -1 || purge_same_as_last > purge_pending || purge_oldest_try_age_s < -1 || purge_oldest_try_age_s > 31536000 { abort }
+                  if purge_refused_row_mismatch + purge_refused_other + purge_untried != purge_pending { abort }
+                  out = {"svc": "backend", "event": name, "level": "info", "ts": ts, "pending": purge_pending, "same_as_last": purge_same_as_last, "refused_row_mismatch": purge_refused_row_mismatch, "refused_other": purge_refused_other, "untried": purge_untried, "oldest_try_age_s": purge_oldest_try_age_s, "gone": purge_gone, "left_unconfirmed": purge_left_unconfirmed, "unreadable": purge_unreadable}
                 } else if name == "assemblyai_worker_heartbeat" {
                   if !is_integer(j.pending_jobs) || !is_integer(j.delayed_jobs) || !is_integer(j.consecutive_failed_jobs) { abort }
                   if !(is_integer(j.oldest_pending_age_s) || is_float(j.oldest_pending_age_s)) { abort }
@@ -646,6 +663,7 @@ services:
               calendar_scan: '.event == "calendar_autojoin_scan"'
               calendar_state: '.event == "calendar_autojoin_connection" || .event == "calendar_autojoin_tick"'
               trustbot_read: '.event == "trustbot_read_settled"'
+              purge_summary: '.event == "transcriber_purge_summary"'
           lane_cap:
             type: throttle
             inputs: [diagnostic_split.lane]
@@ -681,6 +699,12 @@ services:
             inputs: [diagnostic_split.trustbot_read]
             threshold: 120
             window_secs: 60
+          # At most one line a minute is written, so this cap never drops one and other events cannot crowd it out.
+          purge_summary_cap:
+            type: throttle
+            inputs: [diagnostic_split.purge_summary]
+            threshold: 10
+            window_secs: 60
           other_cap:
             type: throttle
             inputs: [diagnostic_split._unmatched]
@@ -700,7 +724,8 @@ services:
               lag = calendar && .phase == "dispatch_lag_status"
               typed_calendar = includes(["calendar_autojoin_tick", "calendar_autojoin_scan", "calendar_autojoin_decision", "calendar_autojoin_connection"], .event)
               typed_read = .event == "trustbot_read_settled"
-              other = !(slow || timeout || tick || tenant || due || lag || typed_calendar || typed_read)
+              own_lane = .event == "transcriber_purge_summary"
+              other = !(slow || timeout || tick || tenant || due || lag || typed_calendar || typed_read || own_lane)
               slow_count = if slow { 1 } else { 0 }
               timeout_count = if timeout { 1 } else { 0 }
               tick_count = if tick { 1 } else { 0 }
@@ -752,7 +777,7 @@ services:
         sinks:
           betterstack:
             type: http
-            inputs: [request_problem_cap, request_routine_cap, request_chat_cap, budget_preflight_cap, turn_settled_cap, lane_cap, calendar_cap, calendar_decision_cap, calendar_invite_cap, calendar_scan_cap, calendar_state_cap, trustbot_read_cap, other_cap, diagnostic_summary_cap]
+            inputs: [request_problem_cap, request_routine_cap, request_chat_cap, budget_preflight_cap, turn_settled_cap, lane_cap, calendar_cap, calendar_decision_cap, calendar_invite_cap, calendar_scan_cap, calendar_state_cap, trustbot_read_cap, purge_summary_cap, other_cap, diagnostic_summary_cap]
             method: post
             uri: "https://s2795438.us-west-2a.betterstackdata.com/"
             encoding: { codec: json }
