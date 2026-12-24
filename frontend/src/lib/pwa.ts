@@ -114,6 +114,11 @@ export function getPwaState(): PwaState {
   return state;
 }
 
+/** Test helper: show or clear the update and install offers. */
+export function __setPwaStateForTests(patch: Partial<PwaState>): void {
+  setState(patch);
+}
+
 /** Test helper: override page reload behavior inside `applyUpdate()`. */
 export function __setPwaReloadForTests(fn: (() => void) | null): void {
   reloadPage = fn ?? defaultReloadPage;

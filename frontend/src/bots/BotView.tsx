@@ -633,7 +633,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
               ))}
             </div>
           ) : null}
-          <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)] [html[data-keyboard=open]_&]:pb-2">
+          <div className="shrink-0 px-3 pb-[calc(max(0.75rem,env(safe-area-inset-bottom))+var(--tc-prompt-clearance,0px))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)] [html[data-pill][data-floating-pill]:not([data-keyboard=open])_&]:pb-[calc(var(--tc-bottom-chrome)+0.75rem)] [html[data-keyboard=open]_&]:pb-[calc(0.5rem+var(--tc-prompt-clearance,0px))] [html[data-pill][data-keyboard=open]_&]:pb-[calc(0.5rem+var(--tc-prompt-clearance,0px))]">
             {followUps.length > 0 && (
               <section aria-label="Queued follow-ups" className="mx-auto mb-2 w-full max-w-2xl rounded-2xl border border-border bg-card px-3 py-1.5">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">

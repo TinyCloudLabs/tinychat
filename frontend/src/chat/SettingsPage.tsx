@@ -143,7 +143,7 @@ const SUBSCREEN_TITLE: Readonly<Record<SettingsSection, string>> = {
 
 const COLUMN_CLASS = "mx-auto w-full max-w-2xl px-4 sm:px-6";
 const CONTENT_CLASS =
-  "mx-auto w-full max-w-2xl px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1.5rem)] sm:px-6";
+  "mx-auto w-full max-w-2xl px-4 pb-[calc(max(1.5rem,env(safe-area-inset-bottom))+var(--tc-prompt-clearance,0px))] pt-2 [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1.5rem)] sm:px-6";
 
 /** Resolves the active Settings sub-screen from the pathname and deep-link hash; null means the Settings root. */
 export function resolveSettingsSection(pathname: string, hash: string): SettingsSection | null {

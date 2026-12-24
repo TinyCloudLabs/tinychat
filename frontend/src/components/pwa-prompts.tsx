@@ -1,11 +1,17 @@
-import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { DownloadIcon, RefreshCwIcon, type LucideIcon } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import {
+  FloatingPill,
+  FloatingPillAction,
+  FloatingPillDismissButton,
+  FloatingPillHost,
+} from "@/components/FloatingPill";
 import { APP_NAME } from "@/lib/homeSite";
 import { PlatformContext } from "@/lib/platform";
 import { useSignedIn } from "@/lib/signedIn";
 import { applyUpdate, getPwaState, promptInstall, subscribePwa } from "@/lib/pwa";
+import { setPwaPromptVisibility } from "@/lib/pwaPromptVisibility";
 import {
   getDesktopUpdateState,
   installDesktopUpdate,
@@ -37,7 +43,7 @@ export function installOffered(input: { canInstall: boolean; installDismissed: b
 
 /**
  * The app's update and install prompts, one at a time: the desktop app's "Restart to update" (lib/desktopUpdate.ts,
- * offered only while no recording is in progress), the PWA's "New version available — Reload", and, on Chromium only,
+ * offered only while no recording is in progress), the PWA's "Update available — Reload", and, on Chromium only,
  * "Install TinyCloud One". The PWA store never flips in the native shells, on iOS or once installed; the desktop offer
  * exists only in the desktop app.
  */
@@ -64,77 +70,90 @@ export function PwaPrompts() {
     desktopState.phase === "ready" && !desktopState.recordingBlocked
       ? desktopState.version
       : null;
-  if (desktopReady && desktopReady !== desktopUpdateDismissed) {
+  const showDesktopUpdate = desktopReady !== null && desktopReady !== desktopUpdateDismissed;
+  const showUpdate = !showDesktopUpdate && updateReady && !updateDismissed;
+  const showInstall = !showDesktopUpdate && !showUpdate && installOffered({ canInstall, installDismissed, signedIn });
+  const visible = showDesktopUpdate || showUpdate || showInstall;
+
+  // Before paint, so a page's own pill in the same spot is never drawn together with a prompt.
+  useLayoutEffect(() => setPwaPromptVisibility(visible), [visible]);
+  useLayoutEffect(() => () => setPwaPromptVisibility(null), []);
+
+  if (showDesktopUpdate) {
     return (
-      <PwaToast>
-        <span className="min-w-0 flex-1">
-          {APP_NAME} {desktopReady} is ready.
-        </span>
-        <Button size="sm" onClick={() => void installDesktopUpdate()}>
-          <RefreshCwIcon />
-          Restart to update
-        </Button>
-        <DismissButton label="Later" onClick={() => setDesktopUpdateDismissed(desktopReady)} />
-      </PwaToast>
+      <PromptPill
+        icon={RefreshCwIcon}
+        action="Restart to update"
+        onAction={() => void installDesktopUpdate()}
+        dismiss="Later"
+        onDismiss={() => setDesktopUpdateDismissed(desktopReady)}
+      >
+        {APP_NAME} {desktopReady} is ready.
+      </PromptPill>
     );
   }
 
-  if (updateReady && !updateDismissed) {
+  if (showUpdate) {
     return (
-      <PwaToast>
-        <span className="min-w-0 flex-1">New version of {APP_NAME} available.</span>
-        <Button size="sm" onClick={applyUpdate}>
-          <RefreshCwIcon />
-          Reload
-        </Button>
-        <DismissButton label="Later" onClick={() => setUpdateDismissed(true)} />
-      </PwaToast>
+      <PromptPill
+        icon={RefreshCwIcon}
+        action="Reload"
+        onAction={applyUpdate}
+        dismiss="Later"
+        onDismiss={() => setUpdateDismissed(true)}
+        oneRow
+      >
+        Update available.
+      </PromptPill>
     );
   }
 
-  if (installOffered({ canInstall, installDismissed, signedIn })) {
+  if (showInstall) {
     return (
-      <PwaToast>
-        <span className="min-w-0 flex-1">Install {APP_NAME} as an app.</span>
-        <Button size="sm" onClick={() => void promptInstall()}>
-          <DownloadIcon />
-          Install
-        </Button>
-        <DismissButton
-          label="Not now"
-          onClick={() => {
-            try {
-              window.localStorage.setItem(INSTALL_DISMISSED_KEY, String(Date.now()));
-            } catch {
-              // Storage unavailable: hidden for this page only.
-            }
-            setInstallDismissed(true);
-          }}
-        />
-      </PwaToast>
+      <PromptPill
+        icon={DownloadIcon}
+        action="Install"
+        onAction={() => void promptInstall()}
+        dismiss="Not now"
+        onDismiss={() => {
+          try {
+            window.localStorage.setItem(INSTALL_DISMISSED_KEY, String(Date.now()));
+          } catch {
+            // Storage unavailable: hidden for this page only.
+          }
+          setInstallDismissed(true);
+        }}
+      >
+        Install {APP_NAME} as an app.
+      </PromptPill>
     );
   }
 
   return null;
 }
 
-function PwaToast({ children }: { children: ReactNode }) {
+function PromptPill({ icon: Icon, action, onAction, dismiss, onDismiss, oneRow = false, children }: {
+  icon: LucideIcon;
+  action: string;
+  onAction: () => void;
+  dismiss: string;
+  onDismiss: () => void;
+  /** The text fits next to the buttons on the smallest phone. */
+  oneRow?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <div
-      role="status"
-      className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--tc-bottom-chrome)+8rem)] z-50 flex justify-center px-4 md:justify-end wide:bottom-[calc(var(--tc-bottom-chrome)+1rem)]"
-    >
-      <div className="pointer-events-auto flex w-full max-w-sm items-center gap-2 rounded-xl border bg-background py-2 pl-4 pr-2 text-sm text-foreground shadow-lg">
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function DismissButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <Button variant="ghost" size="icon" className="size-8" aria-label={label} title={label} onClick={onClick}>
-      <XIcon />
-    </Button>
+    <FloatingPillHost role="status" zIndex={50} clearsContent>
+      <FloatingPill variant={oneRow ? "action" : "wrappingAction"}>
+        <span className="flex min-w-0 flex-auto items-center gap-2.5">
+          <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0">{children}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
+          <FloatingPillAction onClick={onAction}>{action}</FloatingPillAction>
+          <FloatingPillDismissButton label={dismiss} onClick={onDismiss} />
+        </span>
+      </FloatingPill>
+    </FloatingPillHost>
   );
 }
