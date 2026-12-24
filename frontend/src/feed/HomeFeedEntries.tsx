@@ -29,7 +29,7 @@ import { AnswerOptions, EditAnswerBox, OWN_OPTION, OwnAnswerBox } from "./Answer
 import type { BatchItem, BatchResult } from "./BatchApprove";
 import { DECIDE_COPY, decisionsCount, rankDecisions } from "./decideRank";
 import { readDecideView, saveDecideView } from "./feedViewMode";
-import { batchApprovalOf, choiceEdit, draftOf, editedTextProblem, RESOLUTION_WORD, resolutionOf, waitingOnOf } from "./cardLifecycle";
+import { batchApprovalOf, choiceEdit, draftOf, editedTextProblem, reportedAnswerLine, reportedAnswerOf, RESOLUTION_WORD, resolutionOf, waitingOnOf } from "./cardLifecycle";
 import { isUnseenRuleAnswer, REASON_MESSAGE_TYPE, RULE_ANSWER_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
 import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
@@ -527,9 +527,9 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
   const pendingMessage = useRef<{ text: string; message: NewFeedMessage } | null>(null);
   const card = entry.state.card;
   const setupChoice = isSetupChoice(entry);
-  const info = !card.needsResponse;
   // Writes go to the answered issuance when there is one, otherwise to the card as it is now.
   const target = answered ?? entry;
+  const info = !target.state.card.needsResponse;
   const saved = target.state.response;
   // Read when a countdown commits, so an answer re-targets to a reply-only revision that arrived meanwhile.
   const live = useRef({ target, saved, text, editText });
@@ -1551,7 +1551,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const resolvedOf = (entry: HomeFeedEntry) => {
     if (isTypedPayload(entry)) return undefined;
     const resolution = resolutionOf(entry.state.card);
-    return resolution && resolution.state !== "expired" ? resolution : undefined;
+    if (!resolution || resolution.state === "expired") return undefined;
+    if (!reportedAnswerOf(entry.state.card)) return resolution;
+    // The owner's own answer beats its agent's report of one given elsewhere: the card stands as any answered card.
+    // The reason repeats the report, so only `reportOf` says it.
+    return answeredIn(entry) ? undefined : { ...resolution, reason: RESOLUTION_WORD[resolution.state] };
+  };
+  /**
+   * The answer its agent says the owner gave elsewhere, unless the owner answered here, on any revision, or dropped the
+   * card. Not said while older pages are loading: they can hold that answer.
+   */
+  const reportOf = (entry: HomeFeedEntry) => {
+    const reported = reportedAnswerOf(entry.state.card);
+    return reported && !snapshot?.historyPending && !closureOf(entry) && !revisionsOf(entry).some((revision) => revision.state.response) ? reported : undefined;
   };
   const all = useMemo(
     () => [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()],
@@ -2179,7 +2191,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   // On a phone with a card open, the other rows dim: the open one is the focus (an answer still counting is out of sight, so it is not).
   const focusing = single && shown.some((entry) => isOpenAny(entry) && !waits.has(lineageKey(entry)));
   /** An update the owner can acknowledge: nothing to answer, not closed or expired yet, and drawn as a card (a post opens its own page). */
-  const openUpdate = (entry: HomeFeedEntry, retained = false) => !retained && !lapsed(entry) && !entry.state.card.needsResponse && !closureOf(entry) && !labPageOf(entry) && !(isTypedPayload(entry) && !contextFor(entry));
+  const openUpdate = (entry: HomeFeedEntry, retained = false) => !retained && !lapsed(entry) && !(answeredIn(entry) ?? entry).state.card.needsResponse && !closureOf(entry) && !labPageOf(entry) && !(isTypedPayload(entry) && !contextFor(entry));
   const canAcknowledge = (entry: HomeFeedEntry, retained = false) => !!source.sendOwnerAction && openUpdate(entry, retained);
   // What Approve several can offer: cards in Needs you, shown as themselves (not kept for a newer version), waiting on
   // nothing, and passing the risk rule (batchApprovalOf). The card's own opt-in is never enough on its own.
@@ -2690,7 +2702,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   function statusOf(entry: HomeFeedEntry, author: string) {
     if (isTypedPayload(entry) && !contextFor(entry)) return undefined;
     const resolved = resolvedOf(entry);
-    return closureOf(entry) ?? (expired(entry) ? "Expired" : resolved ? RESOLUTION_WORD[resolved.state] : cardStatus(answeredIn(entry) ?? entry, contextFor(entry)?.projection, clock, author));
+    return closureOf(entry) ?? (expired(entry) ? "Expired" : resolved ? (reportOf(entry) ? "Answered" : RESOLUTION_WORD[resolved.state]) : cardStatus(answeredIn(entry) ?? entry, contextFor(entry)?.projection, clock, author));
   }
   /** The agent's replies on a card, and how many came after the owner last opened it. */
   function repliesOf(entry: HomeFeedEntry): Replies | undefined {
@@ -2735,6 +2747,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       if (label) return `${byRule(response) ? "Your rule answered" : "You chose"} ${optionText(label)}`;
       if (response.text) return `You answered “${response.text}”`;
     }
+    const report = reportOf(entry);
+    if (report) return reportedAnswerLine(report, cardAuthor(entry).name);
     const post = postOf(entry);
     if (post) return post;
     const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record;
@@ -2861,6 +2875,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const isExpired = lapsed(entry);
     const resolution = isTypedPayload(entry) ? undefined : resolutionOf(entry.state.card);
     const resolved = resolvedOf(entry);
+    const report = reportOf(entry);
     const waitingOn = isTypedPayload(entry) ? undefined : waitingOnOf(entry.state.card);
     // Draft first, on a plain card: the draft leads; the card's summary (its post line), body and brief follow its options.
     const draft = context || unsupported ? undefined : draftOf(entry.state.card);
@@ -2909,7 +2924,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       </p>}
       {/* Resolved or superseded by its agent: the reason, as plain text, and the item it waited on. */}
       {!retained && !isExpired && resolved && <p role="status" className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground">
-        <span><b className="font-semibold text-foreground">{RESOLUTION_WORD[resolved.state]}.</b> {resolved.reason !== RESOLUTION_WORD[resolved.state] ? resolved.reason : `${author.name} says this no longer needs you.`}</span>
+        <span><b className="font-semibold text-foreground">{report ? "Answered" : RESOLUTION_WORD[resolved.state]}.</b> {report ? reportedAnswerLine(report, author.name) : resolved.reason !== RESOLUTION_WORD[resolved.state] ? resolved.reason : `${author.name} says this no longer needs you.`}</span>
         {resolved.url && <FeedLink href={resolved.url} className="inline-flex min-h-11 items-center underline underline-offset-[3px]">{waitingOn && resolved.url === waitingOn.url ? waitingOn.label : "Details"}</FeedLink>}
         {resolved.at && <span>· {shortTime(resolved.at, clock)}</span>}
       </p>}
