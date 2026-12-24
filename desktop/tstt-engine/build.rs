@@ -26,6 +26,8 @@ fn emit_rerun_directives(tstt_root: &Path) {
         "src/kernels_arm64_sdot.c",
         "src/kernels_arm64_fp16.c",
         "src/kernels_x86_vnni.c",
+        "cli/segmenter.c",
+        "cli/segmenter.h",
     ];
     for rel in watched {
         println!(
@@ -181,6 +183,16 @@ fn main() {
             ));
         }
     }
+
+    objects.extend(compile_group(
+        &tstt_root,
+        &out_dir,
+        "segmenter",
+        &["cli/segmenter.c"],
+        |b| {
+            b.include(tstt_root.join("cli"));
+        },
+    ));
 
     let mut archive = cc::Build::new();
     for obj in &objects {

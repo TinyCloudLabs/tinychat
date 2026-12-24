@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { hapticLight } from "@/lib/haptics";
 import { useResolvedTheme } from "@/lib/theme";
 import { useRecorder, type RecorderValue } from "../../RecorderProvider";
@@ -19,7 +19,7 @@ import { LiveTranscriptPane } from "./LiveTranscriptPane";
 import { NoteViewSeedContext } from "./noteViewSeed";
 import { GET_WHISPER_NO_SETTINGS, openCaptureSettings } from "./openCaptureSettings";
 import { RecordingPillMenu } from "./RecordingPillMenu";
-import { useLiveTranscript } from "./useLiveTranscript";
+import { liveTranscriptRows, useLiveTranscript } from "./useLiveTranscript";
 import "../soft.css";
 import "../phone.css";
 import "../phoneNotes.css";
@@ -115,6 +115,10 @@ export function NoteView({
   const canTogglePause = Boolean(resume || state.controls.pause);
 
   const startStage = useLiveStartStage(recordingId);
+  const finishedLines = useMemo(
+    () => liveTranscriptRows({ segments: liveTranscript.segments, partials: [] }).length,
+    [liveTranscript.segments],
+  );
 
   const togglePause = () => {
     if (!canTogglePause) return;
@@ -175,8 +179,8 @@ export function NoteView({
                 <span className="nv-tab-live" aria-hidden="true" />
               )}
               <span>Transcript</span>
-              {liveTranscript.segments.length > 0 && (
-                <span className="nv-tab-count">{liveTranscript.segments.length}</span>
+              {finishedLines > 0 && (
+                <span className="nv-tab-count">{finishedLines}</span>
               )}
             </button>
           </div>

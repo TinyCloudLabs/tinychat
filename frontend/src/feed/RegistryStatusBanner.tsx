@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { InfoIcon } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import type { RegistryRepairClient, RegistryRepairOutcome } from "@/lib/registryConsent/adapter";
+import { Button } from "@/components/ui/button";
+import type { RegistryRepairClient, RegistryRepairResult } from "@/lib/registryConsent/adapter";
 import { FINISH_SETUP_BANNER_COPY, REPAIR_STORAGE_BANNER_COPY } from "@/lib/registryConsent/copy";
 import { registryDismissedStore, type DismissedStore } from "@/lib/registryConsent/dismissed";
 import { FINISH_SETUP_CARD_STATE, FINISH_SETUP_INTENT_SEARCH } from "@/lib/registryConsent/intent";
@@ -13,7 +14,7 @@ import {
   type RegistryStatusClient,
 } from "@/lib/registryConsent/statusBanner";
 
-/** How long "Storage settings repaired." stays after the repair card hides. */
+/** How long "Storage settings updated." stays after the repair card hides. */
 const REPAIRED_STATUS_MS = 6_000;
 
 /** How long one registry status answer serves every banner mount for the same client. */
@@ -53,10 +54,11 @@ type BannerState =
   | { tcw: RegistryStatusClient; kind: "finish-setup" }
   | { tcw: RegistryStatusClient; kind: "repair"; phase: RepairPhase };
 
-function repairPhaseAfter(outcome: RegistryRepairOutcome): RepairPhase | "hidden" {
+function repairPhaseAfter(outcome: RegistryRepairResult): RepairPhase | "hidden" {
   if (outcome === "repaired" || outcome === "already-complete") return "repaired";
   if (outcome === "absent") return "hidden";
-  if (outcome === "needs-one") return "shown";
+  // "declined": the owner closed OpenKey's approval, which is not a failure.
+  if (outcome === "needs-one" || outcome === "declined") return "shown";
   return "failed";
 }
 
@@ -102,16 +104,16 @@ function RepairStorageCard({ phase, onRepair }: { phase: RepairPhase; onRepair: 
       <div className="min-w-0">
         <p className="font-semibold">{copy.lead}</p>
         <p>{copy.support}</p>
-        {phase === "failed" && <p className="mt-2 text-destructive">{copy.failed}</p>}
-        <button
+        {phase === "failed" && <p className="mt-2 text-[var(--red-text)]">{copy.failed}</p>}
+        <Button
           type="button"
           disabled={phase === "working"}
           aria-busy={phase === "working"}
           onClick={onRepair}
-          className="mt-2 min-h-11 underline disabled:no-underline disabled:opacity-60"
+          className="mt-3 min-h-11 rounded-full px-5"
         >
           {phase === "working" ? copy.working : phase === "failed" ? copy.retry : copy.action}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -122,7 +124,7 @@ export interface RegistryStatusBannerProps {
   resolve?: (tcw: RegistryStatusClient | null) => Promise<RegistryStatusBannerKind>;
   dismissed?: DismissedStore;
   pending?: SetupPendingStore;
-  repair?: (tcw: RegistryRepairClient) => Promise<RegistryRepairOutcome>;
+  repair?: (tcw: RegistryRepairClient) => Promise<RegistryRepairResult>;
   repairedStatusMs?: number;
 }
 

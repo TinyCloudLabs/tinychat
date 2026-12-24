@@ -134,7 +134,7 @@ afterEach(async () => {
 });
 
 describe("LocalModelOfferPill on desktop (tauri)", () => {
-  test("offers Cohere Transcribe 2.0, downloads in background, hides status without cancelling, selects model, and shows ready", async () => {
+  test("offers Cohere Transcribe 2.0 Nano, downloads in background, hides status without cancelling, selects model, and shows ready", async () => {
     __setInstalledEngineForTests("tauri", DESKTOP_CAPS);
     const fake = createFakeDesktopCaptureExtras({
       appleSpeech: true,
@@ -150,23 +150,23 @@ describe("LocalModelOfferPill on desktop (tauri)", () => {
 
     const pill = host!.querySelector('[data-testid="local-model-offer-pill"]');
     expect(pill).not.toBeNull();
-    expect(pill!.textContent).toContain("Cohere Transcribe 2.0");
-    expect(pill!.textContent).toContain("Local transcription · 2.1 GB");
+    expect(pill!.textContent).toContain("Cohere Transcribe 2.0 Nano");
+    expect(pill!.textContent).toContain("Local transcription · 446 MB");
 
     await act(async () => {
       buttonByText(pill!, "Download")!.click();
     });
     await settle();
 
-    expect(fake.calls).toContain("models.download:cohere-transcribe-2.0");
+    expect(fake.calls).toContain("models.download:cohere-transcribe-2.0-nano");
     expect(host!.querySelector('[data-testid="local-model-download-pill"]')).not.toBeNull();
 
     await act(async () => {
-      fake.emitProgress("cohere-transcribe-2.0", 0.42);
+      fake.emitProgress("cohere-transcribe-2.0-nano", 0.42);
     });
     await settle();
     expect(host!.querySelector('[data-testid="local-model-download-pill"]')!.textContent).toContain(
-      "Downloading Cohere Transcribe 2.0 · 42%",
+      "Downloading Cohere Transcribe 2.0 Nano · 42%",
     );
 
     // Clicking X hides only the status pill; download continues in background.
@@ -177,14 +177,14 @@ describe("LocalModelOfferPill on desktop (tauri)", () => {
     expect(host!.querySelector('[data-testid="local-model-download-pill"]')).toBeNull();
 
     await act(async () => {
-      fake.finishDownload("cohere-transcribe-2.0");
+      fake.finishDownload("cohere-transcribe-2.0-nano");
     });
     await settle();
 
-    expect(fake.calls).toContain("models.select:cohere-transcribe-2.0");
+    expect(fake.calls).toContain("models.select:cohere-transcribe-2.0-nano");
     const readyPill = host!.querySelector('[data-testid="local-model-ready-pill"]');
     expect(readyPill).not.toBeNull();
-    expect(readyPill!.textContent).toContain("Cohere Transcribe 2.0 ready");
+    expect(readyPill!.textContent).toContain("Cohere Transcribe 2.0 Nano ready");
   });
 
   test("offers Cohere Transcribe 2.0 Nano when desktop omits 2.0 (< 12 GiB RAM)", async () => {
@@ -236,19 +236,19 @@ describe("LocalModelOfferPill on desktop (tauri)", () => {
     await settle();
 
     await act(async () => {
-      fake.failDownload("cohere-transcribe-2.0", "Network lost");
+      fake.failDownload("cohere-transcribe-2.0-nano", "Network lost");
     });
     await settle();
 
     const errorPill = host!.querySelector('[data-testid="local-model-error-pill"]');
     expect(errorPill).not.toBeNull();
-    expect(errorPill!.textContent).toContain("Couldn’t download Cohere Transcribe 2.0");
+    expect(errorPill!.textContent).toContain("Couldn’t download Cohere Transcribe 2.0 Nano");
 
     await act(async () => {
       buttonByText(errorPill!, "Retry")!.click();
     });
     await settle();
-    expect(fake.calls.filter((call) => call === "models.download:cohere-transcribe-2.0").length).toBe(2);
+    expect(fake.calls.filter((call) => call === "models.download:cohere-transcribe-2.0-nano").length).toBe(2);
     expect(host!.querySelector('[data-testid="local-model-download-pill"]')).not.toBeNull();
   });
 });

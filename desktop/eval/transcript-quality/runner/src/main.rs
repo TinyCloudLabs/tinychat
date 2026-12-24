@@ -150,7 +150,11 @@ fn main() -> Result<()> {
         languages,
         model: request_model,
         keywords,
-    } = RequestSpec::production(model_id);
+    } = RequestSpec {
+        // The app's request after Stop (`tstt_request` in desktop/src-tauri/src/local.rs).
+        languages: vec![tstt_engine::AUTO_LANGUAGE.into()],
+        ..RequestSpec::production(model_id)
+    };
     let language = languages.first().map(String::as_str);
 
     let cancel = AtomicBool::new(false);

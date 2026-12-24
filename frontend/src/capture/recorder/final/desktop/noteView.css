@@ -341,11 +341,6 @@
   }
 }
 
-.nv .nv-tr-provider {
-  font-size: 12px;
-  color: var(--dim);
-}
-
 .nv .nv-tr-actions {
   display: flex;
   flex-wrap: wrap;
@@ -461,6 +456,11 @@
   align-items: flex-end;
 }
 
+.nv .nv-tr-row[data-continuation="true"] {
+  margin-top: -7px;
+  gap: 2px;
+}
+
 .nv .nv-tr-meta {
   display: inline-flex;
   align-items: center;
@@ -479,9 +479,24 @@
   font-variant-numeric: tabular-nums;
 }
 
-.nv .nv-tr-dots {
-  letter-spacing: 0.1em;
-  color: var(--dim);
+.nv .nv-tr-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 4px;
+  vertical-align: -0.16em;
+  border-radius: 999px;
+  background: var(--nv-live);
+  animation: nv-caret 1.15s ease-in-out infinite;
+}
+
+@keyframes nv-caret {
+  0%, 100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.2;
+  }
 }
 
 .nv .nv-tr-bubble {
@@ -495,13 +510,19 @@
   color: var(--ink);
 }
 
+.nv .nv-tr-row[data-continuation="true"] .nv-tr-bubble {
+  padding: 8px 14px;
+  border-radius: 14px;
+}
+
 .nv .nv-tr-row[data-channel="mic"] .nv-tr-bubble {
   background: var(--nv-mic-bg);
   border-color: var(--nv-mic-border);
 }
 
-.nv .nv-tr-row[data-partial="true"] .nv-tr-bubble {
-  opacity: 0.78;
+/* Softer than finished text, and still at least 4.5:1 on both bubbles in both themes. */
+.nv .nv-tr-live {
+  color: color-mix(in srgb, var(--ink) 75%, transparent);
 }
 
 .nv .nv-tr-empty {
@@ -704,7 +725,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .nv .nv-audio-menu,
-  .nv .nv-tr-badge[data-status="live"] .nv-tr-dot {
+  .nv .nv-tr-badge[data-status="live"] .nv-tr-dot,
+  .nv .nv-tr-caret {
     animation: none;
   }
   .nv .nv-sections button,

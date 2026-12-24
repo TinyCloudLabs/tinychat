@@ -102,6 +102,9 @@ export function EraseAccountButton(props: {
     const cleared = await clearOwnerRegistryRecord(props.tcw ?? {});
     if (cleared.status === "ok") {
       setState({ phase: "done", unconfirmed, recordStays: false });
+    } else if (cleared.status === "failed" && cleared.reason === "declined") {
+      // The owner closed OpenKey's approval: the step is offered again as it was, not as a failure.
+      setState({ phase: "record", unconfirmed, failed: false });
     } else if (registryClearRetryable(cleared)) {
       setState({ phase: "record", unconfirmed, failed: true });
     } else {
