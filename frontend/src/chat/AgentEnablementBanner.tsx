@@ -47,7 +47,7 @@ export const AgentEnablementBanner: FC<AgentEnablementBannerProps> = ({
         role="status"
         aria-live="polite"
         aria-atomic="true"
-        className="fixed bottom-[calc(var(--tc-bottom-chrome)+8rem)] left-1/2 z-[5] -translate-x-1/2 md:absolute md:bottom-32"
+        className="fixed bottom-[calc(var(--tc-bottom-chrome)+8rem)] left-1/2 z-[5] -translate-x-1/2 md:absolute md:bottom-32 md:mb-[var(--tc-prompt-clearance,0px)]"
       >
         <div className="flex items-center gap-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg">
           <span className="size-1.5 rounded-full bg-green-500" />
@@ -75,7 +75,7 @@ export const AgentEnablementBanner: FC<AgentEnablementBannerProps> = ({
       aria-live="polite"
       aria-atomic="true"
       data-agent-enable-banner
-      className="fixed bottom-[calc(var(--tc-bottom-chrome)+7.75rem)] left-3 right-3 z-[5] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 md:absolute md:bottom-32"
+      className="fixed bottom-[calc(var(--tc-bottom-chrome)+7.75rem)] left-3 right-3 z-[5] sm:left-1/2 sm:right-auto sm:-translate-x-1/2 md:absolute md:bottom-32 md:mb-[var(--tc-prompt-clearance,0px)]"
     >
       <div className="flex items-center gap-2 rounded-lg border border-border bg-popover px-4 py-1.5 text-sm text-popover-foreground shadow-lg sm:gap-3">
         {enableError ? (

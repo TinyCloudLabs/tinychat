@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { setSystemTime } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
@@ -56,6 +57,12 @@ import type { BoardRecord, SitrepOwnerData } from "@tinyboilerplate/core/feed/si
 
 const databases: Database[] = [];
 const cleanups: (() => void)[] = [];
+
+/** Held answers last 7 days, so tests that hold answers with fixed dates run at a fixed time just after those dates. */
+function pinClock() {
+  setSystemTime(new Date("2026-12-17T10:30:00Z"));
+  cleanups.push(() => setSystemTime());
+}
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
@@ -451,6 +458,7 @@ describe("lineage resolution & outbox persistence", () => {
   });
 
   test("answerOutbox v2 holds, lists, isolates per-response keys, validates strictly, and releases cardRating entries", () => {
+    pinClock();
     const restore = installDom();
     cleanups.push(restore);
     const space = "space-outbox-test";
@@ -519,6 +527,7 @@ describe("lineage resolution & outbox persistence", () => {
   });
 
   test("feedStore sendCardRating writes exact identity, holds offline & replays idempotently, and sendMessage guards feed.rating", async () => {
+    pinClock();
     const fixture = registryFixture();
     await fixture.source.load();
     const resources = unwrap(feedResourceNames("xyz.tinycloud.tinychat/feed", "ratetest"));
