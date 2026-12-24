@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.37.1",
+    "@tinychat/frontend": "0.37.1"
+  },
+  "changesets": [
+    ".changeset/pre/one-floating-pill.md"
+  ]
+}
