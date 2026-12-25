@@ -1558,17 +1558,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     return answeredIn(entry) ? undefined : { ...resolution, reason: RESOLUTION_WORD[resolution.state] };
   };
   /**
-   * The answer its agent says the owner gave elsewhere, unless the owner answered here, on any revision, or dropped the
-   * card. Not said while older pages are loading: they can hold that answer.
+   * The answer its agent says the owner gave elsewhere, unless the owner answered here, on any issuance of the card, or
+   * dropped it. Not said while older pages are loading: they can hold that answer.
    */
   const reportOf = (entry: HomeFeedEntry) => {
     const reported = reportedAnswerOf(entry.state.card);
-    return reported && !snapshot?.historyPending && !closureOf(entry) && !revisionsOf(entry).some((revision) => revision.state.response) ? reported : undefined;
+    return reported && !snapshot?.historyPending && !closureOf(entry) && !ownerAnswered.has(cardKeyOf(entry)) ? reported : undefined;
   };
   const all = useMemo(
     () => [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()],
     [snapshot],
   );
+  const cardKeyOf = (entry: HomeFeedEntry) => `${entry.source.sourceId}\0${entry.state.card.cardId}`;
+  /** Cards the owner answered here. By card: an agent can reuse a revision number, which `revisionsOf` keeps once. */
+  const ownerAnswered = useMemo(() => new Set(all.filter((entry) => entry.state.response).map(cardKeyOf)), [all]);
   // Rules (feedRules.ts): read once the feed is in, and again whenever a rule message arrives or the owner writes one.
   const ruleTally = useMemo(() => all.reduce((count, entry) => count + (entry.responses?.filter((response) => response.payloadType === RULE_MESSAGE_TYPE).length ?? 0), 0), [all]);
   const ruleSources = snapshot ? [...new Set(all.map((entry) => entry.source.sourceId))].sort().join("\0") : null;
@@ -3992,7 +3995,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         </li>)}
       </ul>}
       {snapshot && agentPage !== null && <LazyAgentView entries={all} page={agentPage} contextFor={contextFor} author={cardAuthor}
-        agentKey={agentKey} lineageKey={lineageKey} revisionsOf={(candidate) => revisionsOf(candidate).filter((other) => keyOf(other) !== keyOf(candidate))} needsYou={(entry) => attention(entry) && !folded(entry)}
+        agentKey={agentKey} lineageKey={lineageKey} revisionsOf={(candidate) => revisionsOf(candidate).filter((other) => keyOf(other) !== keyOf(candidate))} answeredIn={answeredIn} needsYou={(entry) => attention(entry) && !folded(entry)}
         unread={(entry) => repliesOf(entry)?.unread ?? 0} now={clock} onPage={setAgentPage} onOpenCard={openFromAgent} />}
       {snapshot && agentPage === null && previewSampleCards.length > 0 && (
         <div data-preview-sample-slots="" className="mb-5 space-y-4">

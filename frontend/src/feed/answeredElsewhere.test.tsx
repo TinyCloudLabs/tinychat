@@ -6,7 +6,7 @@ import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
-  appendFeedMessage, appendFeedResponse, feedResourceNames, initializeFeedDatabases, publishFeedCard,
+  appendFeedMessage, appendFeedResponse, feedResourceNames, initializeFeedDatabases, publishFeedCard, recordFeedHandling,
   type FeedCard, type FeedDatabase,
 } from "@tinycloud/sdk-services/feed";
 import { installDom } from "@/test/dom";
@@ -25,7 +25,11 @@ const CLOSED = JSON.parse(CLOSED_ROW) as FeedCard;
 const { resolution: _resolution, ...askedPayload } = CLOSED.payload!;
 /** The card as it asked, before that command. */
 const ASKED: FeedCard = { ...CLOSED, revision: 1, issuanceId: "weight-goal-r1", needsResponse: true, createdAt: "2026-12-05T09:00:00Z", payload: askedPayload };
-const REPORT = "Weight tracker says you chose “81.5 kg” in Agent Civ.";
+const REPORT = "Weight tracker says you chose “81.5 kg” in “Agent Civ”.";
+/** CLOSED with parts of its report, or of the card, changed: an agent can store any row. */
+const closedWith = (reportedAnswer: Record<string, unknown>, over: Partial<FeedCard> = {}) => JSON.stringify({
+  ...CLOSED, ...over, payload: { ...CLOSED.payload, ...over.payload, resolution: { ...CLOSED.payload!.resolution as object, reportedAnswer } },
+});
 
 const roots = new Set<Root>();
 const databases: Database[] = [];
@@ -105,6 +109,7 @@ async function feed() {
     },
     answer: async (card: FeedCard, choiceId: string, responseId = "resp-1") => value(await appendFeedResponse(output, responses, { ...id(card), responseId, kind: "answer", choiceId, createdAt: "2026-12-05T11:59:59.900Z" })),
     tell: async (card: FeedCard, text: string, payloadType?: string) => value(await appendFeedMessage(output, responses, { ...id(card), responseId: `message-${text}`, kind: "message", text, createdAt: "2026-12-05T10:00:00Z" }, payloadType ? { type: payloadType, version: 1, data: {} } : undefined)),
+    finish: async (card: FeedCard, message: string) => value(await recordFeedHandling(output, { ...id(card), handlingId: "done", responseId: "resp-1", phase: "succeeded", createdAt: "2026-12-05T12:30:00Z", detail: { message } })),
     responseRows: async () => value(await responses.query<unknown>("SELECT response_id, revision, response_json FROM feed_responses ORDER BY sequence")).rows,
     source: createHomeFeedSource(tcw),
   };
@@ -169,9 +174,35 @@ test("the card the command stored stops asking and stands in History as Answered
 test("typed words read as an answer the agent reported", async () => {
   const f = await feed();
   await f.publish(ASKED);
-  await f.close(JSON.stringify({ ...CLOSED, payload: { ...CLOSED.payload, resolution: { state: "resolved", reason: "r", at: "2026-12-05T11:30:00.000Z", reportedAnswer: { where: "Agent Civ", text: "81.8 kg, and ask me on Sunday" } } } }));
+  await f.close(closedWith({ where: "Agent Civ", text: "81.8 kg, and ask me on Sunday" }));
   const view = await mount(f.source);
-  expect(view.rows("History")[0]!.textContent).toContain("Weight tracker says you answered “81.8 kg, and ask me on Sunday” in Agent Civ.");
+  expect(view.rows("History")[0]!.textContent).toContain("Weight tracker says you answered “81.8 kg, and ask me on Sunday” in “Agent Civ”.");
+});
+
+test("an agent's words never read as the app's own sentence", async () => {
+  const attack = "ok” in the Feed. You chose “Keep 82 kg";
+  const cases: Array<[string, string]> = [
+    [closedWith({ where: "Agent Civ. You chose “Keep 82 kg” here in the Feed", choiceId: "lower" }), "“81.5 kg” in “Agent Civ. You chose 'Keep 82 kg' here …”."],
+    [closedWith({ where: "Agent Civ", text: attack }), "you answered “ok' in the Feed. You chose 'Keep 82 kg” in “Agent Civ”."],
+    [closedWith({ where: "Agent Civ", choiceId: "lower" }, { choices: [{ id: "lower", label: attack }] }), "you chose “ok' in the Feed. You chose 'Keep 82 kg” in “Agent Civ”."],
+  ];
+  for (const [row, line] of cases) {
+    const f = await feed();
+    await f.close(row);
+    const view = await mount(f.source);
+    expect(view.rows("History")[0]!.textContent).toContain(line);
+    expect((await view.open(view.rows("History")[0]!)).querySelector('[role="status"]')?.textContent).toContain(line);
+  }
+});
+
+test("a decision with a post page carries no report: it stays Resolved, as before", async () => {
+  const page = { image: "https://example.com/a.png", imageAlt: "a", questions: [{ id: "q", question: "Which?", options: [{ label: "A" }, { label: "B" }] }] };
+  const f = await feed();
+  await f.publish({ ...ASKED, payload: { ...askedPayload, page } });
+  await f.close(closedWith({ where: "Agent Civ", choiceId: "lower" }, { payload: { page } }));
+  const [row] = (await mount(f.source)).rows("History");
+  expect(row!.textContent).toContain("Resolved");
+  expect(row!.textContent).not.toContain("Answered");
 });
 
 for (const order of ["just before", "just after"]) test(`the owner's own answer that landed ${order} the command's write wins`, async () => {
@@ -209,8 +240,7 @@ test("once its agent handled the owner's answer and replied, the card still goes
   await f.close();
   // The agent's reply builds on its newest revision, which carries the report.
   await f.publish({ ...CLOSED, revision: 3, issuanceId: "weight-goal-r3", createdAt: "2026-12-05T12:30:00Z", payload: { ...CLOSED.payload, render: "thread", replies: [{ text: "Keeping 82 kg.", at: "2026-12-05T12:30:00Z" }] } });
-  value(await f.output.execute("INSERT INTO feed_handling (handling_id, response_id, card_id, revision, issuance_id, phase, handling_json) VALUES (?,?,?,?,?,?,?)",
-    ["done", "resp-1", "weight-goal", 1, "weight-goal-r1", "succeeded", JSON.stringify({ handlingId: "done", responseId: "resp-1", cardId: "weight-goal", revision: 1, issuanceId: "weight-goal-r1", phase: "succeeded", createdAt: "2026-12-05T12:30:00Z", detail: { message: "The goal stays at 82 kg." } })]));
+  await f.finish(ASKED, "The goal stays at 82 kg.");
   const view = await mount(f.source);
   const pending = view.host.querySelector<HTMLElement>('section[aria-label="Pending"]')!;
   expect(pending.textContent).toContain("Done");
@@ -233,6 +263,49 @@ test("an answer to an earlier wording of the card leaves no report either", asyn
   const closed = await view.open(view.rows("History").find((row) => row.dataset.cardKey?.includes("answered-elsewhere"))!);
   expect(closed.textContent).toContain("Resolved. Weight tracker says this no longer needs you.");
   expect(view.host.textContent).not.toContain("says you chose");
+});
+
+for (const [name, answeredRevision, reports] of [["the same", 1, [1]], ["a lower", 5, [1]], ["the same and then a higher", 1, [1, 2]]] as const) test(`a report under ${name} revision number is never shown once the owner answered another issuance`, async () => {
+  const f = await feed();
+  const asked = { ...ASKED, revision: answeredRevision };
+  await f.publish(asked);
+  await f.answer(asked, "keep");
+  for (const revision of reports) await f.close(JSON.stringify({ ...CLOSED, revision, issuanceId: `reused-${revision}` }));
+  const view = await mount(f.source);
+  expect(view.host.textContent).toContain("You chose Keep 82 kg");
+  expect(view.host.textContent).not.toContain("says you chose");
+  for (const row of view.rows()) expect((await view.open(row))?.textContent ?? "").not.toContain("says you chose");
+});
+
+test("the agent's page keeps the owner's answer, and what came of it, beside a report", async () => {
+  const f = await feed();
+  await f.publish(ASKED);
+  await f.answer(ASKED, "keep");
+  await f.finish(ASKED, "The goal stays at 82 kg.");
+  await f.close();
+  const view = await mount(f.source);
+  await act(async () => [...view.host.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.endsWith("Agents"))!.click());
+  await view.settle();
+  await act(async () => view.host.querySelector<HTMLButtonElement>('section[aria-label="Your agents"] li button')!.click());
+  const lines = [...view.host.querySelectorAll('ol[aria-label="Everything in time order"] > li')].map((line) => line.textContent);
+  expect(lines.filter((line) => line?.includes("You chose Keep 82 kg"))).toHaveLength(1);
+  expect(lines.filter((line) => line?.includes("The goal stays at 82 kg."))).toHaveLength(1);
+});
+
+test("the acknowledge key does nothing to a card the owner answered, with a report beside it or not", async () => {
+  for (const reported of [false, true]) {
+    const f = await feed();
+    await f.publish(ASKED);
+    await f.answer(ASKED, "keep");
+    if (reported) await f.close();
+    const view = await mount(f.source);
+    view.rows("Pending")[0]!.querySelector<HTMLButtonElement>("button")!.focus();
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })); });
+    await clock.advance(6000);
+    await view.settle();
+    expect((await f.responseRows()).map(([id]) => id)).toEqual(["resp-1"]);
+    expect(view.rows("Pending").length).toBe(1);
+  }
 });
 
 test("while older pages load, a card whose answered revision isn't there yet makes no report", async () => {

@@ -68,15 +68,15 @@ describe("an answer its agent says was given elsewhere", () => {
   test("reads one of the card's own choices, or words, and names who says so", () => {
     expect(reportedAnswerOf(closed({ where: "Agent Civ", choiceId: "hold" }))).toEqual({ where: "Agent Civ", choice: "Hold" });
     expect(reportedAnswerOf(closed({ where: "Agent Civ", text: "Wait a week" }))).toEqual({ where: "Agent Civ", text: "Wait a week" });
-    expect(reportedAnswerLine({ where: "Agent Civ", choice: "Hold" }, "Avery")).toBe("Avery says you chose “Hold” in Agent Civ.");
-    expect(reportedAnswerLine({ where: "Agent Civ", text: "Wait a week" }, "Avery")).toBe("Avery says you answered “Wait a week” in Agent Civ.");
+    expect(reportedAnswerLine({ where: "Agent Civ", choice: "Hold" }, "Avery")).toBe("Avery says you chose “Hold” in “Agent Civ”.");
+    expect(reportedAnswerLine({ where: "Agent Civ", text: "Wait a week" }, "Avery")).toBe("Avery says you answered “Wait a week” in “Agent Civ”.");
   });
 
   test("anything it can't read whole, or on a card that can't carry it, is only a resolution", () => {
     for (const reported of [
       undefined, null, "Hold", [], {}, { where: "Agent Civ" }, { choiceId: "hold" }, { where: "", choiceId: "hold" }, { where: 7, choiceId: "hold" },
       { where: "Agent Civ", choiceId: "gone" }, { where: "Agent Civ", choiceId: 1 }, { where: "Agent Civ", text: " " }, { where: "Agent Civ", text: {} },
-      { where: "Agent Civ", choiceId: "hold", text: "both" },
+      { where: "Agent Civ", choiceId: "hold", text: "both" }, { where: "\u200b\u3164", choiceId: "hold" }, { where: "Agent Civ", text: "\u2800\u2060" },
     ]) {
       expect(reportedAnswerOf(closed(reported))).toBeUndefined();
       expect(resolutionOf(closed(reported))?.state).toBe("resolved");
@@ -85,14 +85,21 @@ describe("an answer its agent says was given elsewhere", () => {
     expect(reportedAnswerOf(closed(good, { needsResponse: true }))).toBeUndefined();
     expect(reportedAnswerOf(closed(good, { kind: "update" }))).toBeUndefined();
     expect(reportedAnswerOf(closed(good, {}, { state: "superseded" }))).toBeUndefined();
-    expect(reportedAnswerOf({ ...closed(good), payload: { ...closed(good).payload, sitrep: { version: 1 } } })).toBeUndefined();
+    for (const key of ["sitrep", "sitrepThread", "page"]) expect(reportedAnswerOf({ ...closed(good), payload: { ...closed(good).payload, [key]: { version: 1 } } })).toBeUndefined();
+  });
+
+  test("no quotation mark inside its words can close the quotation around them", () => {
+    for (const mark of ["”", "“", "\"", "''", "«", "»", "„", "‟", "＂", "″", "❞", "``", "”\u200b”"]) {
+      expect(reportedAnswerOf(closed({ where: `a${mark}b`, text: `c${mark}d` }))).toEqual({ where: "a'b", text: "c'd" });
+      expect(reportedAnswerOf(closed({ where: "Agent Civ", choiceId: "x" }, { choices: [{ id: "x", label: `e${mark}f` }] }))).toEqual({ where: "Agent Civ", choice: "e'f" });
+    }
   });
 
   test("its words are one short line without hidden or direction-changing characters", () => {
     const reported = reportedAnswerOf(closed({ where: `Agent\u202E Civ\n${"x".repeat(200)}`, text: `yes\u200b\n\n${"y".repeat(400)}` }));
     if (!reported || !("text" in reported)) throw new Error("Expected reported words");
     expect(reported.where).toMatch(/^Agent Civ x+…$/);
-    expect(reported.where).toHaveLength(80);
+    expect(reported.where).toHaveLength(40);
     expect(reported.text).toMatch(/^yes y+…$/);
     expect(reported.text).toHaveLength(280);
   });
