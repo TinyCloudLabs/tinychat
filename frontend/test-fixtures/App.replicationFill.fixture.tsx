@@ -111,6 +111,8 @@ mock.module("../src/capture/recorder/RecorderShell", () => ({
 }));
 
 const { App } = await import("../src/App");
+// App imports this module on demand during boot and sign-in. Loading it here keeps module loading out of settle().
+await import("../src/lib/renewalReceipt");
 
 let restoreDom: (() => void) | undefined;
 let root: Root | null = null;
