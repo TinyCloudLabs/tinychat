@@ -41,9 +41,9 @@ const ALLOWED: Record<Operation, readonly BotState[]> = {
 
 const isFeedControl = (rest: string) => rest === "/feed-tasks" || rest === "/feed-tasks/v2" || rest === "/feed-posts";
 
-function operationOf(rest: string, method: string): Operation | undefined {
+function operationOf(rest: string, method: string, eventWatchesEnabled: boolean): Operation | undefined {
   if (isFeedControl(rest)) return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
-  if (rest.startsWith("/courier/") || rest.startsWith("/mcp-events/")) return "read";
+  if (rest.startsWith("/courier/") || (eventWatchesEnabled && rest.startsWith("/mcp-events/"))) return "read";
   if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest)) return "read";
   if (rest === "/messages/with-history") return method === "POST" ? "turn" : undefined;
   if (rest === "/messages") return method === "POST" ? "turn" : "read";
@@ -103,7 +103,7 @@ export interface AppOptions {
   courierControlSocket?: string;
   /** Private Main Feed controls use the same local gateway socket independently of Courier. */
   feedTasksControlSocket?: string;
-  /** Gateway control socket for SEP-3415 MCP Events watch management and signed webhook ingress. */
+  /** Gateway control socket; absent unless BOTS_MCP_EVENTS_ENABLED is exactly true. */
   mcpEventsControlSocket?: string;
   bots: {
     forOwner(ownerDid: string): BotApi;
@@ -316,8 +316,8 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     if (incoming.method === "GET" && path === "/healthz") return new Response("ok");
     const mcpWebhookMatch = /^\/v1\/mcp-events\/webhook\/([0-9a-f]{64})\/([0-9a-f]{32})$/.exec(path);
     if (mcpWebhookMatch) {
-      if (incoming.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
       if (!options.mcpEventsControlSocket) return new Response(null, { status: 404 });
+      if (incoming.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
       const body = await readBody(incoming, 64 * 1024, 10_000).catch(() => null);
       if (body === "too_large") return new Response(null, { status: 413 });
       if (body === "timeout") return new Response(null, { status: 408 });
@@ -394,7 +394,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       return new Response(null, { status: 405 });
     }
     if ((rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || rest === "/new-chat" || ANSWER_PATH.test(rest)) && key !== MAIN_KEY) return new Response(null, { status: 404 });
-    const operation = operationOf(rest, req.method);
+    const operation = operationOf(rest, req.method, Boolean(options.mcpEventsControlSocket));
     if (!operation) return new Response(null, { status: 404 });
     // The state is read before a sibling is looked up, so a key nobody announced never creates anything.
     let state: BotState | undefined;

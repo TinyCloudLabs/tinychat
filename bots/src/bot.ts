@@ -23,6 +23,7 @@ import { isMeetingRevision, isMeetingTool, NO_MEETING_READ, SIBLING_MEETING_TOOL
 import type { MeetingToolName } from "./meeting-tools";
 import { type AccessOffer } from "./access-offers";
 import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type SecretCallPayload } from "./actions";
+import type { ApprovedSecretCallResult } from "./secret-call";
 import { countAsleepOnDisk, type LatencySummary, RollingLatency } from "./telemetry";
 
 /** Where a message the app sends Main comes from: a decided question or secret request, a decided proposal, or an access update. */
@@ -143,7 +144,7 @@ export interface SandboxLauncher {
   /** Drains the current turn's gateway-derived permission offers (never from sandbox RPC frames). */
   drainOffers?(layout: BotLayout): Promise<AccessOffer[]>;
   /** Executes one owner-approved secret write call through the gateway after spending its binding. */
-  executeSecretCall?(layout: BotLayout, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
+  executeSecretCall?(layout: BotLayout, args: Record<string, unknown>): Promise<ApprovedSecretCallResult>;
   /** Removes what the bot keeps off this host (a remote sandbox and its snapshot) before its directories go. */
   removeState?(layout: BotLayout): Promise<void>;
 }
@@ -901,7 +902,7 @@ export class Bot {
         store.finishSecretCall(id, false);
         return;
       }
-      store.finishSecretCall(id, outcome.ok, outcome.ok ? outcome.text : undefined);
+      store.finishSecretCall(id, outcome.ok, outcome.ok || outcome.redirect ? outcome.text : undefined);
       log("action_sent", this.layout.botId, { action: "secret_call", ok: outcome.ok });
     } catch {
       store.finishSecretCall(id, false);

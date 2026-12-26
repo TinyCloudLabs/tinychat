@@ -26,13 +26,13 @@ import { createProvider, DEFAULT_PROVIDER, type InferenceProvider } from "./prov
 import type { UpstreamRequest } from "./providers/types";
 import { courierBotId } from "./courier/bot-id";
 import { bearerMatches, botIdFor, OWNER_DID, sameSecret } from "./owner";
-import { PLACEHOLDER, SECRET_TOOLS } from "./secret-call";
+import { type ApprovedSecretCallResult, PLACEHOLDER, SECRET_TOOLS } from "./secret-call";
 import type { WriteMethod } from "./secret-catalog";
 import type { SecretGrants } from "./secret-grants";
 import { REQUEST_ID } from "./secret-store";
 import {
   addressKey, MAX_QUERY_CHARS, MAX_RESULTS, MCP_PROTOCOLS, type PageService, readableAddress, readPage, rpcFailure, rpcResult, search, TOOLS,
-  toolText, type WebError, type WebProvider, WEB_ERRORS,
+  toolText, untrusted, type WebError, type WebProvider, WEB_ERRORS,
 } from "./web";
 import { hostListed, listedHost, OFF, type WebPolicy } from "./web-policy";
 import { servedTools, toolAllowed } from "./tool-policy";
@@ -543,7 +543,7 @@ export class Gateway {
    * Executes one owner-approved secret write call over the gateway control channel.
    * Only called by the supervisor after spending the matching one-time action binding.
    */
-  async executeApprovedSecretCall(botId: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+  async executeApprovedSecretCall(botId: string, args: Record<string, unknown>): Promise<ApprovedSecretCallResult> {
     if (!this.#secrets || !this.#secretNet) return { ok: false, text: "Secret calls aren't available right now." };
     const { secretId, ...callArgs } = args;
     if (typeof secretId !== "string" || !REQUEST_ID.test(secretId)) {
@@ -553,7 +553,10 @@ export class Gateway {
     this.#asks.markOutside(botId);
     const { result, outcome } = await this.#secrets.call(botId, callArgs, this.#secretNet, this.#asks.secrets(botId), secretId);
     console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret_approved", outcome }));
-    return { ok: outcome === "ok", text: result.content[0]?.text ?? "" };
+    const text = result.content[0]!.text;
+    if (outcome === "ok") return { ok: true, text };
+    if (outcome === "redirect") return { ok: false, text, redirect: true };
+    return { ok: false, text };
   }
 
   /** These bots and every bot the owner map names one of them as its owner: what an erase of them must cover. */
@@ -1130,7 +1133,7 @@ export class Gateway {
     this.#asks.markOutside(botId);
     const { result, outcome } = await secrets.executePrepared(botId, check.ready, this.#secretNet!);
     console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret", outcome }));
-    return result;
+    return outcome === "ok" ? toolText(untrusted("service response", result.content[0]!.text)) : result;
   }
 
   /**

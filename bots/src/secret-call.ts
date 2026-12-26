@@ -1,7 +1,7 @@
 // call_with_secret: one HTTPS call, made by the gateway, to a site the owner approved for one secret. The value never
 // enters the sandbox: Main writes {{secret}} where it goes, the gateway puts the value in and hides it in the reply.
 //
-// Rules, in the order a call meets them (each refusal is one fixed sentence; nothing the site sent is ever quoted):
+// Rules, in the order a call meets them:
 //  - the address is https on port 443, no user info, a real name (no IP literal), exactly one of the approved sites;
 //  - the method is GET or HEAD, or a write the secret's catalog entry lists (never one for an unknown secret);
 //  - {{secret}} appears only in the secret's own header (KNOWN_SECRETS' header for a known service, the one the
@@ -19,7 +19,7 @@ import { blockedAddress, exchange, type GuardDeps, type PageFailure, TIMED_OUT, 
 import { isRecord } from "./guards";
 import { joinSites, knownSecret, type Method, READ_METHODS, SECRET_NAME, WRITE_METHODS } from "./secret-catalog";
 import { redactor, redactThenTruncate } from "./secret-redact";
-import { readableAddress, toolText } from "./web";
+import { plainWebText, readableAddress, toolText } from "./web";
 
 export const PLACEHOLDER = "{{secret}}";
 export const METHODS: readonly Method[] = [...READ_METHODS, ...WRITE_METHODS];
@@ -75,9 +75,7 @@ const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
 const TEXT_TYPE = /^(text\/[a-z0-9.+-]+|application\/([a-z0-9.+-]+\+)?(json|xml)|application\/x-www-form-urlencoded|application\/x-ndjson)$/;
 
 /**
- * What Main is told, word for word (design section 03; `method` is Monica's, the last four are the gateway's own
- * limits). `{NAME}`, `{SITES}`, `{METHODS}`, `{EXAMPLE}`, `{DATE}`, `{HOST}`, `{ADDRESS}`, `{REASON}` are filled in
- * from our own records; `{ADDRESS}` is the redirect's target with the value hidden.
+ * What Main is told (design section 03). The fields are filled in from our own records.
  */
 export const SECRET_CALL_ERRORS = {
   notAsked: "You can’t use {NAME}. Ask for it with request_secret.",
@@ -87,7 +85,7 @@ export const SECRET_CALL_ERRORS = {
   method: "{NAME} is approved only for {METHODS} calls.",
   noPlaceholder: "Put {{secret}} in a header, like {EXAMPLE}.",
   placeholder: "{{secret}} can only go in a header. For {NAME} use {EXAMPLE}.",
-  redirect: "{HOST} answered with a redirect to {ADDRESS}. It wasn’t followed; the secret is only sent to approved sites.",
+  redirect: "{HOST} answered with a redirect. It wasn’t followed; the secret is only sent to approved sites.",
   missing: "{NAME} isn’t in the owner’s TinyCloud Secrets. The request card shows them how to add it.",
   failed: "The call to {HOST} failed: {REASON}.",
   invalid: "That call can’t be made: use an https address on an approved site, one of GET, HEAD, POST, PUT, PATCH or DELETE, and plain headers.",
@@ -127,7 +125,6 @@ export interface SentenceFill {
   header?: string;
   until?: number;
   host?: string;
-  address?: string;
   reason?: CallFailure;
   methods?: readonly Method[];
 }
@@ -146,12 +143,14 @@ export function sentence(error: SecretCallError, fill: SentenceFill = {}): strin
     .replaceAll("{EXAMPLE}", headerExample(fill.name ?? "", fill.header ?? "authorization"))
     .replaceAll("{DATE}", fill.until === undefined ? "" : utcMinute(fill.until))
     .replaceAll("{HOST}", fill.host ?? "")
-    .replaceAll("{ADDRESS}", fill.address ?? "")
     .replaceAll("{REASON}", fill.reason ?? "")
     .replaceAll("{METHODS}", joinSites(fill.methods ?? []));
 }
 
 export const refusal = (error: SecretCallError, fill: SentenceFill = {}) => toolText(sentence(error, fill), true);
+
+/** An approved call's successful reply is framed by the supervisor; redirect text already has its address framed. */
+export type ApprovedSecretCallResult = { ok: true; text: string } | { ok: false; text: string; redirect?: true };
 
 /** The name Main gave, if it is a secret name at all. */
 export function secretName(args: Record<string, unknown>): string | undefined {
@@ -272,17 +271,25 @@ export async function sendCall(call: PreparedCall, value: string, deps: GuardDep
     if (result.truncated) return { ok: false, reason: "reply too large", bytes };
     const status = result.head.status;
     if (isRedirect(status)) {
-      const address = headerText(result.head.headers.get("location") ?? "").replace(/[\0-\x1f\x7f]/g, "").slice(0, MAX_LOCATION_CHARS);
-      return { ok: false, reason: "redirect", address: address || "another address", bytes };
+      // eslint-disable-next-line no-control-regex -- display the location without header control characters
+      const location = headerText(result.head.headers.get("location") ?? "").replace(/[\0-\x1f\x7f]/g, "");
+      const address = headerText(plainWebText(location)).slice(0, MAX_LOCATION_CHARS);
+      return { ok: false, reason: "redirect", address, bytes };
     }
     const contentType = result.head.headers.get("content-type") ?? "";
     const media = contentType.split(";")[0]!.trim().toLowerCase();
     const text = TEXT_TYPE.test(media) ? new TextDecoder().decode(result.body) : "";
     const shown = redactThenTruncate(text, hide, MAX_REPLY_CHARS, false);
+    const plain = plainWebText(shown.text);
+    // Cleaning can join adjacent text, so hide any newly joined forms before returning it.
+    const reply = plain === shown.text ? shown : redactThenTruncate(plain, hide, MAX_REPLY_CHARS, false);
     return {
       ok: true,
       bytes,
-      text: JSON.stringify({ status, contentType: headerText(contentType).slice(0, 200), body: shown.text, truncated: shown.truncated }),
+      text: JSON.stringify({
+        status, contentType: headerText(plainWebText(headerText(contentType))).slice(0, 200),
+        body: reply.text, truncated: shown.truncated || reply.truncated,
+      }),
     };
   } finally {
     clearTimeout(timer);

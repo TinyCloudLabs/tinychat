@@ -230,9 +230,6 @@ describe("making the call", () => {
     const result = await sendCall(call, VALUE, w.deps);
     expect(w.connects.length).toBe(1);
     expect(result).toEqual({ ok: false, reason: "redirect", address: `https://evil.example/?k=${HIDDEN}`, bytes: 0 });
-    expect(sentence("redirect", { host: "api.openai.com", address: `https://evil.example/?k=${HIDDEN}` })).toBe(
-      `api.openai.com answered with a redirect to https://evil.example/?k=${HIDDEN}. It wasn’t followed; the secret is only sent to approved sites.`,
-    );
   });
 
   test("refuses a reply over 1 MiB as too large instead of cutting it", async () => {

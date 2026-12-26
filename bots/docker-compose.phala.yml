@@ -42,6 +42,7 @@ services:
       # Same list as the backend's BOTS_TEST_ACCOUNTS; the service enforces it too. Empty admits nobody.
       BOTS_TEST_ACCOUNTS: ${BOTS_TEST_ACCOUNTS:-}
       BOTS_COURIER_ENABLED: ${BOTS_COURIER_ENABLED:-false}
+      BOTS_MCP_EVENTS_ENABLED: ${BOTS_MCP_EVENTS_ENABLED:-false}
       # Owner history stays off; enabling requires the receipt signer and node-origin pins.
       BOTS_HISTORY_ENABLED: ${BOTS_HISTORY_ENABLED:-false}
       BOTS_HISTORY_DRAFT_CHECKPOINTS: ${BOTS_HISTORY_DRAFT_CHECKPOINTS:-false}
@@ -87,6 +88,7 @@ services:
       # Scheduled reviews require a named pilot account on both lists. An empty pilot list disables them.
       BOTS_TEST_ACCOUNTS: ${BOTS_TEST_ACCOUNTS:-}
       BOTS_FEED_TASK_ACCOUNTS: ${BOTS_FEED_TASK_ACCOUNTS:-}
+      BOTS_MCP_EVENTS_ENABLED: ${BOTS_MCP_EVENTS_ENABLED:-false}
       BOTS_BACKEND_CALL_SECRET: ${BOTS_BACKEND_CALL_SECRET:-}
       BACKEND_ORIGIN: ${BACKEND_ORIGIN:-https://api.tinycloud.chat}
       BOTS_HISTORY_ENABLED: ${BOTS_HISTORY_ENABLED:-false}

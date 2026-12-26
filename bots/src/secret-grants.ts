@@ -22,12 +22,12 @@ import { DEFAULT_GRANT_MS, grantHours, MAX_GRANT_MS, MAX_WHY_CHARS, type SecretP
 import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
 import { MAIN_BOT_NAME, OWNER_DID } from "./owner";
-import { type ApprovedSecret, DAILY_CALLS_PER_SECRET, DAILY_REPLY_BYTES_PER_SECRET, PLACEHOLDER, prepareCall, type PreparedCall, refusal, secretName, sendCall } from "./secret-call";
+import { type ApprovedSecret, DAILY_CALLS_PER_SECRET, DAILY_REPLY_BYTES_PER_SECRET, PLACEHOLDER, prepareCall, type PreparedCall, refusal, secretName, sendCall, sentence } from "./secret-call";
 import { allowedMethods, knownSecret, type Method, READ_METHODS, SECRET_NAME, secretSites, writeMethods } from "./secret-catalog";
 import { redactor, type Redactor } from "./secret-redact";
 import type { GrantStore } from "./secret-store";
 import { REQUEST_ID } from "./secret-store";
-import { toolText } from "./web";
+import { toolText, untrusted } from "./web";
 
 /**
  * Longest grant the gateway asks for (TC-4601 split-secrets policy): seven days, OpenKey's cap on a grant that reaches
@@ -621,7 +621,11 @@ export class SecretGrants {
       const host = prepared.url.hostname;
       if (sent.ok) return { result: toolText(sent.text), outcome: "ok" };
       if (sent.reason === "value") return { result: refusal("unavailable", { name }), outcome: "bad_value" };
-      if (sent.reason === "redirect") return { result: refusal("redirect", { host, address: sent.address }), outcome: "redirect" };
+      if (sent.reason === "redirect") {
+        const notice = sentence("redirect", { host });
+        const text = sent.address ? `${notice}\n${untrusted("service response", sent.address)}` : notice;
+        return { result: toolText(text, true), outcome: "redirect" };
+      }
       return { result: refusal("failed", { host, reason: sent.reason }), outcome: "call_failed" };
     } finally {
       this.#calling.delete(botId);
