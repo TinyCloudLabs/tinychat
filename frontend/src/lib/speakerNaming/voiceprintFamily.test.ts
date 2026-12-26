@@ -9,7 +9,7 @@ import { createNamingRunner } from "./namingRunner";
 import { CALL, CALL_REPLY, namingSpace } from "./namingSpace.fixture";
 import {
   createPeerVoiceprintInvite, discoverVoiceprintPeers, formatVoiceprintShareMessage,
-  OpenKeyAuthRequiredError, pollPendingVoiceprintInvites, saveFamilyVoiceprintLabel,
+  OpenKeyAuthRequiredError, pollPendingVoiceprintInvites,
   saveVoiceprintDelegation, voiceprintDelegationKey, voiceprintPendingInviteKey,
 } from "./voiceprintDelegationStore";
 import { voiceprintFamilyEnabled, voiceprintNamingEnabled } from "./voiceprintFeature";
@@ -65,7 +65,7 @@ function device() {
     return reply;
   }) as typeof fetch;
   const options = { tcw, nowMs, openkeyApiUrl, openkeyWebUrl: "https://example.invalid", fetchImpl,
-    requesterName: "TinyCloud One", getAuthToken: async () => "fixture" };
+    requesterName: "TinyCloud One", recipientName: "  Alice   Chen ", getAuthToken: async () => "fixture" };
   return { tcw, kv, options, replies, requests, values };
 }
 
@@ -131,6 +131,17 @@ describe("family voiceprint invitations and discovery", () => {
     }
   });
 
+  test("neither scope can invite without a usable transcript name", async () => {
+    const { options, requests, values } = device();
+    for (const recipientName of ["", "  ", "Speaker 2", "Unknown", "Enrolled Speaker", "a@b.test", "123", "Sam\u0000", "a".repeat(81)]) {
+      for (const scope of [undefined, familyScope] as const) {
+        await expect(createPeerVoiceprintInvite({ ...options, recipientName, familyScope: scope })).rejects.toThrow("colleague");
+      }
+    }
+    expect(requests).toHaveLength(0);
+    expect(values.size).toBe(0);
+  });
+
   test("a family link never enters old apps' pending queue or changes another permission; no silent downgrade", async () => {
     const { tcw, options, requests, replies, values } = device();
     const created = { linkId: "family-fixture", expiresAt, familyScope };
@@ -138,7 +149,7 @@ describe("family voiceprint invitations and discovery", () => {
     replies.push(Response.json(created), Response.json({ linkId: "old", expiresAt }));
     const invite = await createPeerVoiceprintInvite({ ...options, familyScope });
     const body = JSON.parse(String(requests[0].init.body));
-    expect(body).toMatchObject({ requesterDid, purpose: grant.purpose, processingSurface: "attested_tee", familyScope });
+    expect(body).toMatchObject({ requesterDid, recipientName: "Alice Chen", purpose: grant.purpose, processingSurface: "attested_tee", familyScope });
     expect(formatVoiceprintShareMessage(invite.shareUrl, "Alice", invite.familyScope)).toContain("web, macOS, iOS and Android");
     expect(await pollPendingVoiceprintInvites(options)).toEqual({ pending: 0, claimed: 0, cleared: 0 });
     await expect(createPeerVoiceprintInvite({ ...options, familyScope })).rejects.toThrow("unreadable");
@@ -218,13 +229,12 @@ describe("family voiceprint invitations and discovery", () => {
     expect(requests).toHaveLength(4);
   });
 
-  test("an unnamed approval accepts a local name, never a guess or a nickname from another approval", async () => {
-    const { options, replies } = device();
+  test("only an old unnamed approval uses its saved label, never a replacement or a named approval", async () => {
+    const { options, replies, values } = device();
+    values.set(cacheKey.replace(/grants$/, `labels/peer-${grant.delegationCid}`), "Old name");
     const unnamed = { ...grant, optionalDisplayName: null };
-    replies.push(...[unnamed, unnamed, { ...unnamed, delegationCid: "replacement" }].map((row) => Response.json({ ...discovered, grants: [row] })));
-    expect((await discoverVoiceprintPeers(options)).peers[0]).toMatchObject({ displayName: "", editableLabel: true });
-    await expect(saveFamilyVoiceprintLabel(options.tcw, grant.delegationCid, "Unknown")).rejects.toThrow();
-    await saveFamilyVoiceprintLabel(options.tcw, grant.delegationCid, " Alice  Chen ");
+    replies.push(...[unnamed, grant, { ...unnamed, delegationCid: "replacement" }].map((row) => Response.json({ ...discovered, grants: [row] })));
+    expect((await discoverVoiceprintPeers(options)).peers[0].displayName).toBe("Old name");
     expect((await discoverVoiceprintPeers(options)).peers[0].displayName).toBe("Alice Chen");
     expect((await discoverVoiceprintPeers(options)).peers[0].displayName).toBe("");
   });

@@ -270,7 +270,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
       openkeyApiUrl: "https://api.openkey.so",
       openkeyWebUrl: "https://openkey.so",
       requesterName: "Roman",
-      recipientHint: "Hunter",
+      recipientName: "Hunter",
       getAuthToken: async () => "openkey-token",
       fetchImpl: fakeFetch,
     });
@@ -346,6 +346,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
       openkeyApiUrl: "https://api.openkey.so",
       openkeyWebUrl: "https://openkey.so",
       requesterName: "TinyCloud One",
+      recipientName: "Alice",
       getAuthToken: async () => "expired",
       fetchImpl: (async () => new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 })) as unknown as typeof fetch,
     })).rejects.toBeInstanceOf(OpenKeyAuthRequiredError);
@@ -355,7 +356,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
       openkeyApiUrl: "https://api.openkey.so",
       openkeyWebUrl: "https://openkey.so",
       requesterName: "TinyCloud One",
-      recipientHint: "Alice",
+      recipientName: "Alice",
       getAuthToken: async () => "openkey-token",
       fetchImpl: (async () => new Response(JSON.stringify({
         linkId: "bcl_cancel_999",

@@ -25,13 +25,13 @@ import {
   OpenKeyAuthRequiredError,
   pollPendingVoiceprintInvites,
   resolveOpenKeyApiOrigin,
-  saveFamilyVoiceprintLabel,
   type PendingVoiceprintInvite,
   type VoiceprintInvite,
 } from "@/lib/speakerNaming/voiceprintDelegationStore";
 import type { VoiceprintDelegationCandidate } from "@/lib/speakerNaming/voiceprintMatchClient";
 import { voiceprintModelMismatch } from "@/lib/speakerNaming/voiceprintLiveMatcher";
 import { copyText } from "@/lib/copyText";
+import { MAX_SPEAKER_NAME_LENGTH } from "./speakerNames";
 import { appPlatform, deviceName } from "@/lib/platform";
 import { connectVoiceprints, getVoiceprintToken } from "@/lib/speakerNaming/voiceprintAuth";
 import { voiceprintFamilyEnabled } from "@/lib/speakerNaming/voiceprintFeature";
@@ -66,7 +66,8 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
   const [canInviteFamily, setCanInviteFamily] = useState(false);
   const [allDevices, setAllDevices] = useState(false);
   const [termsUrl, setTermsUrl] = useState<string>();
-  const [recipientHint, setRecipientHint] = useState("");
+  const [recipientName, setRecipientName] = useState("");
+  const canCreate = !creating && !refreshing && recipientName.trim() !== "";
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [lastCreated, setLastCreated] = useState<VoiceprintInvite | null>(null);
@@ -169,10 +170,10 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
         openkeyApiUrl,
         openkeyWebUrl: openkeyHost,
         requesterName: "TinyCloud One",
-        recipientHint: recipientHint.trim() || undefined,
+        recipientName,
         familyScope: allDevices ? "tinycloud-one/v1" : undefined,
       });
-      setRecipientHint("");
+      setRecipientName("");
       setLastCreated(created);
       setAllDevices(false);
       if (!created.familyScope) setPending((prev) => [created, ...prev.filter((p) => p.linkId !== created.linkId)]);
@@ -188,7 +189,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
     } finally {
       setCreating(false);
     }
-  }, [tcw, openkeyApiUrl, openkeyHost, recipientHint, copyLink, allDevices]);
+  }, [tcw, openkeyApiUrl, openkeyHost, recipientName, copyLink, allDevices]);
 
   const handleCancelPending = useCallback(async (linkId: string) => {
     setDeletingId(linkId);
@@ -276,18 +277,21 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
           <div className="flex gap-1.5">
             <input
               type="text"
-              value={recipientHint}
-              onChange={(e) => setRecipientHint(e.target.value)}
+              required
+              maxLength={MAX_SPEAKER_NAME_LENGTH}
+              aria-label="Colleague name"
+              value={recipientName}
+              onChange={(e) => setRecipientName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !creating && !refreshing) void handleCreateInvite();
+                if (e.key === "Enter" && canCreate) void handleCreateInvite();
               }}
-              placeholder="Colleague name (optional)"
+              placeholder="Colleague name"
               className="min-w-0 flex-1 rounded-lg border border-border bg-surface-0 px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
             />
             <button
               type="button"
               onClick={() => void handleCreateInvite()}
-              disabled={creating || refreshing}
+              disabled={!canCreate}
               data-testid="create-voiceprint-invite-btn"
               className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-foreground px-2.5 py-1.5 text-xs font-medium text-background disabled:opacity-50"
             >
@@ -295,6 +299,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
               {creating ? "Creating…" : "Invite"}
             </button>
           </div>
+          <p className="text-muted-foreground">Your notes will use this name unless your colleague chooses another when accepting.</p>
         </div>
       )}
 
@@ -418,25 +423,9 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
                     <div className="text-[11px] text-muted-foreground">
                       {d.family ? "All devices" : clientLabel}{exp && ` · Until ${exp}`}
                     </div>
-                    {d.editableLabel && (
-                      <form className="mt-1 flex gap-1" onSubmit={(event) => {
-                        event.preventDefault();
-                        const name = new FormData(event.currentTarget).get("name");
-                        if (typeof name !== "string") return;
-                        setError(null);
-                        void saveFamilyVoiceprintLabel(tcw, d.delegateId, name)
-                          .then((displayName) => setDelegations((peers) => peers.map((peer) =>
-                            peer.delegateId === d.delegateId ? { ...peer, displayName } : peer)))
-                          .catch(() => setError("Could not save this name. Enter a peer’s name and try again."));
-                      }}>
-                        <input name="name" required defaultValue={d.displayName} aria-label="Name in your notes"
-                          placeholder="Name in your notes" className="min-w-0 flex-1 rounded border bg-surface-0 p-1" />
-                        <button type="submit" className="underline">Save name</button>
-                      </form>
-                    )}
                     {!d.family && canInviteFamily && (
                       <button type="button" className="mt-1 underline" disabled={creating || refreshing}
-                        onClick={() => { setRecipientHint(d.displayName); setAllDevices(true); }}>
+                        onClick={() => { setRecipientName(d.displayName); setAllDevices(true); }}>
                         Ask again for all devices
                       </button>
                     )}

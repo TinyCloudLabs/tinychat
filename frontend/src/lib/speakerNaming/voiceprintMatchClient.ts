@@ -9,7 +9,6 @@ export interface VoiceprintDelegationCandidate extends VoiceprintDelegationRef {
   ownerDid: string;
   expiresAt: string;
   family?: true;
-  editableLabel?: boolean;
 }
 
 export interface VoiceprintAudioTrack {

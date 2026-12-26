@@ -77,8 +77,7 @@ test("One settings: connect, request explicit re-consent, discover without a pen
           }
           if (pathname === "/api/biometrics/consent-links/family-grants" && req.method() === "GET") {
             discoveries++;
-            const grants = approved ? [peer, { ...peer, ownerDid: `did:pkh:eip155:1:0x${"c".repeat(40)}`,
-              delegationCid: "unnamed-peer", optionalDisplayName: null }] : [];
+            const grants = approved ? [{ ...peer, optionalDisplayName: "Bob Stone" }] : [];
             return route.fulfill({ headers, json: { familyScope: scope, requesterDid, canInvite, grants } });
           }
           if (pathname === "/api/biometrics/consent-links" && req.method() === "POST") {
@@ -100,22 +99,26 @@ test("One settings: connect, request explicit re-consent, discover without a pen
     expect(await page.getByText("Preview Contact", { exact: true }).count()).toBe(0);
     expect(await toggle.isChecked()).toBe(false);
     expect(await page.getByText(/Declining changes nothing/).isVisible()).toBe(true);
+    const name = page.getByRole("textbox", { name: "Colleague name" });
+    const invite = page.getByTestId("create-voiceprint-invite-btn");
+    expect(await invite.isDisabled()).toBe(true);
+    await name.fill("   ");
+    await name.press("Enter");
+    expect(await invite.isDisabled()).toBe(true);
     await page.getByRole("button", { name: "Ask again for all devices" }).click();
     expect(await toggle.isChecked()).toBe(true);
-    expect(await page.getByPlaceholder("Colleague name (optional)").inputValue()).toBe("Alice Chen");
+    expect(await name.inputValue()).toBe("Alice Chen");
     expect(requests).toHaveLength(0);
-    await page.getByTestId("create-voiceprint-invite-btn").click();
+    await invite.click();
     await page.getByText(/All-device invite created/).waitFor();
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ familyScope: scope, purpose: "voiceprint_peer_match", requesterDid });
+    expect(requests[0]).toMatchObject({ familyScope: scope, purpose: "voiceprint_peer_match", requesterDid, recipientName: "Alice Chen" });
     expect(await toggle.isChecked()).toBe(false);
     approved = true;
     await refresh.click();
     await page.getByText(/Revoking all-device access/).waitFor();
-    expect(await page.getByText("Alice Chen", { exact: true }).count()).toBe(1);
-    await page.getByLabel("Name in your notes").fill("Bob Stone");
-    await page.getByRole("button", { name: "Save name" }).click();
     await page.getByText("Bob Stone", { exact: true }).waitFor();
+    expect(await page.getByText("Alice Chen", { exact: true }).count()).toBe(0);
     canInvite = false;
     await refresh.click();
     await page.getByText("Bob Stone", { exact: true }).waitFor();
@@ -145,6 +148,7 @@ test("One settings: connect, request explicit re-consent, discover without a pen
     other.setDefaultTimeout(8_000);
     await Promise.all([page.reload(), other.goto(app)]);
     await Promise.all([disconnect.waitFor(), other.getByRole("button", { name: /Disconnect voiceprints/ }).waitFor()]);
+    await other.getByText("Bob Stone", { exact: true }).waitFor();
     expect(duplicate).toBe(false);
     expect(rotation).toBe(3);
     await page.reload();
