@@ -45,7 +45,7 @@ test("closing a decision as answered elsewhere keeps its lineage, only while the
     const base = revision("ask", rev, [], { answered });
     return { ...base, state: { ...base.state, card: { ...base.state.card, kind: "decision", choices: [{ id: "yes", label: "Yes" }], ...over } } };
   };
-  const reported = { state: "resolved", reason: "r", reportedAnswer: { where: "Agent Civ", choiceId: "yes" } };
+  const reported = { state: "resolved", reason: "r", reportedAnswer: { where: "Day Planner", choiceId: "yes" } };
   const closed = { needsResponse: false, payload: { replies: [], resolution: reported } };
   const first = withCard(1, {}, true);
   const same = withCard(2, closed);

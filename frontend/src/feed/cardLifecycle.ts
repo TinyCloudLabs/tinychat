@@ -60,7 +60,7 @@ export function resolutionOf(card: Pick<FeedCard, "payload">): Resolution | unde
 
 export const RESOLUTION_WORD: Record<ResolutionState, string> = { resolved: "Resolved", expired: "Expired", superseded: "Superseded" };
 
-/** The most characters of a reported place ("Agent Civ"). */
+/** The most characters of a reported place ("Day Planner"). */
 const WHERE_MAX = 40;
 /** Quotation marks, and signs that look like them. */
 const QUOTE_MARKS = /[\p{Quotation_Mark}`´ʹ-ʽ˝ˮ״′-‷⁗❛-❠〃🙶-🙸]+/gu;

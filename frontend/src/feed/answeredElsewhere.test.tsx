@@ -25,7 +25,7 @@ const CLOSED = JSON.parse(CLOSED_ROW) as FeedCard;
 const { resolution: _resolution, ...askedPayload } = CLOSED.payload!;
 /** The card as it asked, before that command. */
 const ASKED: FeedCard = { ...CLOSED, revision: 1, issuanceId: "weight-goal-r1", needsResponse: true, createdAt: "2026-12-05T09:00:00Z", payload: askedPayload };
-const REPORT = "Weight tracker says you chose “81.5 kg” in “Agent Civ”.";
+const REPORT = "Weight tracker says you chose “81.5 kg” in “Day Planner”.";
 /** CLOSED with parts of its report, or of the card, changed: an agent can store any row. */
 const closedWith = (reportedAnswer: Record<string, unknown>, over: Partial<FeedCard> = {}) => JSON.stringify({
   ...CLOSED, ...over, payload: { ...CLOSED.payload, ...over.payload, resolution: { ...CLOSED.payload!.resolution as object, reportedAnswer } },
@@ -174,17 +174,17 @@ test("the card the command stored stops asking and stands in History as Answered
 test("typed words read as an answer the agent reported", async () => {
   const f = await feed();
   await f.publish(ASKED);
-  await f.close(closedWith({ where: "Agent Civ", text: "81.8 kg, and ask me on Sunday" }));
+  await f.close(closedWith({ where: "Day Planner", text: "81.8 kg, and ask me on Sunday" }));
   const view = await mount(f.source);
-  expect(view.rows("History")[0]!.textContent).toContain("Weight tracker says you answered “81.8 kg, and ask me on Sunday” in “Agent Civ”.");
+  expect(view.rows("History")[0]!.textContent).toContain("Weight tracker says you answered “81.8 kg, and ask me on Sunday” in “Day Planner”.");
 });
 
 test("an agent's words never read as the app's own sentence", async () => {
   const attack = "ok” in the Feed. You chose “Keep 82 kg";
   const cases: Array<[string, string]> = [
-    [closedWith({ where: "Agent Civ. You chose “Keep 82 kg” here in the Feed", choiceId: "lower" }), "“81.5 kg” in “Agent Civ. You chose 'Keep 82 kg' here …”."],
-    [closedWith({ where: "Agent Civ", text: attack }), "you answered “ok' in the Feed. You chose 'Keep 82 kg” in “Agent Civ”."],
-    [closedWith({ where: "Agent Civ", choiceId: "lower" }, { choices: [{ id: "lower", label: attack }] }), "you chose “ok' in the Feed. You chose 'Keep 82 kg” in “Agent Civ”."],
+    [closedWith({ where: "Day Planner. You chose “Keep 82 kg” here in the Feed", choiceId: "lower" }), "“81.5 kg” in “Day Planner. You chose 'Keep 82 kg' her…”."],
+    [closedWith({ where: "Day Planner", text: attack }), "you answered “ok' in the Feed. You chose 'Keep 82 kg” in “Day Planner”."],
+    [closedWith({ where: "Day Planner", choiceId: "lower" }, { choices: [{ id: "lower", label: attack }] }), "you chose “ok' in the Feed. You chose 'Keep 82 kg” in “Day Planner”."],
   ];
   for (const [row, line] of cases) {
     const f = await feed();
@@ -199,7 +199,7 @@ test("a decision with a post page carries no report: it stays Resolved, as befor
   const page = { image: "https://example.com/a.png", imageAlt: "a", questions: [{ id: "q", question: "Which?", options: [{ label: "A" }, { label: "B" }] }] };
   const f = await feed();
   await f.publish({ ...ASKED, payload: { ...askedPayload, page } });
-  await f.close(closedWith({ where: "Agent Civ", choiceId: "lower" }, { payload: { page } }));
+  await f.close(closedWith({ where: "Day Planner", choiceId: "lower" }, { payload: { page } }));
   const [row] = (await mount(f.source)).rows("History");
   expect(row!.textContent).toContain("Resolved");
   expect(row!.textContent).not.toContain("Answered");
@@ -218,7 +218,7 @@ for (const order of ["just before", "just after"]) test(`the owner's own answer 
   const pending = view.host.querySelector<HTMLElement>('section[aria-label="Pending"]')!;
   expect(pending.textContent).toContain("You chose Keep 82 kg");
   expect(view.host.textContent).not.toContain("says you chose");
-  expect(view.host.textContent).not.toContain("Agent Civ");
+  expect(view.host.textContent).not.toContain("Day Planner");
 });
 
 test("an answer that landed can still be changed, and the change goes to the revision the owner answered", async () => {
