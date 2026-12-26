@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.37.4",
+    "@tinychat/frontend": "0.37.4"
+  },
+  "changesets": [
+    ".changeset/pre/openkey-approval-until-ok.md"
+  ]
+}
