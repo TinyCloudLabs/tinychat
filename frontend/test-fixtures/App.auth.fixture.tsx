@@ -272,8 +272,19 @@ async function remount(platform: AppPlatform) {
   await settle();
   await waitFor(bootSettled);
 }
+function findButton(label: string) {
+  return [...document.body.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label);
+}
+async function waitForSignIn() {
+  const timeoutMs = 2_000;
+  const ready = () => findButton("Sign in")?.disabled === false;
+  await waitFor(ready, timeoutMs);
+  if (!ready()) {
+    throw new Error(`Timed out after ${timeoutMs} ms waiting for an enabled "Sign in" button; DOM=${document.body.innerHTML}`);
+  }
+}
 async function click(label: string) {
-  const button = [...document.body.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label);
+  const button = findButton(label);
   expect(button, `missing ${label}; DOM=${document.body.innerHTML}`).toBeTruthy();
   await act(async () => { button!.click(); await tick(); });
 }
@@ -349,9 +360,9 @@ test("browser sign-in mounts the workspace; committed A sign-out clears storage 
   signOutStarted = started;
   releaseSignOut = () => {};
   await click("Test sign out");
+  await waitForSignIn();
   await startedPromise;
   expect(Boolean(host!.querySelector('[data-testid="authenticated-workspace"]'))).toBe(false);
-  expect(host!.textContent).toContain("Sign in");
   await act(async () => { releaseSignOut?.(); releaseSignOut = null; await tick(); await tick(); });
   await settle();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
@@ -367,7 +378,7 @@ test("browser sign-in mounts the workspace; committed A sign-out clears storage 
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
   expect(host!.textContent).not.toContain("Storage full");
   await click("Test sign out");
-  await settle();
+  await waitForSignIn();
   loginAddress = "0x00000000000000000000000000000000000000a1";
   await click("Sign in");
   await settle();
@@ -438,11 +449,10 @@ test("web sign-out clears SDK and app sessions before a hung OpenKey confirmatio
   signOutStarted = started;
   releaseSignOut = () => {};
   await click("Test sign out");
+  await waitForSignIn();
   await startedPromise;
-  await settle();
 
   expect(Boolean(host!.querySelector('[data-testid="authenticated-workspace"]'))).toBe(false);
-  expect(host!.textContent).toContain("Sign in");
   expect(window.localStorage.getItem(`tinycloud:session:${address}`)).toBeNull();
   expect(window.localStorage.getItem(`tinycloud:session:runtime-grants:${address}`)).toBeNull();
   expect(window.localStorage.getItem("tinycloud:session:active-address")).toBeNull();
@@ -457,8 +467,8 @@ test("web sign-out clears SDK and app sessions before a hung OpenKey confirmatio
 
   await act(async () => { releaseSignOut?.(); releaseSignOut = null; await tick(); });
   await remount("web");
+  await waitForSignIn();
   expect(Boolean(host!.querySelector('[data-testid="authenticated-workspace"]'))).toBe(false);
-  expect(host!.textContent).toContain("Sign in");
 });
 test("TC-2883 a production sign-out with binding paused erases the copy this client never bound, and warns when that fails", async () => {
   await mount("web");
@@ -470,9 +480,8 @@ test("TC-2883 a production sign-out with binding paused erases the copy this cli
   removeCopyOutcome = new Promise((resolve) => { failRemoval = () => resolve({ status: "failed", code: "DELETE_BLOCKED" }); });
   bindPaused = true; // a production build
   await click("Test sign out");
-  await settle();
+  await waitForSignIn();
   expect(removeCopyCalls).toHaveLength(1);
-  expect(host!.textContent).toContain("Sign in");
   expect(host!.textContent).not.toContain(REPLICA_PURGE_FAILED_WARNING);
   await act(async () => { failRemoval(); await tick(); });
   await settle();
@@ -485,7 +494,7 @@ test("TC-2883 with binding not paused (dev builds), sign-out leaves an unbound c
   await settle();
   window.localStorage.setItem(REPLICATION_COPY_KEY, `did:pkh:eip155:1:${loginAddress}`);
   await click("Test sign out");
-  await settle();
+  await waitForSignIn();
   expect(removeCopyCalls).toHaveLength(0);
 });
 
@@ -526,9 +535,8 @@ test("a restore finishing after local sign-out cannot restore the session", asyn
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
 
   await act(async () => { releaseRestore?.(); releaseRestore = null; await tick(); await tick(); });
-  await settle();
+  await waitForSignIn();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
-  expect(host!.textContent).toContain("Sign in");
   expect(cleanedClients).toBe(1);
 });
 
@@ -564,7 +572,7 @@ test("TC-2785 sign-out offers keep, delete and cancel and retains local-only not
   await settle();
   await waitForPendingVoiceNoteDialog();
   await click("Keep & sign out");
-  await settle();
+  await waitForSignIn();
   expect(deletedVoiceNoteIds).toEqual([]);
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
   expect(window.localStorage.getItem(`tinycloud:session:${address}`)).toBeNull();
@@ -687,7 +695,7 @@ test("sign-out recovery copy distinguishes a local-clear failure from an unfinis
 
   lastTcw!.signOut = async () => { throw new Error("SDK cleanup failed"); };
   await click("Test sign out");
-  await settle();
+  await waitForSignIn();
   expect(host!.textContent)
     .toContain("You're signed out of TinyCloud One, but this device didn't finish clearing your session. Sign in again, then sign out.");
 
@@ -729,7 +737,7 @@ test("a delayed SDK session write after a hung sign-out cannot restore across re
   });
 
   await click("Test sign out");
-  await settle();
+  await waitForSignIn();
   expect(window.localStorage.getItem("xyz.tinycloud.tinychat:signout-pending")).not.toBeNull();
   expect(window.localStorage.getItem(`tinycloud:session:${address}`)).toBeNull();
 
@@ -745,6 +753,7 @@ test("a delayed SDK session write after a hung sign-out cannot restore across re
 
   expect(window.localStorage.getItem("xyz.tinycloud.tinychat:session")).toBeNull();
   await remount("web");
+  await waitForSignIn();
   expect(restoreCalls).toBe(restoresBeforeSignOut);
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
   expect(window.localStorage.getItem(`tinycloud:session:${address}`)).toBeNull();
@@ -754,6 +763,7 @@ test("a delayed SDK session write after a hung sign-out cannot restore across re
   releaseLateWrite();
   await lateWrite;
   await remount("web");
+  await waitForSignIn();
   expect(restoreCalls).toBe(restoresBeforeSignOut);
   expect(window.localStorage.getItem("xyz.tinycloud.tinychat:session")).toBeNull();
   expect(window.localStorage.getItem(`tinycloud:session:${address}`)).toBeNull();
@@ -853,7 +863,7 @@ test("a restart that finds a sign-out still pending clears the owner's held answ
   storage.setItem(`tinycloud:session:${address}`, "sdk session");
   storage.setItem("xyz.tinycloud.tinychat:signout-pending", `restart-token|${address}`);
   await mount("web");
-  await settle();
+  await waitForSignIn();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
   for (const key of answers) expect(storage.getItem(key)).toBeNull();
 });
