@@ -13,6 +13,7 @@ import { isCourierPublisher, safeUrl } from "./feedData";
 import { homeFeedKey } from "./feedIdentity";
 import type { HomeFeedEntry, HomeFeedOwnerEvent, HomeFeedSource } from "./feedStoreTypes";
 import { HomeCardThread } from "./HomeCardThread";
+import type { OpenKeySaved, PrepareOpenKeyDone } from "./OpenKeyDone";
 import { useHistoryEntry } from "./visitReads";
 import { HistoryTimeline, cardRatingHistoryItems, historyFromEntry, joinHistory, type HistoryItem } from "./HistoryTimeline";
 import { useCardRatingSlots } from "./CardRatingBar";
@@ -132,6 +133,7 @@ interface Props {
   extra?: ReactNode;
   ratingResponses?: readonly FeedResponse[];
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
+  prepareOpenKeyDone?: PrepareOpenKeyDone;
   onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
   onOwnerSaved: () => void;
   /** After Ask me later: the card has gone until `until`; the page says when it comes back, with Undo. */
@@ -360,12 +362,13 @@ export function SitrepCard(props: Props) {
    * only to the owner-approved destinations (unresolved recipients are held privately);
    * without one it goes to the publishing agent.
    */
-  async function messageAgent(value: string) {
+  async function messageAgent(value: string, onPrivate?: (notice: string) => void) {
     if (route) {
       if (!routeReady || unresolved.length) await holdNote(value);
       if (routeReady) await sendThread(value, undefined, true);
       heldPending.current = undefined;
-      if (routeReady && unresolved.length) setNotice(`Sent to ${destinations.map((recipient) => recipient.legacyName).join(" / ")}. ${unresolved.join(" / ")}: kept private, not sent.`);
+      if (routeReady && unresolved.length) (onPrivate ?? setNotice)(`Sent to ${destinations.map((recipient) => recipient.legacyName).join(" / ")}. ${unresolved.join(" / ")}: kept private, not sent.`);
+      else if (!routeReady) onPrivate?.(`${unresolved.join(" / ") || ownerLabel}: kept private, not sent.`);
     } else await sendThread(value);
   }
   const graph = depGraph(records);
@@ -437,8 +440,15 @@ export function SitrepCard(props: Props) {
   // officer who posted the card (the connection's name only when the card names none).
   // The conversation keeps its own closed box ("Leave a comment for …") above the foot, as on the lab's cards.
   const commentTo = closed || locked ? undefined : destinations.length ? names(destinations.map((recipient) => recipient.legacyName)) : route ? names(unresolved.length ? unresolved : [ownerLabel]) : record.from || agent;
+  const commentDraft = useRef("");
+  const sendComment = (value: string) => perform(() => messageAgent(value));
+  const prepareDone = props.prepareOpenKeyDone && (() => props.prepareOpenKeyDone?.(commentDraft.current, async (value) => {
+    let notice: string | undefined;
+    const saved = await perform(() => messageAgent(value, (message) => { notice = message; }));
+    return saved ? notice ?? true : false;
+  }));
   const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
-    onSend={(value) => perform(() => messageAgent(value))} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
+    draft={prepareDone ? commentDraft : undefined} onSend={sendComment} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
   // A non-option action counting down, with "Undo · N"; it stands where the card's controls were. An option's own
   // countdown (`chosen`) shows in its row instead.
   // An ask's "Drop this card" says what is happening while it waits, with the same Undo as a comment's (Monica).
@@ -548,7 +558,7 @@ export function SitrepCard(props: Props) {
       })}</section>)}
     </>}
 
-    {record.kind === "approval" && <><TypedAnswerStatus entry={entry} owner={owner} answer={projection.answer} record={record} /><ApprovalActions entry={entry} approval={record} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} inactive={projection.attention === "not-needed"} /></>}
+    {record.kind === "approval" && <><TypedAnswerStatus entry={entry} owner={owner} answer={projection.answer} record={record} /><ApprovalActions entry={entry} approval={record} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} inactive={projection.attention === "not-needed"} prepareDone={prepareDone} /></>}
     {record.kind === "task" && <div className="mt-3.5 space-y-2">
       <fieldset disabled={busy || closed || locked || isExpired || !entry.state.card.needsResponse}><legend className="sr-only">{entry.state.card.needsResponse ? "Your steps (private)" : "Steps"}</legend>
         {record.steps.map((step) => <label key={step.id} className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5 accent-foreground" checked={!!state?.steps[step.id]} onChange={(event) => { const checked = event.currentTarget.checked; void perform(() => savePrivate({ steps: { [step.id]: checked ? new Date().toISOString() : null } }, `tick:${step.id}:${checked}`)); }} /><span className={state?.steps[step.id] ? "text-muted-foreground line-through" : ""}>{step.text}</span></label>)}
@@ -653,7 +663,7 @@ export function SitrepCard(props: Props) {
 const APPROVAL_EXPIRED = "This approval expired before it was sent. Nothing was sent.";
 const APPROVAL_CLOSED = "This approval closed before it was sent. Nothing was sent.";
 
-function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, source, owner: contextOwner, now, stale = false, expired: expiredProp = false, onSaved, onOwnerSaved, onNavigate, showStatus = false, inactive = false }: { entry: HomeFeedEntry; approval: Approval; source: HomeFeedSource; owner: SitrepOwnerData; now: number; stale?: boolean; expired?: boolean; onSaved: Props["onSaved"]; onOwnerSaved: Props["onOwnerSaved"]; onNavigate: Props["onNavigate"]; showStatus?: boolean; inactive?: boolean }) {
+function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, source, owner: contextOwner, now, stale = false, expired: expiredProp = false, onSaved, onOwnerSaved, onNavigate, showStatus = false, inactive = false, prepareDone }: { entry: HomeFeedEntry; approval: Approval; source: HomeFeedSource; owner: SitrepOwnerData; now: number; stale?: boolean; expired?: boolean; onSaved: Props["onSaved"]; onOwnerSaved: Props["onOwnerSaved"]; onNavigate: Props["onNavigate"]; showStatus?: boolean; inactive?: boolean; prepareDone?: () => OpenKeySaved | undefined }) {
   const [binding, setBinding] = useState(() => ({ entry: incomingEntry, approval: incomingApproval }));
   const { entry, approval } = binding;
   const codeInputId = useId();
@@ -765,9 +775,10 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
     setPendingAction(kind);
     const issuedAt = approval.issuedAt;
     // The latest render's `submit` runs when the window ends, so it sees what changed while it waited.
-    countdown.start(label, () => { setSending(true); void submitLatest.current(issuedAt, kind).then((written) => { setSending(false); if (written) wait?.sent(); }); });
+    const done = kind === "reissue" || expiredAt(Date.now()) ? undefined : prepareDone?.();
+    countdown.start(label, () => { setSending(true); void submitLatest.current(issuedAt, kind, undefined, done).then((written) => { setSending(false); if (written) wait?.sent(); }); });
   }
-  async function submit(issuedAt: string, kind: "code" | "done" | "decline" | "reissue", codeOverride?: string) {
+  async function submit(issuedAt: string, kind: "code" | "done" | "decline" | "reissue", codeOverride?: string, done?: OpenKeySaved) {
     // The undo window has ended. A request that expired, closed or was re-issued meanwhile is not written; the card says so.
     const needsLiveLink = kind === "code" || kind === "done";
     if (needsLiveLink && expiredAt(Date.now())) { setPendingAction(null); setNotSent(APPROVAL_EXPIRED); return; }
@@ -796,6 +807,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
       const { header, payload } = draft;
       const result = await retryAfterHide(() => source.saveResponse(entry, header, payload, { hold: true }), () => !!source.holdsAnswer?.(entry, header.responseId));
       pending.current = undefined; if (kind === "code") setCode(""); onSaved(entry, result); onOwnerSaved();
+      done?.(kind === "decline", codeText, expiredAt(Date.now()));
       return true;
     } catch { if (draft) setFailedId(draft.header.responseId); else setError("Couldn't send that. Try again."); }
     finally { setBusy(false); setPendingAction(null); }
@@ -820,9 +832,10 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
     engagedOnce.current = true;
     setError(undefined); setFailedId(undefined); setNotSent(undefined);
     setPendingAction(kind);
+    const done = expiredAt(Date.now()) ? undefined : prepareDone?.();
     wait?.begin();
     setSending(true);
-    const written = await submitLatest.current(approval.issuedAt, kind, codeOverride);
+    const written = await submitLatest.current(approval.issuedAt, kind, codeOverride, done);
     setSending(false);
     if (written) wait?.sent();
   }

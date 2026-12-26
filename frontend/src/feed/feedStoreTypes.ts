@@ -98,7 +98,7 @@ export interface HeldAnswerOutcome {
   choiceLabel?: string;
   /** The words the owner wrote, for an answer in words: what "Not sent" shows so they can say it again. */
   text?: string;
-  /** "disconnected": the agent's name on the card, so the notice can say who it was for. */
+  /** Agent name for a disconnected notice or a replayed final approval confirmation. */
   agent?: string;
   /** "replaced": the answered revision, which stays on screen with the refusal until the owner moves on. */
   answered?: HomeFeedEntry;
