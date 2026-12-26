@@ -8,7 +8,7 @@
 // the box. A comment, and a "Send again", waits out the answers' undo window (usePendingSend, so a view change or
 // pagehide sends it at once): it shows at once as your bubble with "Sending in 5s · Undo" under it, and Undo takes it
 // back into the box.
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ArrowUpIcon } from "lucide-react";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import type { HomeFeedEntry } from "./feedStoreTypes";
@@ -238,7 +238,7 @@ type Outgoing = { key: string; text: string; resend?: ConversationLine; state: "
  * issuance arrived meanwhile) refuses instead. `visible` false (a collapsed card) hides the thread but never a
  * comment on its way out or an open box.
  */
-export function CardConversation({ lines, to, reason, disabled = false, stale = false, visible = true, onSend, onResend, composer, seenAt, highlightedReplyKey }: {
+export function CardConversation({ lines, to, reason, disabled = false, stale = false, visible = true, onSend, onResend, composer, draft, seenAt, highlightedReplyKey }: {
   lines: readonly ConversationLine[];
   to?: string;
   reason?: string;
@@ -249,6 +249,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   onResend?: (line: ConversationLine) => Promise<boolean>;
   /** An update's comment box opens from "Comment" in the card's foot, not from a closed box here. */
   composer?: { open: boolean; onOpenChange: (open: boolean) => void };
+  draft?: RefObject<string>;
   seenAt?: string;
   highlightedReplyKey?: string | null;
 }) {
@@ -256,6 +257,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   const open = composer ? composer.open : ownOpen;
   const setOpen = composer ? composer.onOpenChange : setOwnOpen;
   const [text, setText] = useState("");
+  if (draft) draft.current = text;
   const [expandedEarlier, setExpandedEarlier] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   // The comment whose replies are open on their own.

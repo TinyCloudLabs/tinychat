@@ -19,6 +19,7 @@ import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource
 import type { FeedCardLink } from "./feedCardLink";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
 import { DROP_LABEL, SitrepCard } from "./SitrepCard";
+import { NextDecisionSwitch, OpenKeyDone, type OpenKeyDoneData } from "./OpenKeyDone";
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
@@ -1092,6 +1093,26 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const waitingKeysRef = useRef(new Set<string>());
   const waitSeqRef = useRef(new Map<string, number>());
   const frontLiftedRef = useRef<string | null>(null);
+  const approvalAttempt = useRef<{ key: string; entryKey: string; defer: boolean; shown: boolean } | null>(null);
+  const [approvalDone, setApprovalDone] = useState<(OpenKeyDoneData & { source: HomeFeedSource; entryKey: string; key: string; following?: string }) | null>(null);
+  const [resumeApprovalAdvance, setResumeApprovalAdvance] = useState<(() => boolean) | null>(null);
+  useEffect(() => {
+    if (!resumeApprovalAdvance) return;
+    let frame = 0;
+    const wake = () => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (resumeApprovalAdvance()) setResumeApprovalAdvance(null);
+      });
+    };
+    const observer = new MutationObserver(wake);
+    observer.observe(document.body, { subtree: true, childList: true, attributeFilter: ["inert", "hidden", "aria-hidden", "data-state", "open"] });
+    const listeners = new AbortController();
+    window.addEventListener("focus", wake, { signal: listeners.signal });
+    for (const event of ["focusin", "focusout", "visibilitychange"]) document.addEventListener(event, wake, { signal: listeners.signal });
+    wake();
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); listeners.abort(); };
+  }, [resumeApprovalAdvance]);
   const optionPickersRef = useRef(new Map<string, (index: number, immediate: boolean) => boolean>());
   const autoAdvanceRef = useRef<{
     lift: boolean;
@@ -1113,6 +1134,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   // "Sent to <agent>" lines, each shown for a moment once an answer's held write has landed.
   const [sentTo, setSentTo] = useState<readonly { id: number; agent: string }[]>([]);
   const sentId = useRef(0);
+  const announceSent = useCallback((agent: string) => {
+    const id = ++sentId.current;
+    setSentTo((current) => [...current, { id, agent }]);
+    window.setTimeout(() => setSentTo((current) => current.filter((line) => line.id !== id)), SENT_NOTE_MS);
+  }, []);
   // On a phone, in the Compact list, one card is open at a time: opening a card folds the one that was open. A card whose
   // answer is still counting stays open (out of sight, mounted) so its wait can still be refused or sent. Desktop (a card
   // over the stream) and the Expanded and Cards views keep every card the owner opened.
@@ -1130,12 +1156,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       ? new Set([...current].filter((other) => { const lin = slotLineage(other); return counting.has(lin) || waitingKeysRef.current.has(lin); }).concat(key))
       : new Set(current).add(key);
   };
-  const waitControllers = useRef(new Map<string, CardWait & { agent: string }>());
+  const waitControllers = useRef(new Map<string, CardWait & { agent: string; advance: (following?: string) => boolean }>());
   /** A card's line to the feed, the same object for the card's life. `agent` is the card's verified author, as its row names it. */
   function waitFor(key: string, agent: string): CardWait {
     const existing = waitControllers.current.get(key);
     if (existing) { existing.agent = agent; return existing; }
-    const controller: CardWait & { agent: string } = {
+    const controller: CardWait & { agent: string; advance: (following?: string) => boolean } = {
       agent,
       report: (wait) => {
         if (wait) {
@@ -1158,16 +1184,23 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         waitingKeysRef.current.add(key);
         waitSeqRef.current.set(key, ++pillSeqRef.current);
         const ctx = autoAdvanceRef.current;
-        if (!ctx.lift || !ctx.enabled || ctx.liftedShownKey !== key) return;
-        const currentIndex = ctx.needsEntries.findIndex((candidate) => ctx.lineageOf(candidate) === key);
-        const orderedCandidates = currentIndex >= 0
-          ? [...ctx.needsEntries.slice(currentIndex + 1), ...ctx.needsEntries.slice(0, currentIndex)]
-          : [...ctx.needsEntries];
+        const attempt = approvalAttempt.current;
+        if (attempt?.key === key && attempt.defer) { attempt.defer = false; return; }
+        if (ctx.liftedShownKey === key) controller.advance();
+      },
+      advance: (following) => {
+        const ctx = autoAdvanceRef.current;
+        if (!ctx.lift || !ctx.enabled) return false;
+        const preferred = following ? ctx.needsEntries.findIndex((candidate) => ctx.lineageOf(candidate) === following) : -1;
+        const offset = preferred >= 0 ? preferred : ctx.needsEntries.findIndex((candidate) => ctx.lineageOf(candidate) === key) + 1;
+        const orderedCandidates = offset ? [...ctx.needsEntries.slice(offset), ...ctx.needsEntries.slice(0, offset)] : ctx.needsEntries;
         const nextEntry = orderedCandidates.find((candidate) => {
           const candidateKey = ctx.lineageOf(candidate);
           return candidateKey !== key && !waitingKeysRef.current.has(candidateKey) && !ctx.hidden(candidateKey);
         });
-        if (nextEntry) ctx.openNext(nextEntry);
+        if (!nextEntry) return false;
+        ctx.openNext(nextEntry);
+        return true;
       },
       sent: () => {
         // Sent and answered: it folds back to a row, now in Pending (including any live ::update:: slot).
@@ -1183,9 +1216,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           }
           return changed ? next : current;
         });
-        const id = ++sentId.current;
-        setSentTo((current) => [...current, { id, agent: controller.agent }]);
-        window.setTimeout(() => setSentTo((current) => current.filter((line) => line.id !== id)), SENT_NOTE_MS);
+        if (approvalAttempt.current?.key === key && approvalAttempt.current.shown) { approvalAttempt.current = null; return; }
+        announceSent(controller.agent);
       },
       registerOptions: (picker) => {
         if (picker) optionPickersRef.current.set(key, picker);
@@ -1219,6 +1251,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     let transientRetries = 0;
     let retryTimer: number | undefined;
     committed.current.clear();
+    approvalAttempt.current = null;
+    setApprovalDone(null);
     activeRef.current = null;
     slotRef.current = null;
     sessionRef.current = EMPTY_SESSION_ORDER;
@@ -1364,6 +1398,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       void source.flushHeldAnswers().then((outcomes) => {
         if (!alive || !outcomes.length) return;
         const answerOutcomes = outcomes.filter((outcome) => outcome.kind !== "rating");
+        const loadedSnapshot = shownSnapshot.current;
+        let lookup: ReturnType<typeof typedContexts> | undefined;
+        for (const { outcome, agent, sourceId, cardId } of answerOutcomes) {
+          if (outcome !== "sent" || !agent || !loadedSnapshot) continue;
+          const entry = loadedSnapshot.entries.find((item) => item.source.sourceId === sourceId && item.state.card.cardId === cardId && item.currentIssuance !== false);
+          const context = entry && (lookup ??= typedContexts(loadedSnapshot.entries, loadedSnapshot.sitrep, Date.now()))(entry);
+          if (context?.record.kind === "approval" && context.record.approvalType === "openkey" && !context.projection.foldedInto) announceSent(agent);
+        }
         const outcomeKey = (outcome: HeldAnswerOutcome) => JSON.stringify([outcome.sourceId, outcome.cardId]);
         const kept = answerOutcomes.filter((outcome) => outcome.outcome !== "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
         const lost = answerOutcomes.filter((outcome) => outcome.outcome === "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
@@ -1420,7 +1462,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         pendingOwnerRuns = 0;
       }
     };
-  }, [source, startQuietMorph]);
+  }, [source, startQuietMorph, announceSent]);
 
   // Revisions, reply chains and lineage keys per card, indexed once per snapshot (feedLineage.ts). The card being worked
   // on joins only when it is not already one of the snapshot's own entries (indexing the same object twice changes
@@ -2375,6 +2417,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   }, [source, markOwnerActed]);
   /** Every change of what the list shows: answers still counting down are sent now (the owner chose them). */
   function leaveView() {
+    approvalAttempt.current = null;
+    setApprovalDone(null);
     for (const send of [...pendingSends.current]) send();
     setActive(null); setSticky(new Map()); setOpened(new Set()); setAgentPage(null);
   }
@@ -2418,9 +2462,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   }, [outlined]);
   function setFilter(update: () => void) { leaveView(); update(); }
   function engage(entry: HomeFeedEntry, slotId?: string) {
-    if (keyOf(entry) !== activeKey) {
+    const entryKey = keyOf(entry);
+    if (approvalAttempt.current && approvalAttempt.current.entryKey !== entryKey) approvalAttempt.current = null;
+    if (entryKey !== activeKey) {
       const prev = activeRef.current;
-      if (prev && keyOf(prev) !== keyOf(entry) && !waits.has(lineageKey(prev)) && !matching.some((candidate) => keyOf(candidate) === keyOf(prev))) {
+      if (prev && keyOf(prev) !== entryKey && !waits.has(lineageKey(prev)) && !matching.some((candidate) => keyOf(candidate) === keyOf(prev))) {
         markOwnerActed(prev);
       }
       setActive(entry);
@@ -2665,9 +2711,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           );
           queued.onCommitted(result.responseId);
           onSaved(writeTarget, result);
-          const id = ++sentId.current;
-          setSentTo((current) => [...current, { id, agent: queued.author }]);
-          window.setTimeout(() => setSentTo((current) => current.filter((line) => line.id !== id)), SENT_NOTE_MS);
+          announceSent(queued.author);
         } catch (cause) {
           markOwnerActed(queued.entry);
           throw cause;
@@ -2980,6 +3024,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       {context
         ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
           ratingResponses={lineageResponses} onRefused={onRefused} onSaved={onSaved} onRated={onRated} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
+          prepareOpenKeyDone={context.record.kind === "approval" && context.record.approvalType === "openkey" && !context.projection.foldedInto ? (draft, send) => {
+            const attempt = { key, entryKey, defer: true, shown: false };
+            approvalAttempt.current = attempt;
+            const ctx = autoAdvanceRef.current;
+            const nextEntry = ctx.needsEntries[ctx.needsEntries.findIndex((candidate) => ctx.lineageOf(candidate) === key) + 1];
+            const following = nextEntry && ctx.lineageOf(nextEntry);
+            const canTakeFocus = () => document.visibilityState !== "hidden" && document.hasFocus() && !isEditableTarget(document.activeElement)
+              && mainRef.current && !mainRef.current.closest('[inert], [aria-hidden="true"], [hidden]')
+              && !document.querySelector("dialog[open]") && !hasBlockingOverlay();
+            return (declined, code, expired) => {
+              if (approvalAttempt.current !== attempt || currentSource.current !== source) return;
+              const ready = canTakeFocus();
+              if (expired || !ready) {
+                if (ctx.liftedShownKey !== key || !ctx.enabled) return;
+                if (ready) waitControllers.current.get(key)?.advance(following);
+                // The answer is already saved. Only the ordinary next card waits for focus to return.
+                else setResumeApprovalAdvance(() => () => {
+                  if (approvalAttempt.current !== attempt || currentSource.current !== source) return true;
+                  if (!canTakeFocus()) return false;
+                  waitControllers.current.get(key)?.advance(following);
+                  return true;
+                });
+                return;
+              }
+              attempt.shown = true;
+              setApprovalDone({ source, entryKey, key, following, title: entry.state.card.title, from: author.name, via: author.via,
+                permissions: context.record.kind === "approval" ? context.record.permissions : undefined, declined, code, draft, send });
+            };
+          } : undefined}
           onNavigate={(next) => openCard(next)}
           canSnoozeUpdate={openUpdate(entry, retained)}
           {...((source.sendOwnerAction || context.record.kind === "ask") && !isExpired && attention(entry) && !retained ? { close: { kind: "drop" as const, onTap: () => closeCard(entry, "drop") } } : !isExpired && canAcknowledge(entry, retained) ? { close: { kind: "acknowledge" as const, onTap: () => closeCard(entry, "acknowledge") } } : {})} {...(wake ? { extra: wake } : {})} />
@@ -3164,6 +3237,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     },
   };
   const undoWait = (key: string, wait: WaitReport) => {
+    approvalAttempt.current = null;
     waitingKeysRef.current.delete(key);
     waitSeqRef.current.delete(key);
     wait.undo();
@@ -3717,6 +3791,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         </div>}
       </FloatingHeader>
       <SendPills items={pills} />
+      {approvalDone?.source === source && <OpenKeyDone data={approvalDone}
+        blocked={!snapshot?.entries.some((entry) => keyOf(entry) === approvalDone.entryKey && entry.currentIssuance !== false && !agentClosed(entry))}
+        next={lift && remainingNeedsCount > 0 ? { on: autoAdvance, toggle: () => setAutoAdvance((on) => !on) } : undefined}
+        close={(advance) => {
+          setApprovalDone(null);
+          if (!(advance && waitControllers.current.get(approvalDone.key)?.advance(approvalDone.following))) focusCards();
+        }} />}
       <div inert={!!pageEntry || !!liftedShown}>
       <div ref={feedTopRef} tabIndex={-1} className="outline-none" />
       {ask}
@@ -4317,13 +4398,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         {liftedCards.map((entry) => {
           const showAutoAdvance = entry === liftedShown && attention(entry) && remainingNeedsCount > 1;
           const footer = showAutoAdvance ? <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/30 px-5 py-2.5 text-xs text-muted-foreground">
-            <button type="button" role="switch" aria-checked={autoAdvance} onClick={() => setAutoAdvance((on) => !on)}
-              className="inline-flex min-h-8 items-center gap-2 rounded-full px-1 font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <span aria-hidden className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${autoAdvance ? "bg-foreground" : "bg-muted-foreground/30"}`}>
-                <span className={`size-3 rounded-full bg-background transition-transform ${autoAdvance ? "translate-x-3" : "translate-x-0"}`} />
-              </span>
-              <span>Next decision</span>
-            </button>
+            <NextDecisionSwitch on={autoAdvance} toggle={() => setAutoAdvance((on) => !on)} />
             <span className="tabular-nums">{remainingNeedsCount - 1} more</span>
           </div> : undefined;
           return <DesktopCard key={lineageKey(entry)} id={openCardId(lineageKey(entry))} rowKey={keyOf(entry)} label={entry.state.card.title} open={entry === liftedShown} onClose={() => closeLifted(entry)} footer={footer}>{fullCard(entry, false, true)}</DesktopCard>;
