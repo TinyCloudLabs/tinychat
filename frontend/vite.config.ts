@@ -14,6 +14,8 @@ import { deferSdkWasmInitialization, extractInlinedSdkWasm, extractInlinedWorker
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const requireFromApp = createRequire(import.meta.url);
 
+const TITANET_MODEL_SOURCE = "https://github.com/TinyCloudLabs/tinychat-assets/releases/download/titanet-large-v1";
+
 // The desktop app's "Record this call" tile (src/callPrompt): a second page, not a route, so its window never loads the
 // app's entry chunk. The index.html hooks below (preloads, preconnects) are not for it.
 const CALL_PROMPT_PAGE = "call-prompt.html";
@@ -166,20 +168,27 @@ export default defineConfig(({ command, mode }) => {
   // Vite externalizes Node builtins in the browser, which silently broke the
   // GPU cert-chain check and an on-chain quote encoding. Polyfill the globals.
   plugins: [
-    // The enrollment origin does not allow browser CORS. Publish only verified, same-origin
-    // parts on enabled builds; keep each part below Pages' per-file limit.
+    // Serve verified model parts from the app's origin on enabled builds.
+    // Keep each part below Pages' per-file limit.
     voiceprints && {
       name: "tinychat-titanet-model",
       apply: "build",
       async generateBundle() {
         const digest = createHash("sha256");
         for (let i = 0; i < 4; i++) {
-          const fileName = `models/titanet-large.onnx.part${i}`;
-          const response = await fetch(`https://voiceprints.tinycloud.xyz/${fileName}`);
-          if (!response.ok) throw new Error(`${fileName}: HTTP ${response.status}`);
-          const source = new Uint8Array(await response.arrayBuffer());
+          const partName = `titanet-large.onnx.part${i}`;
+          const url = `${TITANET_MODEL_SOURCE}/${partName}`;
+          let bytes: ArrayBuffer;
+          try {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            bytes = await response.arrayBuffer();
+          } catch (cause) {
+            throw new Error(`Failed to download TitaNet model part from ${url}: ${String(cause)}`, { cause });
+          }
+          const source = new Uint8Array(bytes);
           digest.update(source);
-          this.emitFile({ type: "asset", fileName, source });
+          this.emitFile({ type: "asset", fileName: `models/${partName}`, source });
         }
         if (digest.digest("hex") !== "d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77") {
           throw new Error("TitaNet model checksum mismatch");
@@ -409,12 +418,14 @@ export default defineConfig(({ command, mode }) => {
     port: 5186,
     proxy: voiceprints ? {
       "^/models/titanet-large\\.onnx\\.part[0-3]$": {
-        target: "https://voiceprints.tinycloud.xyz",
+        target: TITANET_MODEL_SOURCE,
         changeOrigin: true,
-        configure: (proxy) => proxy.on("proxyReq", (request) => {
-          request.removeHeader("cookie");
-          request.removeHeader("authorization");
-        }),
+        followRedirects: true,
+        rewrite: (url) => url.slice("/models".length),
+        bypass: (request) => {
+          delete request.headers.cookie;
+          delete request.headers.authorization;
+        },
       },
     } : undefined,
     allowedHosts: true,

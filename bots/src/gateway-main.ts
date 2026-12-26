@@ -102,14 +102,17 @@ if (feedOwners.size && aci && backendCallSecret) {
   try { feedPosts = await startFeedPosts(dirname(cfg.budgetFile), feedOwners); }
   catch { console.error(JSON.stringify({ gateway: "feed_posts", outcome: "unavailable" })); }
 }
+const mcpEventsEnabled = process.env.BOTS_MCP_EVENTS_ENABLED === "true";
 let mcpEvents: McpEventsGateway | undefined;
-try {
-  mcpEvents = await startMcpEventsGateway({
-    root: dirname(cfg.budgetFile),
-    webhookBaseUrl: process.env.BOTS_MCP_WEBHOOK_BASE_URL,
-  });
-} catch {
-  console.error(JSON.stringify({ gateway: "mcp_events", outcome: "unavailable" }));
+if (mcpEventsEnabled) {
+  try {
+    mcpEvents = await startMcpEventsGateway({
+      root: dirname(cfg.budgetFile),
+      webhookBaseUrl: process.env.BOTS_MCP_WEBHOOK_BASE_URL,
+    });
+  } catch {
+    console.error(JSON.stringify({ gateway: "mcp_events", outcome: "unavailable" }));
+  }
 }
 const { gateway, reads } = startGateway();
 let feedTasks: Awaited<ReturnType<typeof startFeedTasks>> | undefined;
@@ -197,7 +200,7 @@ const control = Bun.serve({
       try { return await courier?.control(req) ?? new Response(null, { status: 404 }); }
       catch { return new Response(null, { status: 503 }); }
     }
-    if (pathname.startsWith("/mcp-events/") || pathname.startsWith("/mcp-events-webhook/")) {
+    if (mcpEventsEnabled && (pathname.startsWith("/mcp-events/") || pathname.startsWith("/mcp-events-webhook/"))) {
       try { return await mcpEvents?.runtime.control(req) ?? new Response(null, { status: 503 }); }
       catch { return new Response(null, { status: 503 }); }
     }

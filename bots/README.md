@@ -127,6 +127,13 @@ access and assignments. Refresh the snapshot by reopening Advanced.
    An older gateway refuses a version 2 owner record, including the owner's Feed jobs.
    Removing the last meeting schedule restores version 1 for any remaining Feed jobs.
 
+## MCP event watching
+
+`BOTS_MCP_EVENTS_ENABLED` defaults to `false`. Set it to `true` for both the private bots
+supervisor and gateway to serve watch tools and routes. Turning it off leaves stored watches
+in place without running them. Account deletion still removes the owner's watch files.
+The regular bots runtime does not run event watches.
+
 ## Courier gateway (TC-4058)
 
 `BOTS_COURIER_ENABLED` must equal `true`; otherwise the gateway starts no Courier intake and its Courier
@@ -587,7 +594,8 @@ call and returns the reply with the value hidden.
     the OpenKey reason and the secret card say so. The methods are saved with the request when it is made, and a
     call may use only those still in the catalog: a later widening never reaches an existing grant, a narrowing
     applies at once. A record saved without them is read-only.
-  - Redirects aren't followed: Main is told where one pointed, with the value hidden.
+  - Redirects aren't followed. Service-supplied reply text, including a redirect target, is shown as outside text
+    for both direct and owner-approved calls.
   - The reply is read whole, up to 1 MiB (anything larger is refused) within 45 s; compressed replies are refused.
   - The value is hidden as written and in base64, base64url, URL-encoded, hex and JSON-escaped forms. This covers
     the body, the content type and the redirect target, and happens before the reply is cut to 100,000 characters.

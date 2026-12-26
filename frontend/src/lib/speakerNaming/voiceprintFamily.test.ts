@@ -10,7 +10,7 @@ import { CALL, CALL_REPLY, namingSpace } from "./namingSpace.fixture";
 import {
   createPeerVoiceprintInvite, discoverVoiceprintPeers, formatVoiceprintShareMessage,
   OpenKeyAuthRequiredError, pollPendingVoiceprintInvites, saveFamilyVoiceprintLabel,
-  saveVoiceprintDelegation, voiceprintDelegationKey, voiceprintPendingInviteKey,
+  saveVoiceprintDelegation, voiceprintDelegationKey, voiceprintEnrollment, voiceprintPendingInviteKey,
 } from "./voiceprintDelegationStore";
 import { voiceprintFamilyEnabled, voiceprintNamingEnabled } from "./voiceprintFeature";
 import { createLiveVoiceprintMatcher } from "./voiceprintLiveMatcher";
@@ -181,6 +181,31 @@ describe("family voiceprint invitations and discovery", () => {
     expect(JSON.parse(values.get(cacheKey)!).grants).toEqual([]);
     values.set(cacheKey, stale);
     expect(await discoverVoiceprintPeers(options)).toEqual({ peers: [], canInvite: false });
+  });
+
+  test("an earlier permission lookup leaves a newer record-again observation in place", async () => {
+    const { tcw, options, replies } = device();
+    const requested = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Response>();
+    const earlier = discoverVoiceprintPeers({ ...options, fetchImpl: (() => {
+      requested.resolve();
+      return pending.promise;
+    }) as typeof fetch });
+    try {
+      await requested.promise;
+      replies.push(Response.json(discovered));
+      const { peers } = await discoverVoiceprintPeers(options);
+      expect(peers.map(({ delegateId }) => delegateId)).toEqual([grant.delegationCid]);
+      voiceprintEnrollment(tcw).begin(grant.delegationCid)(true);
+    } finally {
+      pending.resolve(Response.json({ ...discovered, grants: [] }));
+      expect((await earlier).peers).toEqual([]);
+    }
+
+    replies.push(Response.json(discovered));
+    const { peers } = await discoverVoiceprintPeers(options);
+    expect(peers.map(({ delegateId }) => delegateId)).toEqual([grant.delegationCid]);
+    expect(voiceprintEnrollment(tcw).missing(grant.delegationCid)).toBe(true);
   });
 
   test("rejects unauthenticated, mismatched and malformed discovery before writing KV", async () => {

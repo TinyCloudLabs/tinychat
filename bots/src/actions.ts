@@ -16,7 +16,7 @@ import type { BotLayout } from "./layout";
 import { isBotKey, MAIN_KEY } from "./owner";
 import { SECRET_NAME, WRITE_METHODS, type WriteMethod } from "./secret-catalog";
 import { REQUEST_ID } from "./secret-store";
-import { plainWebText, untrusted } from "./web";
+import { untrusted } from "./web";
 
 export const ACTION_KINDS = ["message_bots", "secret_call"] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
@@ -103,14 +103,20 @@ export function bodyPreviewOf(body: string | undefined): string | undefined {
   return chars.length <= MAX_BODY_PREVIEW_CHARS ? cleaned : `${chars.slice(0, MAX_BODY_PREVIEW_CHARS - 1).join("")}…`;
 }
 
-/** Frames an external HTTP response from an approved secret call: strips wrapper markers, bounds length, and wraps in untrusted(). */
-export function formatSecretCallReply(raw: string): string {
-  const plain = plainWebText(raw);
-  const chars = [...plain];
-  const bounded = chars.length <= MAX_SECRET_REPLY_CHARS
-    ? plain
-    : `${chars.slice(0, MAX_SECRET_REPLY_CHARS).join("")}\n[truncated]`;
-  return untrusted("service response", bounded);
+/** Bounds and frames an approved call's response after the gateway has cleaned its fields. */
+function formatSecretCallReply(text: string): string {
+  if (text.length > MAX_SECRET_REPLY_CHARS) {
+    let count = 0;
+    let end = 0;
+    for (const char of text) {
+      if (count++ === MAX_SECRET_REPLY_CHARS) {
+        text = `${text.slice(0, end)}\n[truncated]`;
+        break;
+      }
+      end += char.length;
+    }
+  }
+  return untrusted("service response", text);
 }
 
 /** Validated template for a mutating call_with_secret awaiting owner confirmation. Never holds a plaintext secret value. */
@@ -482,8 +488,9 @@ export class ActionStore {
     wipeSecretCall(action.secretCall);
     if (action.secretCall) {
       action.secretCall.ok = ok;
-      if (ok && replyText !== undefined) action.secretCall.replyText = formatSecretCallReply(replyText);
-      else delete action.secretCall.replyText;
+      if (replyText === undefined) delete action.secretCall.replyText;
+      // A redirect already carries a framed address, separate from the gateway's own words.
+      else action.secretCall.replyText = ok ? formatSecretCallReply(replyText) : replyText;
     }
   }
 

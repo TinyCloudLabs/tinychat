@@ -23,6 +23,7 @@ import { readsPush } from "./reads";
 import { readSiblingMeeting, type SiblingMeetingTurn } from "./sibling-meetings";
 import { type AccessOffer, parseAccessOffers } from "./access-offers";
 import { syncActions } from "./actions";
+import type { ApprovedSecretCallResult } from "./secret-call";
 import { type GatewayTelemetry, type GatewayTelemetryResult, type LatencySummary, RollingLatency } from "./telemetry";
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
@@ -775,12 +776,13 @@ export class RunscHost implements SandboxLauncher {
   }
 
   /** Executes one owner-approved secret write template through the gateway after spending its binding. */
-  async executeSecretCall(layout: BotLayout, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+  async executeSecretCall(layout: BotLayout, args: Record<string, unknown>): Promise<ApprovedSecretCallResult> {
     const body: unknown = await (await this.#gateway("POST", `/bots/${layout.botId}/secrets/execute`, args)).json();
     if (!isRecord(body) || typeof body.ok !== "boolean" || typeof body.text !== "string") {
       return { ok: false, text: "The write request could not be completed." };
     }
-    return { ok: body.ok, text: body.text };
+    if (body.ok) return { ok: true, text: body.text };
+    return body.redirect === true ? { ok: false, text: body.text, redirect: true } : { ok: false, text: body.text };
   }
 
   async #registerEgress(botId: string, token: string, owner: string, botKey?: string): Promise<void> {

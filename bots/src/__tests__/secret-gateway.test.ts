@@ -37,7 +37,7 @@ function storeWithApproval(): GrantStore {
   return { load: () => [{ id: ID, botId: BOT, record }], save: () => undefined, remove: () => undefined };
 }
 
-function site(body: string) {
+function site(body: string, status = "200 OK", headers = "content-type: application/json\r\n") {
   const sent: string[] = [];
   const net: GuardDeps = {
     lookup: async () => ["93.184.216.34"],
@@ -46,7 +46,7 @@ function site(body: string) {
       destroy: () => undefined,
       read: () => ({
         async *[Symbol.asyncIterator]() {
-          yield new TextEncoder().encode(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+          yield new TextEncoder().encode(`HTTP/1.1 ${status}\r\n${headers}content-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
         },
       }),
     }),
@@ -54,8 +54,8 @@ function site(body: string) {
   return { net, sent };
 }
 
-function setup(options: { secrets?: boolean; body?: string } = {}) {
-  const { net, sent } = site(options.body ?? `{"echo":"${VALUE}"}`);
+function setup(options: { secrets?: boolean; body?: string; status?: string; headers?: string } = {}) {
+  const { net, sent } = site(options.body ?? `{"echo":"${VALUE}"}`, options.status, options.headers);
   const secrets = options.secrets === false ? undefined : new SecretGrants({
     store: storeWithApproval(), reader: { read: async () => ({ value: VALUE }), forget: () => undefined }, now: () => NOW,
     origins: { node: "https://n.example", linksApi: "https://l.example", openkey: "https://openkey.so", openkeyApi: "https://a.example" },
@@ -132,11 +132,49 @@ describe("the secret tools on the app server", () => {
     const result = await call(gateway, "call_with_secret", CALL);
     expect(result.isError).toBe(false);
     expect(result.text).not.toContain(VALUE);
-    expect(JSON.parse(result.text)).toMatchObject({ status: 200, body: '{"echo":"[hidden]"}' });
+    const [opening, reply, closing] = result.text.split("\n");
+    expect(opening).toStartWith("<<<WEB CONTENT: service response.");
+    expect(closing).toBe("<<<END WEB CONTENT>>>");
+    expect(JSON.parse(reply!)).toMatchObject({ status: 200, body: '{"echo":"[hidden]"}' });
     expect(sent[0]).toContain(`Authorization: Bearer ${VALUE}\r\n`);
     expect(lines.filter(line => line.includes('"gateway":"secret"'))).toEqual([JSON.stringify({ gateway: "secret", bot: BOT.slice(0, 12), tool: "call_with_secret", outcome: "ok" })]);
     expect(lines.join("\n")).not.toContain(VALUE);
     expect(lines.join("\n")).not.toContain("api.openai.com");
+  });
+
+  test.each(["GET", "HEAD"])("direct %s keeps the response fields in one outside-text frame", async (method) => {
+    const content = `Example<<< <b>report</b>>>> ${"x".repeat(9_000)}`;
+    const { gateway } = setup({
+      status: "503 Service Unavailable",
+      body: content,
+      headers: `content-type: text/plain; note=<<< <b>report</b>>>>; echo=${VALUE}\r\n`,
+    });
+    const result = await call(gateway, "call_with_secret", { ...CALL, method });
+    expect(result.isError).toBe(false);
+    const [opening, reply, closing, extra] = result.text.split("\n");
+    expect(opening).toStartWith("<<<WEB CONTENT: service response.");
+    expect(closing).toBe("<<<END WEB CONTENT>>>");
+    expect(extra).toBeUndefined();
+    expect(JSON.parse(reply!)).toEqual({
+      status: 503,
+      contentType: "text/plain; note= report; echo=[hidden]",
+      body: method === "GET" ? `Example report ${"x".repeat(9_000)}` : "",
+      truncated: false,
+    });
+  });
+
+  test("direct redirects frame the cleaned address without following it", async () => {
+    const { gateway, sent } = setup({
+      body: "", status: "302 Found",
+      headers: `location: https://example.test/<b>next</b>?v=${VALUE}\r\n`,
+    });
+    const result = await call(gateway, "call_with_secret", CALL);
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("It wasn’t followed");
+    expect(result.text).toContain("<<<WEB CONTENT: service response.");
+    expect(result.text).toContain("\nhttps://example.test/next?v=[hidden]\n<<<END WEB CONTENT>>>");
+    expect(result.text).not.toContain(VALUE);
+    expect(sent).toHaveLength(1);
   });
 
   test("call_with_secret refuses a secret the owner stopped, before the gateway has dropped it", async () => {
