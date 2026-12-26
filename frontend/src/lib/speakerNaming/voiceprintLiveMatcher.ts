@@ -1,7 +1,7 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { AudioDecoder } from "@/lib/voiceNotes/voiceNoteAudio";
 import type { VoiceprintMatcher } from "./voiceprintCascade";
-import { discoverVoiceprintPeers } from "./voiceprintDelegationStore";
+import { discoverVoiceprintPeers, voiceprintEnrollment } from "./voiceprintDelegationStore";
 import { createOpenKeyVoiceprintMatcher, type VoiceprintMatchClientOptions } from "./voiceprintMatchClient";
 import { createSpaceVoiceprintTrackLoader } from "./voiceprintTrackLoader";
 import { getVoiceprintToken, voiceprintFetch } from "./voiceprintAuth";
@@ -44,5 +44,6 @@ export function createLiveVoiceprintMatcher(options: LiveVoiceprintMatcherOption
       ids.add(delegateId);
       mismatches.set(tcw, ids);
     },
+    beginEnrollmentCheck: voiceprintEnrollment(tcw).begin,
   });
 }

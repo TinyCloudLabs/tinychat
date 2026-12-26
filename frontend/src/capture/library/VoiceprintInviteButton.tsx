@@ -1,7 +1,7 @@
 // Library header popover + Settings inline manager for peer voiceprint invites (behind `VITE_BIOMETRICS_VOICEPRINTS=true`).
 // Only client-specific links need the legacy pending/claim flow. Family
 // permissions come directly from OpenKey for the connected account.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   AudioLinesIcon,
   CheckIcon,
@@ -26,6 +26,7 @@ import {
   pollPendingVoiceprintInvites,
   resolveOpenKeyApiOrigin,
   saveFamilyVoiceprintLabel,
+  voiceprintEnrollment,
   type PendingVoiceprintInvite,
   type VoiceprintInvite,
 } from "@/lib/speakerNaming/voiceprintDelegationStore";
@@ -53,6 +54,17 @@ function formatShortDate(iso?: string): string | null {
   } catch {
     return iso.slice(0, 10);
   }
+}
+
+function PeerVoiceprintWarning({ tcw, delegateId }: { tcw: TinyCloudWeb; delegateId: string }) {
+  const enrollment = voiceprintEnrollment(tcw);
+  const missing = useSyncExternalStore(enrollment.subscribe, () => enrollment.missing(delegateId), () => false);
+  if (missing) {
+    return <p className="text-xs text-amber-700 dark:text-amber-400">No voiceprint in use. Ask this person to record their voice again.</p>;
+  }
+  return voiceprintModelMismatch(tcw, delegateId) && (
+    <p className="text-xs text-amber-700">Different speaker model. Ask this peer to enroll again.</p>
+  );
 }
 
 export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }: VoiceprintInviteButtonProps) {
@@ -440,9 +452,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
                         Ask again for all devices
                       </button>
                     )}
-                    {voiceprintModelMismatch(tcw, d.delegateId) && (
-                      <p className="text-xs text-amber-700">Different speaker model. Ask this peer to enroll again.</p>
-                    )}
+                    <PeerVoiceprintWarning tcw={tcw} delegateId={d.delegateId} />
                   </div>
                   {!d.family && (
                     <button

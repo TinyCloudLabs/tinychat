@@ -53,6 +53,9 @@ export function namingSpace() {
     async get(key: string) {
       return values.has(key) ? { ok: true, data: { data: values.get(key) } } : { ok: false, error: { code: "KV_NOT_FOUND", message: "missing" } };
     },
+    async delete(key: string) {
+      return { ok: values.delete(key) };
+    },
     async list({ path }: { path: string }) {
       return { ok: true, data: { keys: [...values.keys()].filter((key) => key.startsWith(path)), truncated: false } };
     },
