@@ -29,6 +29,8 @@ export interface VoiceprintMatchClientOptions {
   ) => Promise<{ tracks: readonly VoiceprintAudioTrack[] }>;
   embed: (pcm: Float32Array, signal: AbortSignal) => Promise<string>;
   onModelMismatch?: (delegateId: string) => void;
+  // Record that a request answered at headers; only a conclusive body updates the line.
+  beginEnrollmentCheck?: (delegateId: string) => (missing?: boolean) => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -60,6 +62,7 @@ export function createOpenKeyVoiceprintMatcher(options: VoiceprintMatchClientOpt
         for (const peer of peers) {
           if (skip.has(peer.delegateId)) continue;
           signal.throwIfAborted();
+          const enrollment = options.beginEnrollmentCheck?.(peer.delegateId);
           const response = await fetcher(endpoint, {
             method: "POST",
             credentials: "omit",
@@ -74,17 +77,24 @@ export function createOpenKeyVoiceprintMatcher(options: VoiceprintMatchClientOpt
               model_id: "nemo-titanet-large",
             }),
           });
+          enrollment?.();
           // A legacy grant or one issued to another OAuth client is hidden as delegation_not_found.
           // A disabled endpoint also returns 404, but must stop this run.
           const missing = response.status === 404 && (await response.json())?.error === "delegation_not_found";
           if (missing || response.status === 403 || response.status === 409 || response.status === 422) {
             if (response.status === 422) options.onModelMismatch?.(peer.delegateId);
             skip.add(peer.delegateId);
+            if (response.status === 409 && enrollment) {
+              void response.json().then((body) => {
+                if (body?.error === "template_not_enrolled") enrollment(true);
+              }, () => undefined);
+            }
             continue;
           }
           if (!response.ok) return results;
           const body = await response.json();
           if (typeof body?.match !== "boolean") return results;
+          enrollment?.(false);
           if (!body.match) continue;
           if (hit) {
             abstainedMerged = true;

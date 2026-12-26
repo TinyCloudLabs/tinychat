@@ -19,6 +19,44 @@ const ACCOUNT_DID = /^did:pkh:eip155:1:0x[0-9a-f]{40}$/i;
 const DELEGATE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const LINK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
+// Client-session observations, scoped to the current lifetime of a permission.
+class VoiceprintEnrollment {
+  private peers = new Map<string, { started: number; answered: number; missing: boolean }>();
+  private listeners = new Set<() => void>();
+
+  missing(id: string) { return this.peers.get(id)?.missing ?? false; }
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  begin = (id: string) => {
+    const peer = this.peers.get(id) ?? { started: 0, answered: 0, missing: false };
+    if (!peer.started) this.peers.set(id, peer);
+    const sequence = ++peer.started;
+    return (missing?: boolean) => {
+      if (this.peers.get(id) !== peer || sequence < peer.answered) return;
+      peer.answered = sequence;
+      if (missing === undefined || missing === peer.missing) return;
+      peer.missing = missing;
+      for (const listener of this.listeners) listener();
+    };
+  };
+
+  remove(id: string) {
+    const wasMissing = this.missing(id);
+    if (this.peers.delete(id) && wasMissing) for (const listener of this.listeners) listener();
+  }
+}
+
+const enrollment = new WeakMap<TinyCloudWeb, VoiceprintEnrollment>();
+
+export function voiceprintEnrollment(tcw: TinyCloudWeb) {
+  let store = enrollment.get(tcw);
+  if (!store) enrollment.set(tcw, store = new VoiceprintEnrollment());
+  return store;
+}
+
 export interface StoredVoiceprintDelegation {
   schema: "tinycloud.tinychat.voiceprint-delegation/v1";
   /** OpenKey delegation CID. Neither the signed grant nor a voiceprint belongs in this space. */
@@ -183,7 +221,7 @@ export async function saveVoiceprintDelegation(
       if (!item.ok) continue;
       const entry = parseStoredEntry(item.data?.data);
       if (entry && entry.ownerDid === record.ownerDid && entry.delegateId !== record.delegateId) {
-        await kvDeleteKey(tcw, key).catch(() => undefined);
+        if (await kvDeleteKey(tcw, key).catch(() => false)) enrollment.get(tcw)?.remove(entry.delegateId);
       }
     }
   }
@@ -204,7 +242,9 @@ async function kvDeleteKey(tcw: TinyCloudWeb, key: string): Promise<boolean> {
 
 export async function deleteVoiceprintDelegation(tcw: TinyCloudWeb, delegateId: string): Promise<boolean> {
   if (!DELEGATE_ID_RE.test(delegateId)) return false;
-  return kvDeleteKey(tcw, voiceprintDelegationKey(delegateId));
+  const deleted = await kvDeleteKey(tcw, voiceprintDelegationKey(delegateId));
+  if (deleted) enrollment.get(tcw)?.remove(delegateId);
+  return deleted;
 }
 
 /**
