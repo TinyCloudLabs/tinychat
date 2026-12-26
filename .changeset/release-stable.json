@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "exo-desktop": "0.37.3",
-    "@tinychat/frontend": "0.37.3"
-  },
-  "changesets": [
-    ".changeset/pre/feed-answered-elsewhere.md"
-  ]
-}
