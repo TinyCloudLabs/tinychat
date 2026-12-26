@@ -11,6 +11,7 @@ import { AgentDetails, AgentMark, agentProfile, PlatformName, type AgentProfile 
 import { answerSummary } from "./AnswerOptions";
 import { answerHandling } from "./AnswerSteps";
 import { plainConversation } from "./CardConversation";
+import { reportedAnswerOf } from "./cardLifecycle";
 import { RULE_ANSWER_TYPE } from "./feedRuleNames";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { ProgressiveTime } from "./ShortTime";
@@ -38,13 +39,14 @@ export interface AgentThread {
   profile?: AgentProfile;
 }
 
-function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, agent: string, revisions: readonly HomeFeedEntry[] = []): AgentLine[] {
+/** `answered`: the entry whose answers are the person's, when that is an earlier revision of `entry`. */
+function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, agent: string, revisions: readonly HomeFeedEntry[] = [], answered = entry): AgentLine[] {
   const card = entry.state.card;
   const lines: AgentLine[] = [{ at: card.createdAt, side: "card", text: card.title, entry }];
-  const answers = entry.responses?.filter((response) => response.kind !== "message") ?? (entry.state.response ? [entry.state.response] : []);
+  const answers = answered.responses?.filter((response) => response.kind !== "message") ?? (answered.state.response ? [answered.state.response] : []);
   // What the agent reported back on an answer: its outcome's message.
   const outcomes = (responses: FeedResponse[]) => responses.flatMap((response) => {
-    const { outcome } = answerHandling(entry, response.responseId);
+    const { outcome } = answerHandling(answered, response.responseId);
     const message = outcome?.detail?.message;
     return outcome ? [{ at: outcome.createdAt, side: "agent" as const, text: typeof message === "string" ? message : outcome.phase === "failed" ? "It could not be done." : "Done.", note: outcome.phase === "failed" ? "Failed" : "Done", entry }] : [];
   });
@@ -77,6 +79,7 @@ export function agentThreads(entries: readonly HomeFeedEntry[], options: {
   needsYou: (entry: HomeFeedEntry) => boolean;
   unread: (entry: HomeFeedEntry) => number;
   revisionsOf?: (entry: HomeFeedEntry) => readonly HomeFeedEntry[];
+  answeredIn?: (entry: HomeFeedEntry) => HomeFeedEntry | undefined;
 }): AgentThread[] {
   const agents = new Map<string, AgentThread>();
   const profiled = new Map<string, string>();
@@ -85,7 +88,9 @@ export function agentThreads(entries: readonly HomeFeedEntry[], options: {
     const author = options.author(entry, context?.record);
     const key = options.key(entry, context?.record);
     const agent = agents.get(key) ?? agents.set(key, { key, ...author, lines: [], needsYou: 0, unread: 0 }).get(key)!;
-    agent.lines.push(...linesOf(entry, context, author.name, options.revisionsOf?.(entry)));
+    // A revision that reports an answer given elsewhere stands for the one it closed, which can hold the person's own answer.
+    const answered = reportedAnswerOf(entry.state.card) ? options.answeredIn?.(entry) : undefined;
+    agent.lines.push(...linesOf(entry, context, author.name, options.revisionsOf?.(entry), answered));
     if (options.needsYou(entry)) agent.needsYou++;
     agent.unread += options.unread(entry);
     const profile = agentProfile(entry.state.card.payload);

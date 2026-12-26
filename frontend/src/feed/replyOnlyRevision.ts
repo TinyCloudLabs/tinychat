@@ -1,4 +1,5 @@
 import type { FeedCard, FeedSource } from "@tinycloud/sdk-services/feed";
+import { reportedAnswerOf } from "./cardLifecycle";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 
 /** A stored revision Home didn't load as an entry: it has no response, message or view of its own. */
@@ -39,4 +40,17 @@ export function isReplyOnlyRevision(previous: HomeFeedEntry, next: HomeFeedEntry
   const { render: _afterRender, ...afterRest } = afterOthers;
   if (firstReply ? canonical(beforeRest) !== canonical(afterRest) : canonical(beforeOthers) !== canonical(afterOthers)) return false;
   return beforeReplies.every((reply, index) => canonical(reply) === canonical(afterReplies[index]));
+}
+
+/**
+ * True only when `next` closes `previous` as answered elsewhere and changes nothing else (`tinycloud feed answered`): the
+ * same open question from the same agent, now with `needsResponse` false and a `payload.resolution` that reports the answer.
+ */
+export function isReportedAnswerRevision(previous: HomeFeedEntry, next: HomeFeedEntry): boolean {
+  if (previous.source.sourceId !== next.source.sourceId || previous.source.agentDid !== next.source.agentDid) return false;
+  const before = previous.state.card; const after = next.state.card;
+  if (before.cardId !== after.cardId || after.revision <= before.revision || !before.needsResponse || !reportedAnswerOf(after)) return false;
+  const { revision: _r1, issuanceId: _i1, createdAt: _c1, payload: beforePayload = {}, ...beforeFields } = before;
+  const { revision: _r2, issuanceId: _i2, createdAt: _c2, payload: { resolution: _resolution, ...afterPayload } = {}, ...afterFields } = after;
+  return canonical({ ...beforeFields, payload: beforePayload }) === canonical({ ...afterFields, needsResponse: true, payload: afterPayload });
 }

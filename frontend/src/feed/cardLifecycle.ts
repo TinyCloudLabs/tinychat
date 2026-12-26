@@ -8,6 +8,7 @@
 // - `payload.batch`: a low-risk card that opts in to Approve several. The risk rule lives here and nowhere else.
 import type { FeedCard, FeedChoice } from "@tinycloud/sdk-services/feed";
 import { findSecrets } from "@tinyboilerplate/core/feed/sitrep";
+import { plainText } from "../bots/askText";
 import { safeUrl } from "./feedData";
 
 /** The most characters an edited answer can carry (the same cap as `FEED_EDIT_TEXT_MAX` in @tinycloud/sdk-services). */
@@ -58,6 +59,38 @@ export function resolutionOf(card: Pick<FeedCard, "payload">): Resolution | unde
 }
 
 export const RESOLUTION_WORD: Record<ResolutionState, string> = { resolved: "Resolved", expired: "Expired", superseded: "Superseded" };
+
+/** The most characters of a reported place ("Day Planner"). */
+const WHERE_MAX = 40;
+/** Quotation marks, and signs that look like them. */
+const QUOTE_MARKS = /[\p{Quotation_Mark}`´ʹ-ʽ˝ˮ״′-‷⁗❛-❠〃🙶-🙸]+/gu;
+/** An agent's words for the inside of a quotation: one visible line, with no quotation mark that could end it early. */
+const quotable = (value: unknown, max: number): string => typeof value !== "string" ? ""
+  : plainText(value.replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/[\s\u2800]+/gu, " ").replace(QUOTE_MARKS, "'"), max);
+
+/** What an agent says the owner answered somewhere other than the Feed: one of the card's choices (`choice`, its label), or words. */
+export type ReportedAnswer = { where: string } & ({ choice: string } | { text: string });
+
+/**
+ * The answer a closed decision's agent reports (`resolution.reportedAnswer`, written by `tinycloud feed answered`). It is
+ * the agent's word, shown as such and used for nothing else: never an owner response, and a real answer on the card wins
+ * over it. Undefined when any part of it can't be read, and the card is then only resolved.
+ */
+export function reportedAnswerOf(card: Pick<FeedCard, "kind" | "needsResponse" | "choices" | "payload">): ReportedAnswer | undefined {
+  if (card.kind !== "decision" || card.needsResponse || card.payload?.sitrep !== undefined || card.payload?.sitrepThread !== undefined || card.payload?.page !== undefined) return undefined;
+  const resolution = record(card.payload?.resolution);
+  const raw = resolution?.state === "resolved" ? record(resolution.reportedAnswer) : undefined;
+  if (!raw || (raw.choiceId === undefined) === (raw.text === undefined)) return undefined;
+  const said = raw.text ?? card.choices?.find((choice) => choice.id === raw.choiceId)?.label;
+  const where = quotable(raw.where, WHERE_MAX);
+  const words = quotable(said, REASON_MAX);
+  if (!where || !words) return undefined;
+  return { where, ...(raw.text === undefined ? { choice: words } : { text: words }) };
+}
+
+/** The line under such a card. It names the agent that says so and quotes everything the agent wrote, so it never reads as an answer given here. */
+export const reportedAnswerLine = (reported: ReportedAnswer, agent: string): string =>
+  `${agent} says you ${"choice" in reported ? `chose “${reported.choice}”` : `answered “${reported.text}”`} in “${reported.where}”.`;
 
 /** A plain card is over when its agent resolved it or its `payload.expiresAt` passed: no longer pending or actionable. */
 export function lifecycleOver(card: Pick<FeedCard, "payload">, now: number): "resolved" | "superseded" | "expired" | undefined {
