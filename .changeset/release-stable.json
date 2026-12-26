@@ -1,0 +1,12 @@
+{
+  "versions": {
+    "exo-desktop": "0.37.5",
+    "@tinychat/frontend": "0.37.5"
+  },
+  "changesets": [
+    ".changeset/pre/quiet-event-watches.md",
+    ".changeset/pre/tidy-fixture-timing.md",
+    ".changeset/pre/versioned-build-assets.md",
+    ".changeset/pre/voiceprint-record-again.md"
+  ]
+}
