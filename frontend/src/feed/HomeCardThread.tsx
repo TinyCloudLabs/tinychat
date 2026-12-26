@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
 import { ownerThreadResponseKey, parseThreadKey, publisherThreadReceipts, recentThread, type BoardRecord, type SitrepOwnerData, type ThreadMessage } from "@tinyboilerplate/core/feed/sitrep";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { CardConversation, type ConversationLine } from "./CardConversation";
@@ -21,6 +21,7 @@ interface Props {
   reason?: string;
   /** The comment box, opened from the card's "Comment" foot action; without it, a closed box opens it. */
   composer?: { open: boolean; onOpenChange: (open: boolean) => void };
+  draft?: RefObject<string>;
   onSend: (text: string) => Promise<boolean>;
   onResend: (text: string, resendOf: string) => Promise<boolean>;
 }
@@ -46,7 +47,7 @@ export function threadSize(entry: HomeFeedEntry, record: BoardRecord, owner: Sit
  * stay: per-recipient states show under the comment, an unconfirmed or claim-expired receipt marks it
  * unconfirmed at once, and "Send again" resends with `resendOf` only to a routed message.
  */
-export function HomeCardThread({ entry, record, owner, busy, closed, stale = false, now, open, to, reason, composer, onSend, onResend }: Props) {
+export function HomeCardThread({ entry, record, owner, busy, closed, stale = false, now, open, to, reason, composer, draft, onSend, onResend }: Props) {
   const [localClock, setLocalClock] = useState(now);
   const clock = Math.max(now, localClock);
   const agent = entry.source.label;
@@ -107,6 +108,6 @@ export function HomeCardThread({ entry, record, owner, busy, closed, stale = fal
       received: !!entry.responseHandling?.[message.responseId]?.acknowledgement })),
     ...(owner.heldNotes ?? []).map((note) => ({ key: `held:${note.eventId}`, mine: true, text: note.text, at: note.at, who: note.intendedRecipient, held: true })),
   ].sort((a, b) => a.at.localeCompare(b.at));
-  return <CardConversation lines={lines} to={closed ? undefined : to} reason={reason} disabled={busy || closed} stale={stale} visible={open} composer={composer}
+  return <CardConversation lines={lines} to={closed ? undefined : to} reason={reason} disabled={busy || closed} stale={stale} visible={open} composer={composer} draft={draft}
     onSend={onSend} onResend={(line) => line.id ? onResend(line.text, line.id) : Promise.resolve(false)} />;
 }

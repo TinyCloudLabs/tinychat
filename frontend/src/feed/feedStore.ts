@@ -1114,7 +1114,8 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           }
           releaseAnswer(space, held);
           clearUnsentAnswer(space, held.sourceId, held.cardId);
-          outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, outcome: "sent" });
+          const finalApproval = held.action === "code" || held.action === "done" || held.action === "decline";
+          outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, outcome: "sent", ...(finalApproval ? { agent: held.agent ?? source.label } : {}) });
         } catch {
           // A failed transport keeps the answer for the next launch, and says so: the owner is told it is not sent yet.
           if (!held.ownerAction && !held.cardRating && isHeld(space, held)) outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, outcome: "held", ...(held.text ? { text: held.text } : {}) });

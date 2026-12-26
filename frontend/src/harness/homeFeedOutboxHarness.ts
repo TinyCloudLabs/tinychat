@@ -10,7 +10,9 @@ import type { FeedDatabase } from "@tinycloud/sdk-services/feed";
 import { FeedViewEntries } from "@/feed/FeedView";
 import { createHomeFeedSource } from "@/feed/feedStore";
 import { useLocalThreadStorage } from "@/lib/threadStore";
+import { initSizeClass } from "@/lib/sizeClass";
 
+initSizeClass();
 const space = new URLSearchParams(location.search).get("space") ?? "";
 
 async function call(body: Record<string, unknown>) {
@@ -24,23 +26,28 @@ function remote(resource: string): FeedDatabase {
     batch: (statements) => call({ resource, op: "batch", statements }),
   } as FeedDatabase;
 }
-// No live updates: the subscription yields nothing and ends when Home closes it.
+const updates = new EventTarget();
 const hooks = {
-  subscribe(_subscriptions: unknown, options?: { signal?: AbortSignal; onReady?: () => void }): AsyncIterableIterator<never> {
-    return {
-      [Symbol.asyncIterator]() { return this; },
-      async next() {
-        options?.onReady?.();
-        // The app's TypeScript lib predates Promise.withResolvers.
-        await new Promise<void>((resolve) => options?.signal?.addEventListener("abort", () => resolve()));
-        return { done: true, value: undefined };
-      },
-    };
+  async *subscribe(_subscriptions: unknown, options?: { signal?: AbortSignal; onReady?: () => void }) {
+    options?.onReady?.();
+    while (!options?.signal?.aborted) {
+      await new Promise<void>((resolve) => {
+        const ready = () => {
+          updates.removeEventListener("change", ready);
+          options?.signal?.removeEventListener("abort", ready);
+          resolve();
+        };
+        updates.addEventListener("change", ready);
+        options?.signal?.addEventListener("abort", ready);
+      });
+      if (!options?.signal?.aborted) yield {};
+    }
   },
 };
 const tcw = useLocalThreadStorage({ spaceId: space, did: `did:pkh:eip155:1:${space}`, hooks, sql: { db: remote } } as unknown as TinyCloudWeb);
 
 const api = {
+  notify() { updates.dispatchEvent(new Event("change")); },
   /** The page-close outbox's entries, read before Home mounts. */
   outbox(): Record<string, string> {
     const entries: Record<string, string> = {};

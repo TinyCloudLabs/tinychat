@@ -289,7 +289,35 @@ test("typed code entry is always visible as plain text, auto-trims surrounding s
   expect(fixture.saved).toHaveLength(1);
   expect(fixture.saved[0]?.payload).toMatchObject({ type: "sitrep.answer", version: 1, data: { action: "code", text: "SYNTHETIC-CODE", issuedAt: record.issuedAt } });
   expect(JSON.stringify(fixture.saved[0]?.response)).not.toContain("SYNTHETIC-CODE");
+  const done = view.host.querySelector("[data-openkey-done]");
+  expect(done?.textContent).toContain("Approval code: SYNTHETIC-CODE");
+  expect(done?.querySelector('input[aria-label="Approval code"]')).toBeNull();
+  await act(async () => button(view.host, "OK").click());
   expect(view.host.textContent).not.toContain("SYNTHETIC-CODE");
+});
+
+test("a comment saved privately is confirmed before leaving the approval result", async () => {
+  const record = { ...syntheticRecord("approval"), approvalType: "openkey", approvalKind: undefined, url: "https://openkey.so/delegate?fixture=synthetic", codeExpected: true };
+  delete record.approvalKind;
+  const fixture = typedFixture(record);
+  fixture.entry.recipientRoute = { recipients: [], unresolved: ["Trip coordinator"] };
+  const view = await mount(fixture.source);
+  await enter(view.host, "Approval code", "SYNTHETIC-CODE");
+  const timer = installFakeClock(); clock = timer;
+  await act(async () => button(view.host, "Send code").click());
+  await timer.advance(5000);
+  const done = view.host.querySelector("[data-openkey-done]")!;
+  const comment = done.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(comment, "Use the Thursday itinerary.");
+    comment.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(done, "OK").click());
+  expect(done.textContent).toContain("Trip coordinator: kept private, not sent.");
+  expect(fixture.owner.heldNotes).toMatchObject([{ text: "Use the Thursday itinerary." }]);
+  await act(async () => button(done, "OK").click());
+  expect(view.host.querySelector("[data-openkey-done]")).toBeNull();
+  expect(fixture.owner.heldNotes).toHaveLength(1);
 });
 
 test("a task tick persists as owner state and an incomplete task stays in Needs action after reload", async () => {
