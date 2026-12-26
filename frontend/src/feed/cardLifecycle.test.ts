@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { FeedCard } from "@tinycloud/sdk-services/feed";
-import { batchApprovalOf, choiceEdit, EDIT_TEXT_MAX, editedTextProblem, editRefusal, lifecycleOver, resolutionOf, waitingOnOf } from "./cardLifecycle";
+import { batchApprovalOf, choiceEdit, EDIT_TEXT_MAX, editedTextProblem, editRefusal, lifecycleOver, reportedAnswerLine, reportedAnswerOf, resolutionOf, waitingOnOf } from "./cardLifecycle";
 import { cardStatus } from "./cardStatus";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 
@@ -58,6 +58,50 @@ describe("resolution", () => {
     expect(cardStatus(entry({ resolution: { state: "resolved", reason: "Merged" } }), undefined, NOW, "Avery")).toBe("Resolved");
     expect(cardStatus(entry({ resolution: { state: "superseded", reason: "Newer card" } }), undefined, NOW, "Avery")).toBe("Superseded");
     expect(cardStatus(entry({ resolution: { state: "expired", reason: "Window passed" } }), undefined, NOW, "Avery")).toBe("Expired");
+  });
+});
+
+describe("an answer its agent says was given elsewhere", () => {
+  const closed = (reportedAnswer: unknown, over: Partial<FeedCard> = {}, resolution: Record<string, unknown> = {}) =>
+    card({ resolution: { state: "resolved", reason: "r", reportedAnswer, ...resolution } }, { needsResponse: false, ...over });
+
+  test("reads one of the card's own choices, or words, and names who says so", () => {
+    expect(reportedAnswerOf(closed({ where: "Day Planner", choiceId: "hold" }))).toEqual({ where: "Day Planner", choice: "Hold" });
+    expect(reportedAnswerOf(closed({ where: "Day Planner", text: "Wait a week" }))).toEqual({ where: "Day Planner", text: "Wait a week" });
+    expect(reportedAnswerLine({ where: "Day Planner", choice: "Hold" }, "Avery")).toBe("Avery says you chose “Hold” in “Day Planner”.");
+    expect(reportedAnswerLine({ where: "Day Planner", text: "Wait a week" }, "Avery")).toBe("Avery says you answered “Wait a week” in “Day Planner”.");
+  });
+
+  test("anything it can't read whole, or on a card that can't carry it, is only a resolution", () => {
+    for (const reported of [
+      undefined, null, "Hold", [], {}, { where: "Day Planner" }, { choiceId: "hold" }, { where: "", choiceId: "hold" }, { where: 7, choiceId: "hold" },
+      { where: "Day Planner", choiceId: "gone" }, { where: "Day Planner", choiceId: 1 }, { where: "Day Planner", text: " " }, { where: "Day Planner", text: {} },
+      { where: "Day Planner", choiceId: "hold", text: "both" }, { where: "\u200b\u3164", choiceId: "hold" }, { where: "Day Planner", text: "\u2800\u2060" },
+    ]) {
+      expect(reportedAnswerOf(closed(reported))).toBeUndefined();
+      expect(resolutionOf(closed(reported))?.state).toBe("resolved");
+    }
+    const good = { where: "Day Planner", choiceId: "hold" };
+    expect(reportedAnswerOf(closed(good, { needsResponse: true }))).toBeUndefined();
+    expect(reportedAnswerOf(closed(good, { kind: "update" }))).toBeUndefined();
+    expect(reportedAnswerOf(closed(good, {}, { state: "superseded" }))).toBeUndefined();
+    for (const key of ["sitrep", "sitrepThread", "page"]) expect(reportedAnswerOf({ ...closed(good), payload: { ...closed(good).payload, [key]: { version: 1 } } })).toBeUndefined();
+  });
+
+  test("no quotation mark inside its words can close the quotation around them", () => {
+    for (const mark of ["”", "“", "\"", "''", "«", "»", "„", "‟", "＂", "″", "❞", "``", "”\u200b”"]) {
+      expect(reportedAnswerOf(closed({ where: `a${mark}b`, text: `c${mark}d` }))).toEqual({ where: "a'b", text: "c'd" });
+      expect(reportedAnswerOf(closed({ where: "Day Planner", choiceId: "x" }, { choices: [{ id: "x", label: `e${mark}f` }] }))).toEqual({ where: "Day Planner", choice: "e'f" });
+    }
+  });
+
+  test("its words are one short line without hidden or direction-changing characters", () => {
+    const reported = reportedAnswerOf(closed({ where: `Day\u202E Planner\n${"x".repeat(200)}`, text: `yes\u200b\n\n${"y".repeat(400)}` }));
+    if (!reported || !("text" in reported)) throw new Error("Expected reported words");
+    expect(reported.where).toMatch(/^Day Planner x+…$/);
+    expect(reported.where).toHaveLength(40);
+    expect(reported.text).toMatch(/^yes y+…$/);
+    expect(reported.text).toHaveLength(280);
   });
 });
 

@@ -1,5 +1,5 @@
 import type { HomeFeedEntry } from "./feedStoreTypes";
-import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
+import { isReplyOnlyRevision, isReportedAnswerRevision, storedRevisionEntry } from "./replyOnlyRevision";
 
 /**
  * A Home card's identity and lineage, computed once per snapshot instead of per render, click or scroll:
@@ -40,9 +40,12 @@ export function newestByLineage(entries: readonly HomeFeedEntry[], lineageKey: (
 export interface LineageIndex {
   /** Every known revision of the entry's card, oldest first (stored earlier revisions included). */
   revisionsOf: (entry: HomeFeedEntry) => HomeFeedEntry[];
-  /** The entry and the revisions before it that only added agent replies, oldest first. A typed card is its own chain. */
+  /**
+   * The entry and the revisions before it that only added agent replies, or only closed the card as answered elsewhere,
+   * oldest first. A typed card is its own chain.
+   */
   replyChain: (entry: HomeFeedEntry) => HomeFeedEntry[];
-  /** The key of the chain's first revision: the same for a card while revisions only add replies. */
+  /** The key of the chain's first revision: the same for a card along its chain. */
   lineageKey: (entry: HomeFeedEntry) => string;
   /** The newest revision of a plain card's chain that carries the owner's answer. */
   answeredIn: (entry: HomeFeedEntry) => HomeFeedEntry | undefined;
@@ -101,7 +104,7 @@ export function lineageIndex(allKnown: readonly HomeFeedEntry[]): LineageIndex {
     for (let i = revisions.length - 1; i >= 0; i -= 1) {
       const previous = revisions[i]!;
       if (previous.state.card.revision >= entry.state.card.revision) continue;
-      if (!isReplyOnlyRevision(previous, chain[0]!)) break;
+      if (!isReplyOnlyRevision(previous, chain[0]!) && !isReportedAnswerRevision(previous, chain[0]!)) break;
       chain.unshift(previous);
     }
     chainCache.set(entry, chain);

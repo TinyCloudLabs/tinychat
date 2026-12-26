@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { entryKey, lineageIndex } from "./feedLineage";
+import type { FeedCard } from "@tinycloud/sdk-services/feed";
 import type { FeedResponse, HomeFeedEntry } from "./feedStoreTypes";
 
 const source = {
@@ -37,6 +38,25 @@ test("a revision that changes the card starts a new lineage", () => {
   const index = lineageIndex([first, changed]);
   expect(index.lineageKey(changed)).toBe(entryKey(changed));
   expect(index.answeredIn(changed)).toBeUndefined();
+});
+
+test("closing a decision as answered elsewhere keeps its lineage, only while the question is the one that was open", () => {
+  const withCard = (rev: number, over: Partial<FeedCard>, answered = false): HomeFeedEntry => {
+    const base = revision("ask", rev, [], { answered });
+    return { ...base, state: { ...base.state, card: { ...base.state.card, kind: "decision", choices: [{ id: "yes", label: "Yes" }], ...over } } };
+  };
+  const reported = { state: "resolved", reason: "r", reportedAnswer: { where: "Day Planner", choiceId: "yes" } };
+  const closed = { needsResponse: false, payload: { replies: [], resolution: reported } };
+  const first = withCard(1, {}, true);
+  const same = withCard(2, closed);
+  const index = lineageIndex([first, same]);
+  expect(index.lineageKey(same)).toBe(index.lineageKey(first));
+  expect(index.answeredIn(same)).toBe(first);
+  // The owner's answer never stands under a question they weren't asked.
+  for (const changed of [{ title: "Pay the invoice?" }, { choices: [{ id: "yes", label: "Pay" }] }, { payload: { replies: [], resolution: { state: "resolved", reason: "r" } } }]) {
+    const other = withCard(2, { ...closed, ...changed });
+    expect(lineageIndex([first, other]).answeredIn(other)).toBeUndefined();
+  }
 });
 
 test("stored earlier revisions count, and a typed card is its own chain", () => {

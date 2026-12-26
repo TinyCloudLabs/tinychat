@@ -13,9 +13,9 @@ interface AgentViewProps extends Omit<ThreadOptions, "key"> {
   onOpenCard: (entry: HomeFeedEntry) => void;
 }
 
-export function AgentView({ entries, page, contextFor, author, agentKey, lineageKey, revisionsOf, needsYou, unread, now, onPage, onOpenCard }: AgentViewProps) {
+export function AgentView({ entries, page, contextFor, author, agentKey, lineageKey, revisionsOf, answeredIn, needsYou, unread, now, onPage, onOpenCard }: AgentViewProps) {
   const agents = agentThreads(entries.filter((entry) => !entries.some((other) => other !== entry && other.state.card.revision > entry.state.card.revision && lineageKey(other) === lineageKey(entry))), {
-    contextFor, author, key: agentKey, revisionsOf, needsYou, unread,
+    contextFor, author, key: agentKey, revisionsOf, answeredIn, needsYou, unread,
   });
   const agent = page !== "list" ? agents.find((thread) => thread.key === page) : undefined;
   return agent
