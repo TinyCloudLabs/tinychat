@@ -67,6 +67,14 @@
       "reason": "Courier serves only accounts listed by address in BOTS_TEST_ACCOUNTS, and production now uses *. Turn on once Courier supports the * list."
     },
     {
+      "name": "BOTS_MCP_EVENTS_ENABLED",
+      "surface": "bots/docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Clarissa",
+      "targetFlipDate": "2027-01-31",
+      "reason": "Event watching is unfinished: no notification and no screen for the owner yet."
+    },
+    {
       "name": "VITE_ONE_ADD_APP",
       "surface": "wrangler.toml",
       "prodState": "on",

@@ -2,7 +2,7 @@
 // sealed storage, SSRF/URL validation, rate limits, tool-policy compliance, and account erase.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpHandler, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
@@ -10,6 +10,7 @@ import { EventsExtension, InMemoryWebhookSubscriptionStore } from "@modelcontext
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { type GatewayConfig, PINNED_UPSTREAM } from "../config";
 import { Gateway } from "../gateway";
+import { egressPaths } from "../layout";
 import { botIdFor } from "../owner";
 import { ownerErase, OWNER_ERASE_ROUTE } from "../owner-erase";
 import { createApp } from "../server";
@@ -154,6 +155,95 @@ describe("TrustBot SEP-3415 MCP Events", () => {
       expect(ALLOWED_TOOLS.app).toContain(name);
       expect(neverTool(name)).toBeUndefined();
     }
+  });
+
+  test("the gateway starts without event watches by default and still erases their files", async () => {
+    const root = mkdtempSync(join(tmpdir(), "mcp-off-"));
+    const egress = join(root, "egress");
+    const dir = mcpEventsDir(root);
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(egress);
+    mkdirSync(dir);
+    const stored = join(dir, `${OWNER_ID}.json`);
+    writeFileSync(stored, "previously stored watches");
+
+    const entry = join(import.meta.dir, "../gateway-main.ts");
+    // Install the outbound fetch stand-in before loading the gateway entry point.
+    const child = Bun.spawn([process.execPath, "--no-env-file", "--eval", `
+      globalThis.fetch = async () => {
+        console.log("test: external request");
+        return new Response(null, { status: 503 });
+      };
+      await import(${JSON.stringify(entry)});
+    `], {
+      env: {
+        BOTS_EGRESS_ROOT: egress, BOTS_BUDGET_FILE: join(root, "budget.json"),
+        BOTS_INFERENCE_PROVIDER: "local-ollama", BOTS_MODEL: "test-model",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    cleanups.push(async () => { child.kill(); await child.exited; });
+    const output = child.stdout.getReader();
+    const decoder = new TextDecoder();
+    let startup = "";
+    while (!startup.includes('"gateway":"listening"')) {
+      const chunk = await output.read();
+      if (chunk.done) throw new Error(`Gateway exited before listening: ${await new Response(child.stderr).text()}`);
+      startup += decoder.decode(chunk.value, { stream: true });
+    }
+    output.releaseLock();
+
+    const callControl = (path: string, method: string, body?: unknown) => fetch(`http://gateway${path}`, {
+      unix: join(egress, "control.sock"), method, signal: AbortSignal.timeout(3_000),
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const watchPath = `/mcp-events/${encodeURIComponent(OWNER)}/watches`;
+    expect((await callControl(watchPath, "GET")).status).toBe(404);
+    expect((await callControl(`/mcp-events-webhook/${OWNER_ID}/${"e".repeat(32)}`, "POST")).status).toBe(404);
+    // Only the usual secret-grants startup contacts its key service.
+    expect(startup.match(/test: external request/g)).toHaveLength(1);
+    expect(readdirSync(dir)).toEqual([`${OWNER_ID}.json`]);
+
+    expect((await callControl(`/bots/${OWNER_ID}`, "PUT", { token: MAIN_TOKEN })).status).toBe(204);
+    const call = async (method: string, params?: unknown) => {
+      const req = mcpRpc(MAIN_TOKEN, method, params);
+      const reply = await fetch(req.url, {
+        unix: egressPaths(egress, OWNER_ID).socketPath,
+        method: req.method, headers: req.headers, body: await req.text(),
+        signal: AbortSignal.timeout(3_000),
+      });
+      return reply.json();
+    };
+    const listed = await call("tools/list") as { result: { tools: { name: string }[] } };
+    const unknown = await call("tools/call", { name: "not_a_tool" }) as { error: unknown };
+    expect(unknown.error).toEqual({ code: -32602, message: "Unknown tool" });
+    for (const name of MCP_EVENTS_TOOL_NAMES) {
+      expect(listed.result.tools.some(tool => tool.name === name)).toBe(false);
+      expect(await call("tools/call", { name })).toMatchObject({ error: unknown.error });
+    }
+
+    expect((await callControl(`/owners/${encodeURIComponent(OWNER)}/erase`, "POST", { keys: [] })).status).toBe(200);
+    expect(existsSync(stored)).toBe(false);
+  });
+
+  test("the supervisor leaves event watch routes unavailable when not configured", async () => {
+    const secret = "s".repeat(64);
+    const app = createApp({
+      secret,
+      accounts: new Set([`0x${"aa".repeat(20)}`]),
+      bots: { forOwner: () => ({ send: async () => {}, list: async () => [] }) },
+    });
+    const hook = `http://bots/v1/mcp-events/webhook/${OWNER_ID}/${"e".repeat(32)}`;
+    expect((await app(new Request(hook))).status).toBe(404);
+    expect((await app(new Request(hook, { method: "POST" }))).status).toBe(404);
+
+    const path = "/v1/bots/main/mcp-events/watches";
+    const auth = SIGNED_SCHEME + signClaims(secret, {
+      v: 1, dir: "to-service", env: "private", owner: OWNER, bot: "main", method: "GET", path,
+      body: bodyHash(""), exp: Date.now() + 30_000, nonce: "b".repeat(32),
+    });
+    expect((await app(new Request(`http://bots${path}`, { headers: { authorization: auth } }))).status).toBe(404);
   });
 
   test("poll, push, and signed webhook delivery work end-to-end with dedup, redaction, and account erase", async () => {

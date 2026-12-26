@@ -32,6 +32,18 @@ test('repository feature-flags.json covers all compose and preview-only wrangler
   assert.equal(wranglerPreviewOnlyFlags.includes('VITE_ONE_ADD_APP'), false);
 });
 
+test('the private bots event watch switch requires a registry entry', () => {
+  const name = 'BOTS_MCP_EVENTS_ENABLED';
+  const registry = JSON.parse(readFileSync(join(repoRoot, 'docs/feature-flags.json'), 'utf8'));
+  const composeFlags = extractComposeFlags(readFileSync(join(repoRoot, 'bots/docker-compose.phala.yml'), 'utf8'));
+  registry.flags = registry.flags.filter(flag => flag.name !== name);
+
+  const result = validateFeatureFlags({ registry, composeFlags, today: '2026-12-17' });
+
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /Unregistered feature flag BOTS_MCP_EVENTS_ENABLED/);
+});
+
 test('validateFeatureFlags fails when a compose or preview-only wrangler switch is unregistered', () => {
   const registry = {
     schemaVersion: 1,
