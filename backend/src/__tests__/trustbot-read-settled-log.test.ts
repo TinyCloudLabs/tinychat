@@ -69,6 +69,7 @@ async function withRoute(run: (fixture: ReturnType<typeof storage> & {
 }) => Promise<void>, refusal?: ConstructorParameters<typeof ReadGrantRefused>[0], auditEnabled = true) {
   const fixture = storage();
   const grants = {
+    async assertAreaSelected() { if (refusal) throw new ReadGrantRefused(refusal); },
     async access() {
       fixture.events.push("access");
       if (refusal) throw new ReadGrantRefused(refusal);

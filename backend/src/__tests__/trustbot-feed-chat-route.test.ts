@@ -37,6 +37,13 @@ const db = (name: string) => {
 
 const grants = {
   deniedChatIds: async () => new Set<string>(),
+  async assertAreaSelected() {
+    if (state === "off") throw new ReadGrantRefused(state);
+  },
+  async selectedChatDenials() {
+    await this.assertAreaSelected();
+    return new Set<string>();
+  },
   async access(who: string, area: string, path?: string) {
     reads.push(`${who} ${area} ${path}`);
     if (state !== "on") throw new ReadGrantRefused(state);

@@ -13,6 +13,7 @@ import {
   THREADS_DATABASE,
   type FeedChatSql,
 } from "../trustbot-reads/feed-chat.js";
+import { ReadGrantRefused } from "../trustbot-reads/grants.js";
 
 const OUTPUT_A = `${FEED_PREFIX}/feed_output_alpha`;
 const OUTPUT_B = `${FEED_PREFIX}/feed_output_beta`;
@@ -109,6 +110,28 @@ describe("TrustBot feed and chat reads: results", () => {
     expect(result.partial).toBe(true);
     expect(result.cards).toHaveLength(1);
   });
+
+  for (const reason of ["off", "unavailable"] as const) {
+    it(`withholds the Feed list when one agent read returns ${reason} even after another succeeds`, async () => {
+      const s = space();
+      s.agent("a", "Alpha", OUTPUT_A);
+      s.agent("b", "Beta", OUTPUT_B);
+      s.card(OUTPUT_A, cardOf("c1", "Hello", "2026-11-20T10:00:00Z"));
+      const firstRead = Promise.withResolvers<void>();
+      const sql: FeedChatSql = {
+        async query(database, statement, params) {
+          if (database === OUTPUT_B) {
+            await firstRead.promise;
+            throw new ReadGrantRefused(reason);
+          }
+          const rows = await s.sql.query(database, statement, params);
+          if (database === OUTPUT_A) firstRead.resolve();
+          return rows;
+        },
+      };
+      await expect(listFeedCards(sql, {})).rejects.toMatchObject({ code: reason });
+    });
+  }
 
   it("reads one card with its choices and caps its body", async () => {
     const s = space();

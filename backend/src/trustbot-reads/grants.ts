@@ -216,6 +216,10 @@ export class TrustBotReadGrants {
     throw new ReadGrantInvalid("changed");
   }
 
+  #areaSelected(stored: StoredReads | undefined, area: ReadArea): boolean {
+    return this.#areas.includes(area) && stored?.areas.includes(area) === true;
+  }
+
   #status(stored: StoredReads | undefined): ReadStatus {
     const disabledAreas = this.#tracksDisabledAreas
       ? this.#areas.filter(area => area !== "telegram" && stored?.disabledAreas?.includes(area) === true)
@@ -223,7 +227,7 @@ export class TrustBotReadGrants {
     const active = stored && stored.areas.length > 0 ? stored : undefined;
     const ended = active !== undefined && active.expiresAt <= this.#now();
     const areas = Object.fromEntries(this.#areas.map(area => [
-      area, !active?.areas.includes(area) ? "off" : ended ? "ended" : "on",
+      area, !this.#areaSelected(stored, area) ? "off" : ended ? "ended" : "on",
     ])) as Partial<Record<ReadArea, AreaState>>;
     return {
       expiresAt: active ? active.expiresAt : null,
@@ -337,9 +341,26 @@ export class TrustBotReadGrants {
     throw new ReadGrantInvalid("changed");
   }
 
+  /** Recheck the area's setting before returning an in-flight result, without activating a grant. */
+  async assertAreaSelected(address: string, area: ReadArea): Promise<void> {
+    await this.#loadSelected(checkAddress(address), area);
+  }
+
+  /** Recheck the chat area and its exclusions in the same saved snapshot. */
+  async selectedChatDenials(address: string): Promise<ReadonlySet<string>> {
+    const stored = await this.#loadSelected(checkAddress(address), "feed_chats");
+    return new Set(stored.deniedChatIds);
+  }
+
+  async #loadSelected(owner: string, area: ReadArea): Promise<StoredReads> {
+    let stored: StoredReads | undefined;
+    try { stored = (await this.#load(owner))?.record; } catch (cause) { throw new ReadGrantRefused("unavailable", undefined, { cause }); }
+    if (!stored || !this.#areaSelected(stored, area)) throw new ReadGrantRefused("off", stored ? undefined : "no_grant");
+    return stored;
+  }
+
   /**
-   * Access to one area's resources for one read. Refused unless the owner turned the area on and the stored grant
-   * still passes every check: owner-signed, delegated to TrustBot's read identity, read-only, unexpired. `path`
+   * Access to one selected area's resources through a valid standing or finite grant. `path`
    * narrows the access to that one resource of the area; an area with more than one SQL database needs it.
    */
   async access(address: string, area: ReadArea, path?: string): Promise<ReadAccess> {
@@ -347,15 +368,10 @@ export class TrustBotReadGrants {
       throw new Error("trustbot_read_path_invalid");
     }
     const owner = checkAddress(address);
+    const stored = await this.#loadSelected(owner, area);
     let auditOutcome: StandingReadPolicyRefusal | undefined;
     const standing = await this.#standing?.access(owner, area, path, outcome => { auditOutcome = outcome; });
     if (standing?.state === "active") return standing.access;
-    let stored: StoredReads | undefined;
-    try { stored = (await this.#load(owner))?.record; } catch (cause) { throw new ReadGrantRefused("unavailable", undefined, { cause }); }
-    if (!stored) throw new ReadGrantRefused(
-      standing?.state === "unavailable" || standing?.state === "ended" ? standing.state : "none", auditOutcome,
-    );
-    if (!stored.areas.includes(area)) throw new ReadGrantRefused("off");
     const now = this.#now();
     if (stored.expiresAt <= now) throw new ReadGrantRefused("ended", auditOutcome === "no_grant" ? undefined : auditOutcome);
     const verified = await this.#check(owner, stored, stored.areas, now, stored.renewal);

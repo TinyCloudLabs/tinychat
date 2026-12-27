@@ -7,6 +7,7 @@ import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { signedCallHeader } from "../bots-signed-call";
 import { createTrustBotReadsInternalRouter, TRUSTBOT_READS_INTERNAL_PREFIX } from "../routes/trustbot-reads";
 import type { BotsConfig } from "../routes/bots";
+import type { ReadOutcome } from "../trustbot-reads/audit";
 import { areaResources } from "../trustbot-reads/areas";
 import { TrustBotReadGrants, TRUSTBOT_READ_GRANT_KEY_PREFIX } from "../trustbot-reads/grants";
 import { backendGrantStore } from "../trustbot-reads/setup";
@@ -31,6 +32,8 @@ async function fixture(enabled = true) {
   let reads = 0;
   let afterRead: (() => void) | undefined;
   let pauseQuery: ((statement: string) => Promise<void>) | undefined;
+  let duringSettlement: (() => Promise<void>) | undefined;
+  const outcomes: ReadOutcome[] = [];
   const grants = new TrustBotReadGrants({
     reader: { did, computeDelegationCid } as Pick<TinyCloudNode, "did" | "useDelegation" | "computeDelegationCid">,
     store: { ...backing, get: async key => {
@@ -58,17 +61,27 @@ async function fixture(enabled = true) {
     await grants.enable(address, "feed_chats", { serialized, siwe, signature });
   }
   const app = express();
-  app.use(TRUSTBOT_READS_INTERNAL_PREFIX, createTrustBotReadsInternalRouter({ grants,
-    config: { accountAllowed: () => true } as BotsConfig, callSecret: secret }));
+  app.use(TRUSTBOT_READS_INTERNAL_PREFIX, createTrustBotReadsInternalRouter({
+    grants, config: { accountAllowed: () => true } as BotsConfig, callSecret: secret,
+    audit: {
+      async begin() { return "read"; },
+      async settle(_id, outcome) {
+        outcomes.push(outcome);
+        await duringSettlement?.();
+      },
+      async summary() { throw new Error("unused"); },
+    },
+  }));
   const server = app.listen(0);
   await once(server, "listening");
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
-    grants, address, values, key,
+    grants, address, values, key, outcomes,
     get reads() { return reads; },
     resetReads() { reads = 0; },
     afterRead(hook: () => void) { afterRead = hook; },
     pauseQuery(hook: (statement: string) => Promise<void>) { pauseQuery = hook; },
+    duringSettlement(hook: () => Promise<void>) { duringSettlement = hook; },
     async post(tool: string, args: unknown = {}) {
       const path = `${TRUSTBOT_READS_INTERNAL_PREFIX}/${tool}`;
       const body = JSON.stringify({ args });
@@ -108,6 +121,17 @@ for (const [label, tool, args] of [
       await pending?.catch(() => {});
       f.close();
     }
+  });
+}
+
+for (const [tool, args] of [["list_chats", {}], ["read_chat", { chat: "private" }]] as const) {
+  test(`${tool} withholds its whole result if a chat is excluded during settlement`, async () => {
+    const f = await fixture();
+    f.duringSettlement(async () => { await f.grants.setChatDenied(f.address, "private", true); });
+    try {
+      expect(await f.post(tool, args)).toEqual({ ok: false, error: "not_found", code: "not_found" });
+      expect(f.outcomes).toEqual(["ok"]);
+    } finally { f.close(); }
   });
 }
 

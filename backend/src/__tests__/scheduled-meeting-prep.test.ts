@@ -6,7 +6,7 @@ import express from "express";
 import { createCsrfMiddleware } from "@tinyboilerplate/server";
 import { privateFeedWorker } from "../../../bots/src/feed-task-runtime";
 import { FeedAccessEnded } from "../../../bots/src/feed-tasks";
-import { MeetingDesk } from "../../../bots/src/meeting-reads";
+import { MeetingDesk, READ_ERRORS } from "../../../bots/src/meeting-reads";
 import { botIdFor } from "../../../bots/src/owner";
 import { createApiBodyParser } from "../body-parsing.js";
 import { createBotsServiceGuardRouter } from "../bots-service-routes.js";
@@ -148,6 +148,16 @@ test("a single matching scheduled meeting never replaces Main's interactive sele
   const followup = await desk.call(bot, "tinycloud_read_meeting", { focus: "summary" });
   expect(followup.content[0]?.text).toContain("40 seats");
   expect(followup.content[0]?.text).not.toContain("12 seats");
+});
+
+test("turning meetings off during audit settlement withholds an interactive result", async () => {
+  const { desk, owner, enable } = await fixture(1);
+  await enable();
+  const bot = botIdFor(owner);
+  desk.push(bot, { owner, conversation: "0".repeat(32), areas: ["meetings"] });
+  const result = await desk.call(bot, "tinycloud_find_meetings", { title: "First call" });
+  expect(result.content[0]?.text).toBe(READ_ERRORS.off);
+  expect(desk.held(bot)).toBe(false);
 });
 
 test("expiry during the first transcript read withholds evidence from the model", async () => {

@@ -5,6 +5,7 @@
 // Details: TC-3794
 
 import type { DelegatedAccess } from "@tinyboilerplate/server";
+import { ReadGrantRefused } from "./grants.js";
 
 export const APP_PREFIX = "xyz.tinycloud.tinychat";
 export const THREADS_DATABASE = `${APP_PREFIX}/threads`;
@@ -127,8 +128,8 @@ FROM feed_cards WHERE json_valid(card_json) AND ${LATEST} ORDER BY sequence DESC
           }]
           : []);
     } catch (error) {
-      if (error instanceof FeedChatReadError) throw error;
-      partial = true; // one agent's database unreadable (not created yet, or refused): the rest still list
+      if (error instanceof FeedChatReadError || error instanceof ReadGrantRefused) throw error;
+      partial = true; // an unreadable agent database does not hide the rest
       return [];
     }
   }));
