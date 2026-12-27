@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Interleaved same-machine browser comparison, over feed-fixture-server.ts.
 // FEED_EVIDENCE=/var/tmp/... node test/perf/feed-benchmark.mjs before=http://127.0.0.1:PORT after=http://127.0.0.1:PORT
+// In parts: FEED_ENGINES=chromium,webkit FEED_CPUS=1,4 FEED_COUNTS=60,360 FEED_RUNS=10. Each sample records the machine's load.
 import { chromium, webkit } from "playwright";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { loadavg } from "node:os";
 import path from "node:path";
 
 const targets = process.argv.slice(2).map((value) => {
@@ -13,14 +15,17 @@ const out = process.env.FEED_EVIDENCE;
 if (!out || !targets.length) throw new Error("Supply FEED_EVIDENCE and label=url targets");
 mkdirSync(out, { recursive: true });
 const runs = Number(process.env.FEED_RUNS ?? 10);
+const only = (name, all) => process.env[name]?.split(",") ?? all;
+const cpus = only("FEED_CPUS", [1, 4]).map(Number), counts = only("FEED_COUNTS", [60, 360]).map(Number);
 const samples = [], failures = [];
 const output = path.join(out, `browser-${targets.map((target) => target.label).join("-")}.json`);
 for (const [engine, type] of [["chromium", chromium], ["webkit", webkit]]) {
+  if (!only("FEED_ENGINES", ["chromium", "webkit"]).includes(engine)) continue;
   let browser;
   try { browser = await type.launch({ headless: true }); }
   catch (error) { writeFileSync(path.join(out, `${engine}-unavailable.txt`), String(error)); continue; }
   try {
-    for (const cpu of engine === "chromium" ? [1, 4] : [1]) for (const count of [60, 360]) for (let run = 0; run < runs; run++) {
+    for (const cpu of engine === "chromium" ? cpus : [1]) for (const count of counts) for (let run = 0; run < runs; run++) {
       for (const target of run % 2 ? [...targets].reverse() : targets) {
         const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
         await context.route("**/*", (route) => new URL(route.request().url()).origin === target.url ? route.continue() : route.abort());
@@ -35,6 +40,8 @@ for (const [engine, type] of [["chromium", chromium], ["webkit", webkit]]) {
           }
           const fixture = `${engine}-${cpu}-${count}-${run}-${Date.now()}`;
           for (const visit of ["first", "repeat"]) {
+            const loadStart = loadavg()[0];
+            const startedAt = new Date().toISOString();
             await page.goto(`${target.url}/perf-feed.html?store&fixture=${fixture}&mode=sweep&cards=${count}&mix=mixed&syncs=0&view=expanded&network=none`, { waitUntil: "domcontentloaded" });
             await page.waitForFunction(() => window.__exoPerf?.done);
             // The first tap, made while the older cards may still be loading: how long until its panel is on screen.
@@ -102,11 +109,11 @@ for (const [engine, type] of [["chromium", chromium], ["webkit", webkit]]) {
                 return { scrollP95Ms: frames[Math.floor(frames.length * 0.95)], scrollMaxMs: frames.at(-1), scrollSlowFrames: frames.filter((frame) => frame > 50).length };
               }));
             }
-            samples.push({ label: target.label, engine, cpu, count, run, visit, ...data, ...(errors.length ? { errors: [...errors] } : {}) });
+            samples.push({ label: target.label, engine, cpu, count, run, visit, startedAt, loadStart, load: loadavg()[0], ...data, ...(errors.length ? { errors: [...errors] } : {}) });
             console.log(JSON.stringify(samples.at(-1)));
           }
         } catch (error) {
-          failures.push({ label: target.label, engine, cpu, count, run, error: String(error).split("\n")[0] });
+          failures.push({ label: target.label, engine, cpu, count, run, load: Math.round(loadavg()[0]), error: String(error).split("\n")[0] });
           console.log(JSON.stringify(failures.at(-1)));
         } finally {
           await context.close();

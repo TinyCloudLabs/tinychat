@@ -13,36 +13,50 @@ import type { PrivateFeedLayout } from "./PrivateFeedPosts";
 
 let restore: (() => void) | undefined;
 const roots = new Set<Root>();
-class QuietObserver {
-  static live = new Set<QuietObserver>();
-  readonly nodes = new Set<Element>();
-  constructor(readonly report: (records: unknown[]) => void) { QuietObserver.live.add(this); }
-  observe(node: Element) { this.nodes.add(node); }
-  unobserve(node: Element) { this.nodes.delete(node); }
-  disconnect() { QuietObserver.live.delete(this); }
-  takeRecords() { return []; }
+class QuietObserver { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
+const FAR = 100_000;
+/** Where each section's end is, by how many of its cards are mounted: px below the top of an 800 px high Feed. */
+let endTop: (id: string, mounted: number) => number = () => FAR;
+let restoreRects: (() => void) | undefined;
+function layOut(host: HTMLElement) {
+  const proto = window.HTMLElement.prototype;
+  const own = Object.getOwnPropertyDescriptor(proto, "getBoundingClientRect");
+  const plain = proto.getBoundingClientRect;
+  // Cards with a height, or the Feed takes the reader to be below all of them.
+  const height = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
+  Object.defineProperty(proto, "offsetHeight", { configurable: true, get(this: HTMLElement) { return this.dataset.cardKey ? 100 : 0; } });
+  const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top }) as DOMRect;
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    if (this.dataset.expandedMore) return rect(endTop(this.dataset.expandedMore, rows(host, this.dataset.expandedMore).length), 40);
+    return this.tagName === "MAIN" ? rect(0, 800) : plain.call(this);
+  };
+  Object.defineProperty(host.querySelector("main")!, "clientHeight", { configurable: true, value: 800 });
+  restoreRects = () => {
+    if (own) Object.defineProperty(proto, "getBoundingClientRect", own); else Reflect.deleteProperty(proto, "getBoundingClientRect");
+    if (height) Object.defineProperty(proto, "offsetHeight", height); else Reflect.deleteProperty(proto, "offsetHeight");
+  };
 }
-/** Reports where a section's end is: `top` px below the top of the Feed (negative: above it). */
-async function endAt(host: HTMLElement, id: string, top: number, isIntersecting: boolean) {
-  const target = host.querySelector(`[data-stream="${id}"] [data-expanded-more]`)!;
-  const watching = [...QuietObserver.live].filter((observer) => observer.nodes.has(target));
-  expect(watching.length).toBeGreaterThan(0);
-  await act(async () => { for (const observer of watching) observer.report([{ target, isIntersecting, boundingClientRect: { top } }]); });
+const frames = (count: number) => act(async () => { for (let n = 0; n < count; n += 1) await new Promise((resolve) => requestAnimationFrame(resolve)); });
+/** The reader scrolls, with the ends where `next` says. */
+async function scrolled(host: HTMLElement, next: typeof endTop) {
+  endTop = next;
+  await act(async () => { host.querySelector("main")!.dispatchEvent(new Event("scroll")); });
+  await frames(4);
 }
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
-  QuietObserver.live.clear();
+  restoreRects?.(); restoreRects = undefined; endTop = () => FAR;
   delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
   MotionGlobalConfig.skipAnimations = false;
   restore?.(); restore = undefined;
 });
-async function mount(count = 60, linked?: FeedCardLink, mix: "plain" | "typed" = "plain", view = "expanded", privatePosts?: PrivateFeedLayout) {
+async function mount(count = 60, linked?: FeedCardLink, mix: "plain" | "typed" = "plain", view = "expanded", privatePosts?: PrivateFeedLayout, needs = Math.round(count * .9)) {
   restore = installDom();
   window.localStorage.setItem("tinychat:feed-view-mode:v1", view);
   (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = QuietObserver;
   MotionGlobalConfig.skipAnimations = true;
-  let snapshot = buildSnapshot(Math.round(count * .9), count - Math.round(count * .9), mix);
+  let snapshot = buildSnapshot(needs, count - needs, mix);
   const listeners = new Set<() => void>();
   const seen: HomeFeedEntry[] = [];
   const source: HomeFeedSource = {
@@ -57,6 +71,8 @@ async function mount(count = 60, linked?: FeedCardLink, mix: "plain" | "typed" =
   const root = createRoot(host); roots.add(root);
   await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={source} linked={linked} privatePosts={privatePosts} {...(view === "expanded" ? {} : { adaptive: { enabled: true } })} /></MemoryRouter>));
   await act(async () => {});
+  layOut(host);
+  await scrolled(host, () => FAR); // The size observer's first look, once the Feed has a height.
   return {
     host, source, seen,
     /** Leaves the Feed and comes back to it, as moving to another screen does. */
@@ -237,49 +253,82 @@ test("a direct link beyond the first page is mounted in its original section", a
   expect(target?.closest("[data-stream]")?.getAttribute("data-stream")).toBe("needs");
 });
 
+const FIRST = EXPANDED_INITIAL_SIZE, NEXT = EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE;
+
 test("scrolling near a section's end mounts the next page", async () => {
   const { host } = await mount();
-  await endAt(host, "needs", 1200, true);
-  expect(rows(host, "needs")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
+  await scrolled(host, (id, mounted) => id === "needs" && mounted === FIRST ? 1200 : FAR);
+  expect(rows(host, "needs")).toHaveLength(NEXT);
+  await scrolled(host, (id, mounted) => id === "needs" && mounted === NEXT ? 2000 : FAR);
+  expect(rows(host, "needs")).toHaveLength(NEXT + EXPANDED_PAGE_SIZE);
 });
 
-test("a scroll that passes a section's end before its next page is there still gets that page", async () => {
+test("a scroll that passes a section's end between two frames, and the next one too, goes on through the section", async () => {
   const { host } = await mount();
-  await endAt(host, "needs", 4000, false);
-  await endAt(host, "needs", -300, false);
-  expect(rows(host, "needs")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
+  await scrolled(host, (id, mounted) => id === "needs" && mounted <= NEXT ? -300 : FAR);
+  expect(rows(host, "needs")).toHaveLength(NEXT + EXPANDED_PAGE_SIZE);
 });
 
 test("near both ends only the section the reader comes to first grows", async () => {
   const { host } = await mount(360);
-  const target = (id: string) => host.querySelector(`[data-stream="${id}"] [data-expanded-more]`)!;
-  const records = ["needs", "updates"].map((id, index) => ({ target: target(id), isIntersecting: true, boundingClientRect: { top: 900 + index * 300 } }));
-  await act(async () => { for (const observer of [...QuietObserver.live].filter((item) => item.nodes.has(target("needs")))) observer.report(records); });
-  expect(rows(host, "needs")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
-  expect(rows(host, "updates")).toHaveLength(EXPANDED_INITIAL_SIZE);
-});
-
-test("a scroll that also passes the next end before anyone reports it goes on through the section", async () => {
-  const { host } = await mount();
-  await endAt(host, "needs", 1200, true);
-  await endAt(host, "needs", -300, false);
-  expect(rows(host, "needs")).toHaveLength(EXPANDED_INITIAL_SIZE + 2 * EXPANDED_PAGE_SIZE);
+  await scrolled(host, (id, mounted) => mounted > FIRST ? FAR : id === "needs" ? 900 : 1200);
+  expect(rows(host, "needs")).toHaveLength(NEXT);
+  expect(rows(host, "updates")).toHaveLength(FIRST);
 });
 
 test("coming back to the Feed finds as many cards as were there, so the reading position can be restored", async () => {
   const view = await mount();
-  await endAt(view.host, "needs", 1200, true);
-  await endAt(view.host, "needs", 1200, true);
+  await scrolled(view.host, (id, mounted) => id === "needs" && mounted === FIRST ? 1200 : FAR);
   const before = rows(view.host, "needs").map((row) => row.dataset.cardKey);
+  expect(before).toHaveLength(NEXT);
   await view.reopen();
   expect(rows(view.host, "needs").map((row) => row.dataset.cardKey)).toEqual(before);
 });
 
-test("a reader who jumped to a later section never has the one above grow", async () => {
-  const { host } = await mount();
-  await endAt(host, "needs", -300, false);
-  await endAt(host, "needs", -10, true);
-  expect(rows(host, "needs")).toHaveLength(EXPANDED_INITIAL_SIZE);
+test("a jump with the Feed map never grows the section above, even if it stands still for a while; scrolling back up does", async () => {
+  const { host } = await mount(360);
+  const main = host.querySelector("main")!;
+  const updates = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.startsWith("Updates"))!;
+  await act(async () => updates.click());
+  const above: typeof endTop = (id) => id === "needs" ? -300 : FAR;
+  await scrolled(host, above);
+  // The page is stuck: time passes, but no frame is drawn.
+  const stuck = Date.now() + 400;
+  while (Date.now() < stuck) { /* busy */ }
+  main.scrollTop += 10;
+  await scrolled(host, above);
+  await frames(25);
+  await scrolled(host, above);
+  expect(rows(host, "needs")).toHaveLength(FIRST);
+  // Back up until the end is on screen, and down again: Updates is still what is being read.
+  await scrolled(host, (id) => id === "needs" ? 700 : FAR);
+  await scrolled(host, above);
+  expect(rows(host, "needs")).toHaveLength(FIRST);
+  // Up until it is below the screen.
+  await scrolled(host, (id, mounted) => id === "needs" && mounted === FIRST ? 900 : FAR);
+  expect(rows(host, "needs")).toHaveLength(NEXT);
+});
+
+test("a jump to a last section too short to come to the top doesn't grow the one before it, still on screen", async () => {
+  const { host } = await mount(60);
+  const updates = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.startsWith("Updates"))!;
+  endTop = (id) => id === "needs" ? 300 : FAR;
+  await act(async () => updates.click());
+  await frames(25);
+  await scrolled(host, endTop);
+  expect(rows(host, "needs")).toHaveLength(FIRST);
+});
+
+test("cards arriving in a section that was whole don't grow it above a reader further down", async () => {
+  const { host, arrive } = await mount(20, undefined, "plain", "expanded", undefined, 4);
+  expect(rows(host, "needs")).toHaveLength(4);
+  await scrolled(host, (id) => id === "needs" ? -300 : FAR);
+  await arrive(10);
+  const count = rows(host, "needs").length;
+  await scrolled(host, (id) => id === "needs" ? -300 : FAR);
+  expect(section(host, "needs").querySelector("h2")?.textContent).toContain("14");
+  expect(rows(host, "needs")).toHaveLength(count);
+  expect(count).toBeLessThan(14);
 });
 
 test("native Find's shortcut makes every active card searchable", async () => {

@@ -128,8 +128,11 @@ const SENDING_COPY = "Sending…";
 const UNDO_AVAILABLE = "Undo is available until then.";
 /** Long enough for the list's boxes to take a background update's places before a tap may morph them again. */
 const QUIET_MORPH_MS = 120;
-/** A jump through the Feed is over once nothing has scrolled for this long. */
-const JUMP_IDLE_MS = 300;
+/** A jump through the Feed is over once it has stood still for this many drawn frames: time alone passes on a page that is stuck. */
+const JUMP_STILL_FRAMES = 15;
+/** How far below the screen a section's next cards are drawn: between frames while there is time, at once when there is not. */
+const NEXT_PAGE_AHEAD_PX = 1500;
+const NEXT_PAGE_NOW_PX = 500;
 
 type ScrollAnchor = { slotId?: string; key?: string; offset: number };
 const lineageNodes = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-lineage-key]")];
@@ -1015,10 +1018,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const liveEnds = useRef<{ reset?: string; ends: LiveEnds }>({ ends: endsBySource.get(source) ?? new Map() });
   // Cards the owner has typed in, by lineage. Most fields keep their words only while mounted, so these stay mounted.
   const typedIn = useRef(new Set<string>());
-  // The sections whose mounted end the reader is still coming to; one they jumped past is not among them.
-  const endsAhead = useRef(new Set<string>());
-  // A jump (the island, a linked card, coming back to where they were) passes a section's end without mounting more of it.
-  const [jumping, setJumping] = useState(() => (scrollBySource.get(source) ?? 0) > 0);
+  // Sections whose mounted end the reader jumped past (the Feed map, a linked card, coming back to where they were):
+  // these don't grow above the reader. `knownEnds`: the sections that had an end at the last look.
+  const jumpedPast = useRef(new Set<string>());
+  const knownEnds = useRef<ReadonlySet<string>>(new Set());
+  /** Ends the jump that is still scrolling; null when there is none. */
+  const stopJump = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopJump.current?.(), []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
   // The agent view over the list: every agent ("list"), or one agent's page, by its agent key.
@@ -2338,71 +2344,103 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const expandLiveSection = (key: string, all = false) => {
     const mounted = sectionWindows.get(key)?.shown.length ?? 0;
     const total = sections.find(([id]) => (id || "cards") === key)?.[2].length ?? 0;
-    setLiveLimits((current) => ({
-      reset: windowReset,
-      limits: { ...(current.reset === windowReset ? current.limits : {}), [key]: all ? total : mounted + EXPANDED_PAGE_SIZE },
-    }));
+    const limit = all ? total : Math.min(total, mounted + EXPANDED_PAGE_SIZE);
+    setLiveLimits((current) => {
+      const limits = current.reset === windowReset ? current.limits : undefined;
+      if ((limits?.[key] ?? 0) >= limit) return current;
+      return { reset: windowReset, limits: { ...limits, [key]: limit } };
+    });
   };
-  const expandLiveRef = useRef(expandLiveSection);
-  expandLiveRef.current = expandLiveSection;
   const truncatedSignature = viewMode === "expanded" && agentPage === null
-    ? [...sectionWindows].filter(([key, window]) => key !== "history" && window.hidden > 0).map(([key, window]) => `${key}:${window.shown.length}`).join("|")
+    ? `${windowReset}|${[...sectionWindows].filter(([key, window]) => key !== "history" && window.hidden > 0).map(([key, window]) => `${key}:${window.shown.length}`).join("|")}`
     : "";
-  /** Whether a section's end is still below the top of what the reader sees. */
-  const isAhead = (top: number, root: HTMLElement) => top >= root.getBoundingClientRect().top + coveredHeight();
+  /** The ends of the sections that have more cards, top to bottom, and whether each is above what the reader sees. */
+  const sectionEnds = (root: HTMLElement) => {
+    const line = root.getBoundingClientRect().top + coveredHeight();
+    const ends = [...root.querySelectorAll<HTMLElement>("[data-expanded-more]")].map((node) => {
+      const { top } = node.getBoundingClientRect();
+      return { node, key: node.dataset.expandedMore!, top, above: top < line };
+    });
+    // An end that is new and already above the reader (cards arrived in a section that was whole, a new view): not theirs to fill.
+    for (const { key, above } of ends) if (above && !knownEnds.current.has(key)) jumpedPast.current.add(key);
+    knownEnds.current = new Set(ends.map(({ key }) => key));
+    for (const key of jumpedPast.current) if (!knownEnds.current.has(key)) jumpedPast.current.delete(key);
+    return ends;
+  };
+  const askedAhead = useRef("");
+  /**
+   * Mounts the next page of the section the reader is coming to. Looked up on every scroll: an observer reports nothing
+   * when a quick scroll takes an end from below the screen to above it between two frames.
+   */
+  const checkEnds = () => {
+    const root = mainRef.current;
+    if (!root?.clientHeight || !truncatedSignature || stopJump.current || root.closest("[hidden],[inert]")) return;
+    const { bottom } = root.getBoundingClientRect();
+    const next = sectionEnds(root).find(({ key, top }) => {
+      // Scrolling back up, not before the end is out of sight below: until then new cards would push away what is being read.
+      if (top >= bottom) jumpedPast.current.delete(key);
+      return !jumpedPast.current.has(key);
+    });
+    if (!next) return;
+    const below = next.top - bottom;
+    if (next.above) {
+      // Scrolled past before the page was there: the scroll goes on through its cards, not in the next section.
+      const { scrollTop } = root;
+      flushSync(() => expandLiveSection(next.key));
+      root.scrollTop = scrollTop;
+    } else if (below < NEXT_PAGE_NOW_PX) expandLiveSection(next.key);
+    else if (below < NEXT_PAGE_AHEAD_PX && askedAhead.current !== truncatedSignature) {
+      askedAhead.current = truncatedSignature;
+      startTransition(() => expandLiveSection(next.key));
+    }
+  };
+  const checkEndsRef = useRef(checkEnds);
+  useLayoutEffect(() => { checkEndsRef.current = checkEnds; });
+  useLayoutEffect(() => {
+    // Without a height (another screen is showing) nothing is above or below yet; the size observer looks when there is one.
+    if (mainRef.current?.clientHeight) sectionEnds(mainRef.current);
+  }, [truncatedSignature]);
   useEffect(() => {
     const root = mainRef.current;
-    const ends = [...root?.querySelectorAll<HTMLElement>("[data-expanded-more]") ?? []];
-    const keys = ends.map((end) => end.dataset.expandedMore!);
-    // A section that was whole has no end to come to: cards that arrive in it later must not push down who reads below.
-    for (const key of endsAhead.current) if (!keys.includes(key)) endsAhead.current.delete(key);
-    if (!root || !ends.length || jumping || typeof IntersectionObserver === "undefined") return;
-    const passed = new Set<string>();
-    const watch = (ahead: number, mount: (key: string) => void) => {
-      const observer = new IntersectionObserver((records) => {
-        for (const record of records) {
-          const key = (record.target as HTMLElement).dataset.expandedMore!;
-          if (isAhead(record.boundingClientRect.top, root)) {
-            endsAhead.current.add(key);
-            // Only the section the reader comes to first: its next page pushes the one after it out of reach again.
-            const first = keys.find((other) => endsAhead.current.has(other)) === key;
-            if (record.isIntersecting && first) { observer.unobserve(record.target); mount(key); }
-          } else if (endsAhead.current.has(key) && !passed.has(key)) {
-            // Scrolled past before the page was there: the scroll goes on through its cards, not in the next section.
-            passed.add(key);
-            const { scrollTop } = root;
-            flushSync(() => expandLiveRef.current(key));
-            root.scrollTop = scrollTop;
-          }
-        }
-      }, { root, rootMargin: `0px 0px ${ahead}px 0px` });
-      for (const end of ends) observer.observe(end);
-      return observer;
-    };
-    // Well ahead of the screen the next page is a transition, drawn in slices between frames, so scrolling goes on
-    // meanwhile. A scroll fast enough to come near the end first gets it at once, before it passes into the next section.
-    const observers = [
-      watch(1500, (key) => startTransition(() => expandLiveRef.current(key))),
-      watch(500, (key) => expandLiveRef.current(key)),
-    ];
-    return () => { for (const observer of observers) observer.disconnect(); };
-  }, [truncatedSignature, source, jumping]);
-  // Over once nothing has scrolled for a moment (WebKit has no `scrollend` on older systems); the observer then starts
-  // afresh and mounts the next page if the jump ended near a section's end.
-  useEffect(() => {
-    const root = mainRef.current;
-    if (!root || !jumping || !feedShown) return;
-    const landed = () => {
-      for (const end of root.querySelectorAll<HTMLElement>("[data-expanded-more]")) {
-        if (!isAhead(end.getBoundingClientRect().top, root)) endsAhead.current.delete(end.dataset.expandedMore!);
+    if (!root || !truncatedSignature) return;
+    const check = () => checkEndsRef.current();
+    const frame = requestAnimationFrame(check);
+    root.addEventListener("scroll", check, { passive: true });
+    const size = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
+    size?.observe(root);
+    return () => { cancelAnimationFrame(frame); root.removeEventListener("scroll", check); size?.disconnect(); };
+  }, [truncatedSignature, source]);
+  /** Called before a scroll to `target` the reader asked for by a tap: it passes the ends of sections without filling them. */
+  const startJump = (root: HTMLElement, target: HTMLElement) => {
+    stopJump.current?.();
+    if (viewMode !== "expanded") return;
+    let frame = 0, still = 0, last = -1;
+    const land = (arrived: boolean) => {
+      stopJump.current?.();
+      // Near the end of the Feed the scroll stops short of its target, with the end before it still on screen.
+      for (const { node, key, above } of sectionEnds(root)) {
+        if (above || (arrived && node.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING)) jumpedPast.current.add(key);
       }
-      setJumping(false);
+      checkEndsRef.current();
     };
-    let timer = setTimeout(landed, JUMP_IDLE_MS);
-    const moved = () => { clearTimeout(timer); timer = setTimeout(landed, JUMP_IDLE_MS); };
-    root.addEventListener("scroll", moved, { passive: true });
-    return () => { clearTimeout(timer); root.removeEventListener("scroll", moved); };
-  }, [jumping, feedShown]);
+    const takeOver = () => land(false);
+    const step = () => {
+      still = root.scrollTop === last ? still + 1 : 0;
+      last = root.scrollTop;
+      if (still >= JUMP_STILL_FRAMES) land(true);
+      else frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    // The reader's own scroll takes over from the jump.
+    root.addEventListener("wheel", takeOver, { passive: true });
+    root.addEventListener("touchmove", takeOver, { passive: true });
+    stopJump.current = () => {
+      cancelAnimationFrame(frame);
+      root.removeEventListener("wheel", takeOver);
+      root.removeEventListener("touchmove", takeOver);
+      stopJump.current = null;
+    };
+  };
   // Browser Find remains native. Its shortcut materializes the active lists first; the menu's Find can use Show all.
   useEffect(() => {
     const find = (event: globalThis.KeyboardEvent) => {
@@ -2505,7 +2543,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const rests = coveredHeight() + 8;
     const off = offset < coveredHeight() || offset > root.clientHeight - 80;
     if (target.fold ? off : single ? Math.abs(offset - rests) > 2 : off) {
-      if (viewMode === "expanded") setJumping(true);
+      startJump(root, node);
       root.scrollTo({ top: root.scrollTop + offset - rests, behavior });
     }
   });
@@ -3612,7 +3650,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       if (!node) return;
       setSection(next);
       const top = root.scrollTop + node.getBoundingClientRect().top - root.getBoundingClientRect().top - pinnedHeight();
-      if (viewMode === "expanded") setJumping(true);
+      startJump(root, node);
       root.scrollTo({ top, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     };
     if (next === "history" && !historyOpen) {
@@ -3624,6 +3662,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     scrollToNode();
   }
   // Scrolling moves the island's highlight to the last section whose top has come up under the pinned row.
+  const syncSection = useEffectEvent((current: StreamSection) => {
+    // Don't queue a render on every scroll frame while a page transition is pending.
+    if (section !== current) setSection(current);
+  });
   useEffect(() => {
     const root = mainRef.current;
     if (!root) return;
@@ -3632,7 +3674,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       const firstStream = root.querySelector<HTMLElement>("[data-stream]")?.dataset.stream as StreamSection | undefined;
       let current: StreamSection = firstStream ?? "needs";
       for (const node of root.querySelectorAll<HTMLElement>("[data-stream]")) if (node.getBoundingClientRect().top <= line) current = node.dataset.stream as StreamSection;
-      setSection((previous) => (previous === current ? previous : current));
+      syncSection(current);
     };
     let rafId: number | null = null;
     const onScroll = () => {
