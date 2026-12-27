@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { appendMessage, DEFAULT_TITLE, getThread, listThreads, normalizeUserTitle, setThreadTitle, useLocalThreadStorage, deleteThread } from "./threadStore";
+import { appendCompaction, appendMessage, DEFAULT_TITLE, getLatestCompaction, getThread, isKnownThreadId, listThreads, normalizeUserTitle, setThreadTitle, useLocalThreadStorage, deleteThread } from "./threadStore";
 
 class SqlService {
   readonly sqlite = new Database(":memory:");
   beforeBatch: (() => void) | null = null;
+  constructor(private readonly autocommitBatch = false) {}
   query = async (sql: string, params: unknown[] = []) => {
     try {
       return { ok: true as const, data: { rows: this.sqlite.query(sql).values(...(params as never[])) } };
@@ -15,8 +16,8 @@ class SqlService {
   };
   execute = async (sql: string, params: unknown[] = []) => {
     try {
-      this.sqlite.query(sql).run(...(params as never[]));
-      return { ok: true as const, data: { rows: [] } };
+      const { changes } = this.sqlite.query(sql).run(...(params as never[]));
+      return { ok: true as const, data: { changes } };
     } catch (error) {
       return { ok: false as const, error: { code: "SQL", message: String(error) } };
     }
@@ -25,14 +26,11 @@ class SqlService {
     try {
       this.beforeBatch?.();
       this.beforeBatch = null;
-      this.sqlite.run("BEGIN");
-      try {
+      const run = () => {
         for (const op of operations) this.sqlite.query(op.sql).run(...((op.params ?? []) as never[]));
-        this.sqlite.run("COMMIT");
-      } catch (error) {
-        this.sqlite.run("ROLLBACK");
-        throw error;
-      }
+      };
+      if (this.autocommitBatch) run();
+      else this.sqlite.transaction(run)();
       return { ok: true as const, data: { rows: [] } };
     } catch (error) {
       return { ok: false as const, error: { code: "SQL", message: String(error) } };
@@ -120,13 +118,18 @@ describe("renaming a chat", () => {
     expect(titleRow(service, "t1")).toBe("Another");
   });
 
-  test("deleting a chat removes its marker", async () => {
+  test("deleting a chat removes its title marker and saved summaries, but not another chat’s summaries", async () => {
     const service = new SqlService();
     const tcw = tcwFor(service);
     await appendMessage(tcw, "t1", user("m1", "First"));
+    await appendMessage(tcw, "t2", user("m2", "Second"));
     await setThreadTitle(tcw, "t1", "Mine");
+    await appendCompaction(tcw, "t1", "m1", "First summary");
+    await appendCompaction(tcw, "t2", "m2", "Second summary");
     await deleteThread(tcw, "t1");
     expect(marker(service, "t1")).toBe(false);
+    expect(await getLatestCompaction(tcw, "t1")).toBeNull();
+    expect(service.sqlite.query("SELECT thread_id, summary FROM compactions").values()).toEqual([["t2", "Second summary"]]);
   });
 
   test("renaming a chat that does not exist stores nothing", async () => {
@@ -145,6 +148,87 @@ describe("renaming a chat", () => {
     expect((await getThread(tcw, "t1"))?.title).toBe("Mine");
     await setThreadTitle(tcw, "t1", "");
     expect((await getThread(tcw, "t1"))?.title).toBe("First");
+  });
+});
+
+describe("deleting a chat", () => {
+  const targets = [
+    ["compactions", "thread_id"],
+    ["messages", "thread_id"],
+    ["settings", "key"],
+    ["threads", "id"],
+  ] as const;
+
+  for (const [failureAt, [table]] of targets.entries()) {
+    test(`a failure deleting ${table} leaves the chat retryable without touching another chat`, async () => {
+      const service = new SqlService(true);
+      try {
+        const tcw = tcwFor(service);
+        const id = `delete-${table}`;
+        const other = `keep-${table}`;
+        const rows = (chat: string) => targets.map(([name, column]) =>
+          service.sqlite.query(`SELECT * FROM ${name} WHERE ${column} = ?`)
+            .values(name === "settings" ? `thread-title-user:${chat}` : chat));
+        for (const chat of [id, other]) {
+          await appendMessage(tcw, chat, user(`msg-${chat}`, chat));
+          await setThreadTitle(tcw, chat, "A named chat");
+          await appendCompaction(tcw, chat, `msg-${chat}`, `Summary of ${chat}`);
+        }
+        await listThreads(tcw);
+        const before = rows(id);
+        const untouched = rows(other);
+        service.sqlite.run(`CREATE TRIGGER refuse_delete BEFORE DELETE ON ${table}
+          BEGIN SELECT RAISE(ABORT, 'delete interrupted'); END`);
+
+        await expect(deleteThread(tcw, id)).rejects.toThrow("delete interrupted");
+        expect(titleRow(service, id)).toBe("A named chat");
+        expect(isKnownThreadId(tcw, id)).toBe(true);
+        expect((await getLatestCompaction(tcw, id))?.summary).toBe(`Summary of ${id}`);
+        expect(rows(id)).toEqual(before.map((values, index) => index < failureAt ? [] : values));
+        expect(rows(other)).toEqual(untouched);
+
+        service.sqlite.run("DROP TRIGGER refuse_delete");
+        await deleteThread(tcw, id);
+        expect(rows(id)).toEqual([[], [], [], []]);
+        expect(isKnownThreadId(tcw, id)).toBe(false);
+        expect(await getLatestCompaction(tcw, id)).toBeNull();
+        expect(rows(other)).toEqual(untouched);
+      } finally {
+        service.sqlite.close();
+      }
+    });
+  }
+
+  test("a checkpoint queued by another client cannot recreate a deleted chat's summary", async () => {
+    const service = new SqlService(true);
+    try {
+      const tcw = tcwFor(service);
+      const other = tcwFor(service);
+      const id = "deleted-before-checkpoint";
+      await appendMessage(tcw, id, user("m1", "First"));
+      const updated = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const execute = service.execute;
+      service.execute = async (sql, params) => {
+        if (sql.includes("INSERT INTO compactions")) {
+          updated.resolve();
+          await resume.promise;
+        }
+        return execute(sql, params);
+      };
+      const pending = appendCompaction(other, id, "m1", "Late summary");
+      await updated.promise;
+      try {
+        await deleteThread(tcw, id);
+      } finally {
+        resume.resolve();
+      }
+      expect(await pending).toMatchObject({ threadId: id, coversThroughMessageId: "m1", summary: "Late summary" });
+      expect(await getLatestCompaction(other, id)).toBeNull();
+      expect(service.sqlite.query("SELECT summary FROM compactions WHERE thread_id = ?").values(id)).toEqual([]);
+    } finally {
+      service.sqlite.close();
+    }
   });
 });
 
