@@ -179,6 +179,7 @@
       "dependencies": {
         "@tinyboilerplate/core": "workspace:*",
         "@tinycloud/node-sdk": "3.39.1",
+        "@tinycloud/sdk-core": "3.37.1",
         "jose": "^5.0.0",
         "siwe": "^2.3.2",
       },
