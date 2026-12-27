@@ -1,59 +1,45 @@
-import type { BillingConfig } from "./billingApi";
+import type { BillingPlan } from "./billingApi";
 
-/** What the client knows about the signed-in account's plan and credit window. */
 export interface CreditLimitContext {
-  /** Display name of the plan, or null when the billing data has not loaded. */
-  tierName: string | null;
-  /** ISO time the credit window resets, from the billing status, or null. */
+  /** ISO reset time for the account's usage window. */
   resetsAt: string | null;
 }
 
+export const OUT_OF_CREDITS = "You've used all your credits, so this message got no reply.";
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const DAY_MS = 86_400_000;
 
-function utcDayStart(ms: number): number {
-  return Math.floor(ms / DAY_MS) * DAY_MS;
-}
+const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
-/**
- * A short UTC time such as "tomorrow at 00:00 UTC" or "Tuesday at 14:05 UTC".
- * Returns null when the time is missing, unparseable or already past, so a
- * stale billing status never produces a wrong date.
- */
+/** A reset in the person's time zone, or no prediction for a missing or past reset. */
 export function formatResetTime(resetsAt: string | null | undefined, now: number): string | null {
   if (!resetsAt) return null;
   const at = Date.parse(resetsAt);
   if (!Number.isFinite(at) || at <= now) return null;
   const date = new Date(at);
-  const clock = `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")} UTC`;
-  const days = Math.round((utcDayStart(at) - utcDayStart(now)) / DAY_MS);
-  if (days === 0) return `today at ${clock}`;
-  if (days === 1) return `tomorrow at ${clock}`;
-  const weekday = WEEKDAYS[date.getUTCDay()];
-  return days >= 7 ? `next ${weekday} at ${clock}` : `${weekday} at ${clock}`;
+  const today = new Date(now);
+  // Compare local calendar dates, not the elapsed hours across a daylight-saving change.
+  const days = (Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) -
+    Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / DAY_MS;
+  const day = days === 0 ? "today" : days === 1 ? "tomorrow" : days < 7 ? WEEKDAYS[date.getDay()] : `on ${dateFormat.format(date)}`;
+  return `${day} at ${clockFormat.format(date)}`;
 }
 
-/**
- * The text for a message that got no reply because the account is out of
- * credits. It does not say whether anything was charged: a turn that stopped
- * after a tool round is charged for the usage it observed.
- */
-export function outOfCreditsMessage(context: CreditLimitContext, now: number): string {
-  const plan = context.tierName ? `the ${context.tierName} plan` : "your plan";
-  const base = `You're out of credits on ${plan}, so this message got no reply.`;
+export function outOfCreditsMessage(context: CreditLimitContext, now: number, noCreditsUsed = false): string {
+  const base = noCreditsUsed ? "You've used all your credits, so this message got no reply and used no credits." : OUT_OF_CREDITS;
   const when = formatResetTime(context.resetsAt, now);
-  return when ? `${base} Credits reset ${when}.` : base;
+  return when ? `${base} You'll get new ones ${when}.` : base;
 }
 
-/**
- * True when a higher tier exists, judged by credit allowance in the public
- * billing config. The free plan always has an upgrade. An unknown tier or a
- * missing config counts as upgradable, so the pricing dialog is only withheld
- * when a paid top tier is positively known.
- */
-export function hasUpgradeTier(config: BillingConfig | null, tierId: string): boolean {
-  if (tierId === "free" || !config) return true;
-  const current = config.tiers.find((tier) => tier.id === tierId);
-  if (!current) return true;
-  return config.tiers.some((tier) => tier.creditBudget > current.creditBudget);
+/** Normalise for comparison only. Calendar-month allowances use the current UTC month's actual length. */
+export function creditsPerDay(credits: number, window: BillingPlan["period_anchor"], now = Date.now()): number {
+  switch (window) {
+    case "utc_day": return credits;
+    case "anchored_week": return credits / 7;
+    case "calendar_month": {
+      const date = new Date(now);
+      return credits / new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+    }
+  }
 }

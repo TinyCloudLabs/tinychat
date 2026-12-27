@@ -1,4 +1,6 @@
 import { clearSessionAfterHandoff } from "./sessionSignedOut";
+import { BILLING_PAUSED_NOTICE } from "./billingPresentation";
+import { OUT_OF_CREDITS, outOfCreditsMessage } from "./creditLimit";
 import {
   type SessionStore,
 } from "@tinyboilerplate/client";
@@ -15,7 +17,10 @@ export interface ChatMessage {
 export interface PaywallErrorPayload {
   error: "model_not_allowed" | "credit_budget_exceeded";
   message: string;
-  tier: string;
+  tier: string | null;
+  windowKind?: "utc_day" | "anchored_week" | "calendar_month";
+  noCreditsUsed?: boolean;
+  billingPaused?: boolean;
   requiredTier?: "plus" | "pro";
   usage?: { used: number; limit: number; resetsAt: string };
 }
@@ -49,10 +54,21 @@ export interface UsageInfo {
 export class PaywallError extends Error {
   readonly payload: PaywallErrorPayload;
   constructor(payload: PaywallErrorPayload) {
-    super(payload.message || "This action requires an upgrade.");
+    super(payload.billingPaused === true ? BILLING_PAUSED_NOTICE
+      : payload.error === "credit_budget_exceeded"
+        ? outOfCreditsMessage({ resetsAt: payload.usage?.resetsAt ?? null }, Date.now(), payload.noCreditsUsed === true)
+        : "This model is not available.");
     this.name = "PaywallError";
     this.payload = payload;
   }
+}
+
+export async function readPaywallResponse(response: Response): Promise<PaywallErrorPayload> {
+  const body: PaywallErrorPayload | null = await response.json().catch(() => null);
+  if (body?.error === "credit_budget_exceeded" || body?.error === "model_not_allowed") {
+    return typeof body.tier === "string" || body.tier === null ? body : { ...body, tier: null };
+  }
+  return { error: "credit_budget_exceeded", message: OUT_OF_CREDITS, tier: null };
 }
 
 export class ModelSelectionError extends Error {
@@ -279,16 +295,7 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<st
     // Paywalled: parse the typed body, broadcast so the UI can open the
     // pricing dialog, and throw PaywallError so the human message still renders
     // in-chat via ErrorPrimitive.
-    let payload: PaywallErrorPayload;
-    try {
-      payload = (await res.json()) as PaywallErrorPayload;
-    } catch {
-      payload = {
-        error: "credit_budget_exceeded",
-        message: "You've reached your plan's limit. Upgrade to continue.",
-        tier: "free",
-      };
-    }
+    const payload = await readPaywallResponse(res);
     emitBilling({ type: "paywall", payload });
     throw new PaywallError(payload);
   }
@@ -318,6 +325,7 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<st
     // consumes the body, so the generic branch reads statusText only.
     const { overflow, detail, code } = await classifyContextOverflow(res);
     if (overflow) throw overflow;
+    if (code === "billing_unavailable") throw new Error(BILLING_PAUSED_NOTICE);
     if (code === "private_response_unverified") {
       throw new Error("The model service could not complete this request. Try again later.");
     }

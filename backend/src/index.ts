@@ -464,7 +464,7 @@ async function main() {
   if (LEDGER_SERVICE_URL && LEDGER_SERVICE_SECRET) {
     ledgerFlusher = new LedgerFlusher(LEDGER_SERVICE_URL, LEDGER_SERVICE_SECRET);
     ledgerFlusher.start();
-    ledgerRehydrator = new LedgerRehydrator(LEDGER_SERVICE_URL, LEDGER_SERVICE_SECRET);
+    ledgerRehydrator = new LedgerRehydrator(LEDGER_SERVICE_URL, LEDGER_SERVICE_SECRET, ledgerFlusher);
     console.log("[startup] ledger shadow-push + rehydration enabled.");
   } else {
     console.warn(
@@ -1118,7 +1118,13 @@ async function main() {
     config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter, registry: botsRegistry, historyEnabled, meetingsAvailable,
     // Read only when bots are configured: with bots off no route uses it, and startup calls nothing it does not need.
     ...(botsConfig ? { capMode: capModeFromEnv(process.env) } : {}),
-    planOf: async address => planFor((await resolveTier(address)).tier),
+    planOf: async address => {
+      const { tier } = await resolveTier(address);
+      if (tier !== null) return planFor(tier);
+      const plans = ledgerRehydrator?.plans;
+      if (!plans || await plans.get(address) === "legacy") return planFor("free");
+    },
+    billingPlans: ledgerRehydrator?.plans,
     onDeleting: (address, key) => { void botDeletions?.run(address, key); },
   }));
 
@@ -1153,6 +1159,7 @@ async function main() {
                 isModelOffered: (m: string) => isOfferedModel(m),
                 flusher: ledgerFlusher,
                 rehydrator: ledgerRehydrator,
+                plans: ledgerRehydrator?.plans,
               },
             }
           : {}),
@@ -1169,6 +1176,7 @@ async function main() {
     createChatRouter({
       flusher: ledgerFlusher,
       rehydrator: ledgerRehydrator,
+      plans: ledgerRehydrator?.plans,
       redpillFetch: redPillAciFetch(redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS),
       paidLimiter: paidChatLimiter,
     }),
@@ -1185,7 +1193,7 @@ async function main() {
       did,
     }),
   );
-  app.use("/api/billing", createBillingRouter({ authMiddleware, rehydrator: ledgerRehydrator, accountEraseEnabled: accountEraseOn }));
+  app.use("/api/billing", createBillingRouter({ authMiddleware, rehydrator: ledgerRehydrator, plans: ledgerRehydrator?.plans, accountEraseEnabled: accountEraseOn }));
 
   // One PTX client serves the private cloud relay below and the account-deletion purge (TC-3166).
   const privateCloudPtxClient = privateCloudTranscription.enabled

@@ -23,6 +23,15 @@ afterEach(async () => {
 });
 
 describe("UsageIndicator", () => {
+  test("a zero allowance shows 0 / 0 in the chip and usage details", async () => {
+    const zero: BillingStatus = { ...status, usage: { used: 0, limit: 0, resetsAt: "" } };
+    await act(async () => root!.render(<UsageIndicator status={zero} tierName={null} onOpenRates={() => {}} />));
+    const chip = host.querySelector<HTMLButtonElement>('button[aria-label="Usage"]')!;
+    expect(chip.textContent).toContain("0 / 0");
+    await act(async () => chip.click());
+    expect(host.querySelector('[aria-label="Usage and plan details"]')?.textContent).toContain("0 / 0 credits");
+  });
+
   test("web and desktop: the chip opens the plans", async () => {
     const opened: string[] = [];
     await act(async () => root!.render(<UsageIndicator status={status} tierName={null} onClick={() => opened.push("plans")} onOpenRates={() => {}} />));

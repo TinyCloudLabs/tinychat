@@ -45,6 +45,7 @@ describe("TinyChat OpenAPI spec", () => {
   test("documents billing routes, paywall errors, and cents-based pricing", () => {
     // Public pricing + rates + webhook are unauthenticated; status/checkout/portal need auth.
     expect(paths()["/api/billing/config"].get.security).toEqual([]);
+    expect(paths()["/api/billing/plans"].get.security).toEqual([]);
     expect(paths()["/api/billing/rates"].get.security).toEqual([]);
     expect(paths()["/api/billing/webhook"].post.security).toEqual([]);
     expect(paths()["/api/billing/status"].get.security).toEqual([{ bearerAuth: [] }]);
@@ -75,9 +76,9 @@ describe("TinyChat OpenAPI spec", () => {
     expect(schemas.TierInfo.properties).not.toHaveProperty("tokenBudget");
     // Weekly-windows: budgetWindow enum must stay [day, week] (never revert to month).
     expect(schemas.TierInfo.properties.budgetWindow.enum).toEqual(["day", "week"]);
-    // SubscriptionInfo must carry the billing anchor for weekly-window math.
-    expect(schemas.SubscriptionInfo.required).toContain("anchor");
+    // Older responses keep the anchor; current responses expose the chosen window.
     expect(schemas.SubscriptionInfo.properties.anchor).toBeTruthy();
+    expect(schemas.BillingStatus.properties.windowKind.enum).toEqual(["utc_day", "anchored_week", "calendar_month"]);
     // Rates response contract.
     expect(schemas.RatesResponse.required).toEqual(["baseline", "models"]);
     expect(schemas.RateInfo.required).toEqual([
@@ -93,8 +94,7 @@ describe("TinyChat OpenAPI spec", () => {
     expect(paths()["/api/billing/rates"].get.responses["500"]).toEqual({
       $ref: "#/components/responses/InternalError",
     });
-    // Display prices documented as integer cents.
-    expect(schemas.TierInfo.properties.priceMonthly.description).toContain("cents");
+    expect(schemas.BillingPlan.properties.price_cents.description).toContain("cents");
   });
 
   test("does not expose the removed probe route", () => {

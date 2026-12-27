@@ -345,10 +345,7 @@ paths:
   /api/billing/config:
     get:
       operationId: getBillingConfig
-      summary: Public pricing and tier configuration
-      description: >-
-        Public (unauthenticated) pricing payload. Display prices are integer
-        cents; the frontend divides by 100 to render dollars.
+      summary: Public billing configuration and legacy tier information
       security: []
       responses:
         "200":
@@ -357,6 +354,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BillingConfig"
+
+  /api/billing/plans:
+    get:
+      operationId: getBillingPlans
+      summary: Public plans and prices
+      security: []
+      responses:
+        "200":
+          description: Plans in billing order; empty when none can be read.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans]
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BillingPlan"
+        "429":
+          description: Too many catalog requests
 
   /api/billing/rates:
     get:
@@ -388,6 +406,11 @@ paths:
       responses:
         "200":
           description: Billing status
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
           content:
             application/json:
               schema:
@@ -400,7 +423,7 @@ paths:
   /api/billing/checkout:
     post:
       operationId: createCheckout
-      summary: Create a Stripe Checkout session for a paid tier
+      summary: Checkout has moved to the Account app
       security:
         - bearerAuth: []
       requestBody:
@@ -410,12 +433,8 @@ paths:
             schema:
               $ref: "#/components/schemas/CheckoutRequest"
       responses:
-        "200":
-          description: Checkout URL
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CheckoutResponse"
+        "410":
+          $ref: "#/components/responses/BillingRetired"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -426,20 +445,14 @@ paths:
   /api/billing/portal:
     post:
       operationId: createBillingPortal
-      summary: Create a Stripe billing portal session
+      summary: Subscription management has moved to the Account app
       security:
         - bearerAuth: []
       responses:
-        "200":
-          description: Portal URL
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CheckoutResponse"
+        "410":
+          $ref: "#/components/responses/BillingRetired"
         "401":
           $ref: "#/components/responses/Unauthenticated"
-        "503":
-          $ref: "#/components/responses/BillingNotConfigured"
 
   /api/billing/webhook:
     post:
@@ -3246,8 +3259,16 @@ components:
         message:
           type: string
         tier:
+          type: [string, "null"]
+        noCreditsUsed:
+          type: boolean
+          description: The request was refused before model work started.
+        billingPaused:
+          type: boolean
+          description: Billing could not be checked.
+        windowKind:
           type: string
-          enum: [free, plus, pro]
+          enum: [utc_day, anchored_week, calendar_month]
         requiredTier:
           type: string
           enum: [plus, pro]
@@ -3451,23 +3472,13 @@ components:
 
     TierInfo:
       type: object
-      required: [id, name, priceMonthly, priceYearly, creditBudget, budgetWindow, modelPatterns]
+      required: [id, name, creditBudget, budgetWindow, modelPatterns]
       properties:
         id:
           type: string
           enum: [free, plus, pro]
         name:
           type: string
-        priceMonthly:
-          type:
-            - integer
-            - "null"
-          description: Display price in integer cents (divide by 100 for dollars). Null for free.
-        priceYearly:
-          type:
-            - integer
-            - "null"
-          description: Display price in integer cents (divide by 100 for dollars). Null for free.
         creditBudget:
           type: integer
           description: >-
@@ -3482,6 +3493,23 @@ components:
           type: array
           items:
             type: string
+
+    BillingPlan:
+      type: object
+      required: [tier_id, name, price_cents, currency, interval, credit_limit, period_anchor, storage_limit_bytes, max_bots, max_private_bots, purchasable]
+      properties:
+        tier_id: { type: string }
+        name: { type: string }
+        price_cents: { type: integer, description: Price in cents }
+        currency: { type: string }
+        interval: { type: string, enum: [month, year] }
+        credit_limit: { type: integer }
+        period_anchor: { type: string, enum: [utc_day, anchored_week, calendar_month] }
+        storage_limit_bytes: { type: integer }
+        max_bots: { type: integer }
+        max_private_bots: { type: integer }
+        purchasable: { type: boolean }
+        reason: { type: string, enum: [not_for_sale_yet, included] }
 
     RateInfo:
       type: object
@@ -3525,20 +3553,17 @@ components:
       required: [used, limit, resetsAt]
       properties:
         used:
-          type: integer
+          type: number
         limit:
           type: integer
         resetsAt:
           type: string
           format: date-time
-          description: >-
-            Next budget-window boundary. Free: the next UTC day boundary. Paid:
-            the next anchored-week boundary (subscriber's billing-cycle anchor
-            plus an integer number of 7-day periods).
+          description: End of the current usage window.
 
     SubscriptionInfo:
       type: object
-      required: [status, interval, currentPeriodEnd, anchor]
+      required: [status, interval, currentPeriodEnd]
       properties:
         status:
           type: string
@@ -3562,38 +3587,40 @@ components:
             Paid tiers' weekly windows are measured as 7-day periods from this
             instant. Null for free tier.
 
+        cancelAtPeriodEnd:
+          type: boolean
+        graceUntil:
+          type: [string, "null"]
+          format: date-time
+
     BillingStatus:
       type: object
       required: [tier, usage, subscription]
       properties:
         tier:
-          type: string
-          enum: [free, plus, pro]
+          type: [string, "null"]
         usage:
-          $ref: "#/components/schemas/UsageInfo"
+          oneOf:
+            - $ref: "#/components/schemas/UsageInfo"
+            - type: "null"
         subscription:
           oneOf:
             - $ref: "#/components/schemas/SubscriptionInfo"
             - type: "null"
+        windowKind: { type: string, enum: [utc_day, anchored_week, calendar_month] }
+        windowStart: { type: integer, description: Start of the usage window in epoch milliseconds }
+        storageLimitBytes: { type: [integer, "null"] }
+        maxBots: { type: [integer, "null"] }
+        maxPrivateBots: { type: [integer, "null"] }
+        billingPaused: { type: boolean }
 
     CheckoutRequest:
       type: object
-      required: [tier, interval]
+      required: [tier]
       properties:
         tier:
           type: string
           enum: [plus, pro]
-        interval:
-          type: string
-          enum: [monthly, yearly]
-
-    CheckoutResponse:
-      type: object
-      required: [url]
-      properties:
-        url:
-          type: string
-          format: uri
 
     # ── Connector webhooks ──────────────────────────────────────────────
     ConnectorError:
@@ -3998,6 +4025,17 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ApiError"
+    BillingRetired:
+      description: Open Billing in the Account app
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message, accountAppUrl]
+            properties:
+              error: { type: string, const: billing_retired }
+              message: { type: string }
+              accountAppUrl: { type: string, format: uri }
     BillingNotConfigured:
       description: Billing/Stripe is not configured on this server
       content:

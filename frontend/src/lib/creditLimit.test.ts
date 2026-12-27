@@ -1,71 +1,25 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { creditsPerDay, formatResetTime, outOfCreditsMessage } from "./creditLimit";
 
-import type { BillingConfig, BillingTier } from "./billingApi";
-import { formatResetTime, hasUpgradeTier, outOfCreditsMessage } from "./creditLimit";
+const now = new Date(2030, 0, 2, 20).getTime();
+const tomorrow = new Date(2030, 0, 3, 9).toISOString();
+const base = "You've used all your credits, so this message got no reply.";
 
-const NOW = Date.parse("2026-11-25T10:30:00.000Z");
-
-describe("outOfCreditsMessage", () => {
-  test("names the plan when no reset time is known", () => {
-    expect(outOfCreditsMessage({ tierName: "Free", resetsAt: null }, NOW)).toBe(
-      "You're out of credits on the Free plan, so this message got no reply.",
-    );
-  });
-
-  test("appends the reset sentence for the daily free window", () => {
-    expect(outOfCreditsMessage({ tierName: "Free", resetsAt: "2026-11-26T00:00:00.000Z" }, NOW)).toBe(
-      "You're out of credits on the Free plan, so this message got no reply. Credits reset tomorrow at 00:00 UTC.",
-    );
-  });
-
-  test("appends the weekday for the weekly paid window", () => {
-    expect(outOfCreditsMessage({ tierName: "Early Access Demo", resetsAt: "2026-11-29T14:05:00.000Z" }, NOW)).toBe(
-      "You're out of credits on the Early Access Demo plan, so this message got no reply. Credits reset Sunday at 14:05 UTC.",
-    );
-  });
-
-  test("says your plan when the tier name is not available", () => {
-    expect(outOfCreditsMessage({ tierName: null, resetsAt: null }, NOW)).toBe(
-      "You're out of credits on your plan, so this message got no reply.",
-    );
-  });
-
-  test("leaves the reset sentence out when the reset time is already past or malformed", () => {
-    const base = "You're out of credits on the Free plan, so this message got no reply.";
-    expect(outOfCreditsMessage({ tierName: "Free", resetsAt: "2026-11-25T00:00:00.000Z" }, NOW)).toBe(base);
-    expect(outOfCreditsMessage({ tierName: "Free", resetsAt: "not a time" }, NOW)).toBe(base);
-  });
+test("uses the person's calendar and clock for the reset", () => {
+  expect(outOfCreditsMessage({ resetsAt: tomorrow }, now)).toBe(`${base} You'll get new ones tomorrow at 09:00.`);
+  expect(formatResetTime(new Date(2030, 0, 2, 23).toISOString(), now)).toBe("today at 23:00");
+  expect(formatResetTime(new Date(2030, 0, 5, 14, 7).toISOString(), now)).toBe("Saturday at 14:07");
 });
 
-describe("formatResetTime", () => {
-  test("uses today, tomorrow, the weekday and next weekday by UTC calendar day", () => {
-    expect(formatResetTime("2026-11-25T23:00:00.000Z", NOW)).toBe("today at 23:00 UTC");
-    expect(formatResetTime("2026-11-26T00:00:00.000Z", NOW)).toBe("tomorrow at 00:00 UTC");
-    expect(formatResetTime("2026-11-28T09:07:00.000Z", NOW)).toBe("Saturday at 09:07 UTC");
-    expect(formatResetTime("2026-12-02T10:30:00.000Z", NOW)).toBe("next Wednesday at 10:30 UTC");
-  });
+test("omits unknown or past times and only mentions unused credits when confirmed", () => {
+  for (const resetsAt of [null, "not a time", new Date(now - 1000).toISOString()]) {
+    expect(outOfCreditsMessage({ resetsAt }, now)).toBe(base);
+  }
+  expect(outOfCreditsMessage({ resetsAt: null }, now, true)).toBe("You've used all your credits, so this message got no reply and used no credits.");
 });
 
-function tier(id: string, creditBudget: number): BillingTier {
-  return { id, name: id, priceMonthly: 0, priceYearly: 0, creditBudget, budgetWindow: "day", modelPatterns: [""] } as unknown as BillingTier;
-}
-
-describe("hasUpgradeTier", () => {
-  const config = { paywallEnabled: true, accountAppUrl: "", tiers: [tier("free", 500), tier("pro", 28_000)] } as BillingConfig;
-
-  test("is true below the top tier and false on it", () => {
-    expect(hasUpgradeTier(config, "free")).toBe(true);
-    expect(hasUpgradeTier(config, "pro")).toBe(false);
-    expect(hasUpgradeTier({ ...config, tiers: [tier("free", 500)] } as BillingConfig, "free")).toBe(true);
-    expect(hasUpgradeTier({ ...config, tiers: [tier("free", 500), tier("pro", 500)] } as BillingConfig, "free")).toBe(true);
-  });
-
-  test("is false on a paid plan with no larger budget in the config", () => {
-    expect(hasUpgradeTier({ ...config, tiers: [tier("free", 500), tier("pro", 500)] } as BillingConfig, "pro")).toBe(false);
-  });
-
-  test("is true when the config or the tier is unknown", () => {
-    expect(hasUpgradeTier(null, "pro")).toBe(true);
-    expect(hasUpgradeTier(config, "plus")).toBe(true);
-  });
+test("calendar months use their actual UTC length, including leap day", () => {
+  expect(creditsPerDay(87, "calendar_month", Date.UTC(2032, 1, 25))).toBe(3);
+  expect(creditsPerDay(87, "calendar_month", Date.UTC(2031, 1, 25))).toBe(87 / 28);
+  expect(creditsPerDay(147, "anchored_week", now)).toBe(21);
 });

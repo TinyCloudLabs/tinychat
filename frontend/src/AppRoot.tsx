@@ -24,7 +24,7 @@ import { installDebugLog } from "./lib/debugLog";
 import { REPORT_BUG_ENABLED } from "./lib/reportBug/config";
 import { installErrorCapture } from "./lib/reportBug/context";
 import { billingLinksAllowed } from "./lib/openManageStorage";
-import { hideSdkPurchaseLinks } from "./lib/sdkPanelPurchaseLinks";
+import { patchSdkStorageNotice } from "./lib/sdkPanelPurchaseLinks";
 import { hydrateDurableKeys } from "./lib/durableKeys";
 import { startAndroidSessionHydration } from "./lib/androidSessionStore";
 import { APP_LOCK_PREFS_KEY } from "./lib/appLock";
@@ -66,8 +66,7 @@ if (platform === "ios") {
 }
 initSizeClass();
 initTheme();
-// The iOS and Android apps open no purchase page, including from the TinyCloud SDK's panel and toasts.
-if (!billingLinksAllowed(platform)) hideSdkPurchaseLinks();
+patchSdkStorageNotice(!billingLinksAllowed(platform));
 
 // Installable web app: registers the service worker on the web only — never in
 // the Capacitor or Tauri shells, and not under `vite dev` unless VITE_PWA_DEV.

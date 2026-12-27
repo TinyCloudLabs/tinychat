@@ -3,7 +3,6 @@ import {
   TIERS,
   creditBudgetFor,
   isModelAllowed,
-  priceIdFor,
   requiredTierForModel,
   tierForPriceId,
 } from "../billing/tiers.js";
@@ -23,15 +22,6 @@ afterEach(() => {
 });
 
 describe("tier config", () => {
-  test("display plan names and prices in integer cents", () => {
-    expect(TIERS.free.priceMonthly).toBeNull();
-    expect(TIERS.plus.priceMonthly).toBe(1000);
-    expect(TIERS.plus.priceYearly).toBe(9600);
-    expect(TIERS.pro.priceMonthly).toBe(5000);
-    expect(TIERS.pro.priceYearly).toBe(19200);
-    expect(TIERS.pro.name).toBe("Early Access Demo");
-  });
-
   test("credit budgets and windows", () => {
     expect(TIERS.free.creditBudget).toBe(500);
     expect(TIERS.free.budgetWindow).toBe("day");
@@ -185,17 +175,11 @@ describe("price-id mapping", () => {
     expect(tierForPriceId("price_unknown")).toBeNull();
   });
 
-  test("priceIdFor returns the configured id", () => {
-    expect(priceIdFor("plus", "monthly")).toBe("price_plus_m");
-    expect(priceIdFor("pro", "yearly")).toBe("price_pro_y");
-  });
-
-  test("legacy monthly prices retain pro access while checkout uses the current price", () => {
+  test("legacy monthly prices retain pro access", () => {
     process.env.STRIPE_PRICE_PRO_MONTHLY_LEGACY = " price_pro_old, price_pro_older ";
 
     expect(tierForPriceId("price_pro_old")).toEqual({ tier: "pro", interval: "monthly" });
     expect(tierForPriceId("price_pro_older")).toEqual({ tier: "pro", interval: "monthly" });
-    expect(priceIdFor("pro", "monthly")).toBe("price_pro_m");
   });
 
   test("current price mappings take precedence over legacy monthly aliases", () => {
@@ -215,7 +199,6 @@ describe("price-id mapping", () => {
 
   test("unconfigured price ids resolve to null and do not false-match empty", () => {
     delete process.env.STRIPE_PRICE_PLUS_MONTHLY;
-    expect(priceIdFor("plus", "monthly")).toBeNull();
     // An empty/undefined env must not map a real-but-different price id.
     expect(tierForPriceId("")).toBeNull();
   });

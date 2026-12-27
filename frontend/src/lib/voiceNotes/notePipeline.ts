@@ -17,7 +17,7 @@ import {
 } from "./notePipelineCopy";
 import { PRIVATE_TOO_LONG_NOTE } from "@/lib/privateCloud";
 import { storageFullPrecedesChoiceFailure, TRANSCRIPT_STORAGE_FULL_CODE } from "./transcriptionErrors";
-import { NATIVE_PLAN_NOTE, STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LINE, STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LOCAL_AUDIO_LINE } from "@/lib/storageStatus";
+import { STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LINE, STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LOCAL_AUDIO_LINE } from "@/lib/storageStatus";
 
 export type PipelineDevice = "phone" | "mac" | "iphone" | "android" | "browser";
 export type PipelineRoute = "off" | "on-device" | "private-cloud";
@@ -234,13 +234,12 @@ const storageFullBlocker = (localAudioReady: boolean): PipelineBlocker => ({
   secondaryAction: { kind: "retry", label: TRANSCRIBE_AGAIN_LABEL },
 });
 /**
- * The iOS and Android apps open no purchase page (App Store 3.1.1, Play Payments). There a storage-full blocker says where
- * the plan is managed, as plain text, in place of Manage storage; its second action (Transcribe again), if any, becomes its action.
+ * On phones the recovery action, if present, replaces Manage storage.
  */
 function withoutStoragePurchase(blocker: PipelineBlocker): PipelineBlocker {
   if (blocker.action?.kind !== "manage-storage") return blocker;
   const { action: _manage, secondaryAction, ...rest } = blocker;
-  return { ...rest, cause: `${blocker.cause} ${NATIVE_PLAN_NOTE}`, ...(secondaryAction ? { action: secondaryAction } : {}) };
+  return secondaryAction ? { ...rest, action: secondaryAction } : rest;
 }
 const fraction = (done: number, total: number): number | null => (total > 0 && Number.isFinite(done) ? Math.min(1, Math.max(0, done / total)) : null);
 const withProgress = (state: "active" | "waiting", caption: string, progress: number | null): Result =>

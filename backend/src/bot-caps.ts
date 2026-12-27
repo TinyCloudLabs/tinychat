@@ -10,7 +10,7 @@ export type PlanName = "tier1" | "tier2" | "tier3" | "tier4";
 
 /**
  * Which rule applies.
- * - "flat3": every account may have 3 bots, Main included, whatever its plan. No plan is read.
+ * - "flat3": every account may have 3 bots, Main included, whatever its plan.
  * - "table": the limits per plan below.
  * The default is "flat3" for as long as only private bots can be created. Setting BOTS_CAP_MODE=table switches to the
  * table without a code change.
@@ -30,9 +30,16 @@ export const BOT_LIMITS_BY_PLAN: Record<PlanName, Record<BotEnvironment, number>
   tier4: { private: 10, regular: 10 },
 };
 
+export interface BillingBotLimits {
+  maxBots: number | null;
+  maxPrivateBots: number | null;
+}
+
 export interface BotCount { max: number; used: number }
 export interface BotCaps {
   capMode: CapMode;
+  /** The plan's published limits; not used by either enforcement mode. */
+  planLimits?: BillingBotLimits;
   /** Null when the account's plan cannot be read: no numbers are shown and nothing can be created. */
   limits: Record<BotEnvironment, BotCount> | null;
   canCreate: Record<BotEnvironment, boolean>;
@@ -50,11 +57,12 @@ export function planFor(tier: TierId): PlanName {
 }
 
 /** What the owner is told about limits, from the rule in force, the account's plan if it could be read, and its record. */
-export function botCaps(capMode: CapMode, plan: PlanName | undefined, row: OwnerBots): BotCaps {
+export function botCaps(capMode: CapMode, plan: PlanName | undefined, row: OwnerBots, planLimits?: BillingBotLimits): BotCaps {
   const max = capMode === "flat3" ? { private: FLAT_LIMIT, regular: 0 } : plan === undefined ? undefined : BOT_LIMITS_BY_PLAN[plan];
-  if (max === undefined) return { capMode, limits: null, canCreate: { private: false, regular: false } };
+  const billing = planLimits ? { planLimits } : {};
+  if (max === undefined) return { capMode, ...billing, limits: null, canCreate: { private: false, regular: false } };
   const used = (environment: BotEnvironment) => row.bots.filter(bot => bot.environment === environment && bot.state !== "deleting").length;
   const limits = { private: { max: max.private, used: used("private") }, regular: { max: max.regular, used: used("regular") } };
   // A regular bot cannot be created whatever its limit says: nothing runs one.
-  return { capMode, limits, canCreate: { private: limits.private.used < limits.private.max, regular: false } };
+  return { capMode, ...billing, limits, canCreate: { private: limits.private.used < limits.private.max, regular: false } };
 }

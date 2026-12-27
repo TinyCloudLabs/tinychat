@@ -1,12 +1,10 @@
 // ── Tier configuration ───────────────────────────────────────────────────────
-// Single source of truth for the TinyChat subscription tiers.
+// Legacy tier configuration for billing responses without a current window.
 //
 // Tiers gate which RedPill models a user may call and how many credits they
 // may consume per billing window. Model allowance is decided by prefix
 // matching against the requested model id (e.g. "anthropic/claude-opus-4.8"
-// matches the "anthropic/" pattern). Display prices live here only for the
-// pricing UI — the real charge amounts are configured in the Stripe dashboard
-// and referenced by the price-id env vars below. Per-tier credit budgets are
+// matches the "anthropic/" pattern). Per-tier credit budgets are
 // env-overridable via `creditBudgetFor`: free → CREDIT_BUDGET_FREE; paid →
 // CREDIT_BUDGET_{PLUS,PRO}_WEEKLY. The legacy CREDIT_BUDGET_PLUS/_PRO names
 // (which used to mean per-month) are intentionally ignored so a stale monthly
@@ -25,14 +23,6 @@ export interface PaidPriceIds {
 export interface TierConfig {
   id: TierId;
   name: string;
-  /**
-   * Display price for the monthly plan in integer CENTS (UI only; null for
-   * free). The frontend divides by 100 to render dollars. Cents keep this
-   * consistent with Stripe, whose price `unit_amount` is also in cents.
-   */
-  priceMonthly: number | null;
-  /** Display price for the yearly plan in integer CENTS (UI only; null for free). */
-  priceYearly: number | null;
   /**
    * Default credit allowance per budget window. Authoritative resolution must
    * go through `creditBudgetFor(tier)`, which honours env overrides
@@ -78,8 +68,6 @@ export const TIERS: Record<TierId, TierConfig> = {
   free: {
     id: "free",
     name: "Free",
-    priceMonthly: null,
-    priceYearly: null,
     creditBudget: 500,
     budgetWindow: "day",
     // All offered models; differs from paid tiers only by credit budget.
@@ -88,8 +76,6 @@ export const TIERS: Record<TierId, TierConfig> = {
   plus: {
     id: "plus",
     name: "Plus",
-    priceMonthly: 1000, // $10.00/mo, in cents
-    priceYearly: 9600, // $96.00/yr, in cents
     creditBudget: 12_000,
     budgetWindow: "week",
     modelPatterns: [""],
@@ -97,8 +83,6 @@ export const TIERS: Record<TierId, TierConfig> = {
   pro: {
     id: "pro",
     name: "Early Access Demo",
-    priceMonthly: 5000, // $50.00/mo, in cents
-    priceYearly: 19200, // $192.00/yr, in cents
     creditBudget: 28_000,
     budgetWindow: "week",
     modelPatterns: [""],
@@ -182,8 +166,3 @@ export function tierForPriceId(priceId: string): PriceResolution | null {
   return null;
 }
 
-/** Resolve the configured Stripe price id for a tier + interval, or null. */
-export function priceIdFor(tier: PaidTierId, interval: Interval): string | null {
-  const ids = getPriceIds();
-  return ids[tier][interval] ?? null;
-}

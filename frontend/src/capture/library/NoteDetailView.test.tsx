@@ -26,7 +26,6 @@ import { SAVED_NOTE_COPY } from "./savedNote/savedNoteCopy";
 import { NoteDetailView, transcriptBlocks, transcriptStepLine, type NoteDetailViewProps } from "./NoteDetailView";
 import { TRANSCRIPT_FALLBACK_NOTE } from "./transcriptProvenanceCopy";
 import { PlatformContext } from "@/lib/platform";
-import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
 import { resetWebCaptureState } from "@/test/webCaptureState";
 
 // These render the browser's copy: leave no phone engine installed by an earlier file in this process.
@@ -375,7 +374,7 @@ describe("a voice note's transcription", () => {
         </PlatformContext.Provider>,
       );
       expect(html).not.toContain("Manage storage");
-      expect(html).toContain(NATIVE_PLAN_NOTE);
+      expect(html).not.toContain("on the web");
       expect(html).toContain("Transcribe again");
       expect(html).not.toContain("account.tinycloud.xyz");
     });

@@ -12,6 +12,8 @@ import {
   isOverBudget,
 } from "../billing/usage.js";
 import { settleReply } from "../billing/settle.js";
+import { denyCurrentPlan, type CurrentPlans } from "../billing/current-plans.js";
+import { BILLING_UNAVAILABLE, CREDIT_LIMIT_DENIAL, LEGACY_BILLING_PAUSED } from "../billing/credit-denial.js";
 import type { LedgerFlusher } from "../billing/ledger-flusher.js";
 import type { LedgerRehydrator } from "../billing/ledger-rehydrate.js";
 import {
@@ -174,10 +176,9 @@ function resolveRates(catalog: CatalogModel[], modelId: string): ModelRates {
  *  since pricing is unavailable). */
 function gateAnnotation(
   id: string,
-  gating: boolean,
-  tier: TierId,
+  tier: TierId | null,
 ): { id: string; allowed: boolean; requiredTier?: TierId } {
-  if (!gating) return { id, allowed: true };
+  if (tier === null) return { id, allowed: true };
   const allowed = isModelAllowed(tier, id);
   const requiredTier = allowed ? undefined : requiredTierForModel(id) ?? undefined;
   return {
@@ -192,6 +193,7 @@ function gateAnnotation(
 export interface ChatRouterOptions {
   flusher?: LedgerFlusher;
   rehydrator?: LedgerRehydrator;
+  plans?: CurrentPlans;
   /** Verified RedPill fetch; override is for isolated tests only. */
   redpillFetch?: typeof fetch;
   /** The paid-chat rate limiter (`applyRateLimiters`), run before the send handler. */
@@ -204,6 +206,14 @@ export function createChatRouter(options?: ChatRouterOptions) {
   const redpillFetch = options?.redpillFetch ?? redPillAciFetch(REDPILL_BASE_URL, RECEIPT_AUDIT_TIMEOUT_MS);
   const router = Router();
   const paidLimiter: RequestHandler = options?.paidLimiter ?? ((_req, _res, next) => next());
+
+  async function legacyModelTier(address: string): Promise<TierId | null> {
+    if (!paywallEnabled()) return null;
+    const current = await options?.plans?.get(address);
+    if (typeof current === "object") return null;
+    const { tier } = await resolveTier(address);
+    return tier ?? (options?.plans && current === undefined ? null : "free");
+  }
 
   router.get("/model-selection", async (_req: Request, res: Response) => {
     res.setHeader("Cache-Control", "no-store");
@@ -334,7 +344,14 @@ export function createChatRouter(options?: ChatRouterOptions) {
     let budgetRemaining: number | null = null;
     // The window and allowance a reply is charged against are those at admission.
     const startedAt = Date.now();
-    if (paywallEnabled()) {
+    const gated = paywallEnabled();
+    const planRead = gated ? await options?.plans?.get(address) : undefined;
+    const currentPlan = typeof planRead === "object" ? planRead : undefined;
+    if (currentPlan) {
+      if (denyCurrentPlan(res, currentPlan)) return;
+      const { limit, counter } = currentPlan.window;
+      if (limit !== null) budgetRemaining = limit - counter.used;
+    } else if (gated) {
       let resolution;
       try {
         resolution = await resolveTier(address);
@@ -342,7 +359,11 @@ export function createChatRouter(options?: ChatRouterOptions) {
         handleRouteError(res, error, "resolve subscription tier");
         return;
       }
-      const tier = resolution.tier;
+      if (resolution.tier === null && options?.plans && planRead === undefined) {
+        res.status(503).json(BILLING_UNAVAILABLE);
+        return;
+      }
+      const tier = resolution.tier ?? "free";
       gatedTier = tier;
       anchor = resolution.subscription?.anchor
         ? Date.parse(resolution.subscription.anchor)
@@ -385,8 +406,7 @@ export function createChatRouter(options?: ChatRouterOptions) {
               windowKind: tierConfig.budgetWindow,
             });
             res.status(402).json({
-              error: "credit_budget_exceeded",
-              message: `Credit budget exhausted for the ${tierConfig.name} tier.`,
+              ...LEGACY_BILLING_PAUSED,
               tier,
               usage,
               ...exposeGateSource(kDegrade.source),
@@ -416,8 +436,7 @@ export function createChatRouter(options?: ChatRouterOptions) {
             windowKind: tierConfig.budgetWindow,
           });
           res.status(402).json({
-            error: "credit_budget_exceeded",
-            message: `Credit budget exhausted for the ${tierConfig.name} tier.`,
+            ...(gate.reason === "outage" ? LEGACY_BILLING_PAUSED : CREDIT_LIMIT_DENIAL),
             tier,
             ...(usage ? { usage } : {}),
             ...exposeGateSource(gate.source),
@@ -439,8 +458,7 @@ export function createChatRouter(options?: ChatRouterOptions) {
             windowKind: tierConfig.budgetWindow,
           });
           res.status(402).json({
-            error: "credit_budget_exceeded",
-            message: `You're out of credits on the ${tierConfig.name} plan, so this message got no reply and nothing was charged.`,
+            ...CREDIT_LIMIT_DENIAL,
             tier,
             usage,
             ...exposeGateSource("local"),
@@ -450,7 +468,8 @@ export function createChatRouter(options?: ChatRouterOptions) {
         const localUsage = getUsage(address, tierConfig, anchor);
         budgetRemaining = localUsage.limit - localUsage.used;
       }
-
+    }
+    if (gated) {
       // Resolve the requested model's rates once per request, before any bytes
       // are sent. Catalog failures here surface as 500 (spec §7); post-stream
       // failures are handled separately and must never throw after bytes flow.
@@ -605,12 +624,13 @@ export function createChatRouter(options?: ChatRouterOptions) {
     // Clamped to the allowance the reply started with. A failed stream is free:
     // every /api/chat failure is the provider's or ours, never the model's
     // output. NEVER throws after bytes were served.
-    if (paywallEnabled() && address && budgetRemaining !== null) {
+    if (gated && address && (currentPlan || budgetRemaining !== null)) {
       const usage = scanner.hasUsage
         ? { promptTokens: scanner.promptTokens ?? 0, completionTokens: scanner.completionTokens ?? 0 }
         : estimateTokens(messages as Array<{ content?: unknown }>, scanner.completionText);
       const settled = settleReply({
-        address, tier: TIERS[gatedTier], anchor, startedAt, allowance: Math.max(0, budgetRemaining), model: resolvedModel,
+        address, tier: TIERS[gatedTier], anchor, billingWindow: currentPlan?.window, startedAt,
+        allowance: budgetRemaining === null ? Number.POSITIVE_INFINITY : Math.max(0, budgetRemaining), model: resolvedModel,
         usage, rates, deliveredOutput: scanner.completionText.length > 0, executionId: crypto.randomUUID(), flusher,
         outcome: controller.signal.aborted ? "cancelled" : streamFailed ? "failed" : "success", failureCause: "ours",
       });
@@ -653,25 +673,19 @@ export function createChatRouter(options?: ChatRouterOptions) {
             : (error.detail.cause ?? error),
         );
 
-        // Tier gating is static and needs no catalog. If even resolveTier throws
-        // in this degraded path, default to allowed:true rather than 500 — keeping
-        // the picker usable is the whole point of degrading.
-        let degradedTier: TierId = "free";
-        let degradedGating = paywallEnabled();
-        if (degradedGating) {
-          try {
-            degradedTier = (await resolveTier(req.user?.address ?? "")).tier;
-          } catch (tierError) {
-            console.warn(
-              "[chat] /models degraded: tier resolution also failed; allowing all:",
-              tierError,
-            );
-            degradedGating = false;
-          }
+        // Keep the picker usable even if the legacy lookup fails too.
+        let degradedTier: TierId | null = null;
+        try {
+          degradedTier = await legacyModelTier(req.user?.address ?? "");
+        } catch (tierError) {
+          console.warn(
+            "[chat] /models degraded: tier resolution also failed; allowing all:",
+            tierError,
+          );
         }
 
         const degraded = PICKER_MODELS.map((id) => ({
-          ...gateAnnotation(id, degradedGating, degradedTier),
+          ...gateAnnotation(id, degradedTier),
           contextLength: contextLengthFor(id),
         }));
         res.json({ models: degraded });
@@ -681,16 +695,12 @@ export function createChatRouter(options?: ChatRouterOptions) {
       return;
     }
 
-    // Annotate each model for the caller's tier.
-    let tier: TierId = "free";
-    const gating = paywallEnabled();
-    if (gating) {
-      try {
-        tier = (await resolveTier(req.user?.address ?? "")).tier;
-      } catch (error) {
-        handleRouteError(res, error, "resolve subscription tier");
-        return;
-      }
+    let tier: TierId | null;
+    try {
+      tier = await legacyModelTier(req.user?.address ?? "");
+    } catch (error) {
+      handleRouteError(res, error, "resolve subscription tier");
+      return;
     }
 
     // Baseline rates = the default model's rates (spec §2.4); fallback if the
@@ -721,7 +731,7 @@ export function createChatRouter(options?: ChatRouterOptions) {
       // (§C.4c). Static in-code map with a DEFAULT_CONTEXT_TOKENS fallback; does
       // not touch the tier/credit-rate fields above.
       return {
-        ...gateAnnotation(id, gating, tier),
+        ...gateAnnotation(id, tier),
         ...rateFields,
         contextLength: contextLengthFor(id),
       };

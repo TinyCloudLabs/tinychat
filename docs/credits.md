@@ -15,7 +15,7 @@ file is the operator's quick reference.
 `PEG_USD` is a code constant in `backend/src/billing/credits.ts`. It must not
 appear in:
 
-- any JSON returned by `/api/billing/*`, `/api/chat`, or `/api/chat/models`
+- the credit-usage and rate responses from `/api/billing/*`, `/api/chat`, or `/api/chat/models`
 - any string rendered in the frontend
 - any public-facing doc (this file is internal)
 
@@ -23,9 +23,8 @@ appear in:
 no-dollar-leak walker that asserts the rule across `/rates`, `/config`, and
 `/status`. Keep it green.
 
-The list prices in `tiers.ts` (`priceMonthly`, `priceYearly`, in integer cents)
-are **display prices**, not COGS — those are allowed in API responses and are
-explicitly excluded from the dollar-leak guard.
+The public catalog at `/api/billing/plans` contains prices from Billing in
+integer cents. These are subscription prices, not model costs.
 
 ## The ladder
 
@@ -43,15 +42,12 @@ construction. Rates are recomputed from the (5-minute cached) catalog on every
 call; there is nothing persisted. The ladder is a code constant, not a config
 knob — it is product semantics.
 
-## Tier budgets (defaults + env overrides)
+## Tier budgets with older Billing
 
-Resolved at call time by `creditBudgetFor(tier)` in `backend/src/billing/tiers.ts`.
-
-| Tier | Env var | Default | Window | Internal COGS ceiling (do NOT publish) |
-|---|---|---|---|---|
-| Free | `CREDIT_BUDGET_FREE` | **500** | UTC day | ≤ $0.05/day worst-case (≈22 typical mini messages) |
-| Plus | `CREDIT_BUDGET_PLUS_WEEKLY` | **12,000** | anchored 7-day window | ≈ $5/mo at 4.345 weeks/mo (≈50% of $10 revenue) |
-| Pro  | `CREDIT_BUDGET_PRO_WEEKLY`  | **28,000** | anchored 7-day window | ≈ $12/mo (≈60% of $20 revenue) |
+`creditBudgetFor(tier)` in `backend/src/billing/tiers.ts` supplies the older
+allowance. `CREDIT_BUDGET_FREE`, `CREDIT_BUDGET_PLUS_WEEKLY`, and
+`CREDIT_BUDGET_PRO_WEEKLY` only override that path. Current Billing answers
+carry their own limits.
 
 Invalid/non-positive overrides log a warning and fall back to the default — a
 misconfigured env var must never zero out a user's budget. Empty string is
@@ -85,7 +81,11 @@ Agent turns settle observed credit usage before the success or provider-error te
 
 ## One reply, one allowance
 
-A reply's **allowance** is the credits the account still had in its window when the reply was admitted (`limit − used`, or the ledger's `credit_limit − committed_credits` when the ledger is authoritative). The user is never charged above it, and never above what is left of that window when the reply settles.
+A reply's **allowance** is what was left in its window when it started. With
+current Billing, One subtracts committed usage and pending local work from the
+returned limit. With older Billing, One keeps the earlier usage calculation.
+The user is never charged above that allowance, or above what is left in the
+same window when the reply settles.
 
 - **Stop at the limit.** On the backend-orchestrated paths (`orchestrateToolCalling`: the existing tool loop and the meeting turn) every provider call is capped before it is made. A `ReplyBudget` (`backend/src/billing/reply-budget.ts`) prices the prompt from the request's JSON length (3 chars per token: an overestimate for English and JSON, but an UNDERestimate for scripts that take about a token or more per character, such as CJK, where the cap is then too high; that only costs the platform because settlement still clamps the charge), subtracts the credits already spent in this reply across interpretation, tool rounds, synthesis and repair, and sends the rest as the provider `max_tokens` (never above a call's own cap). When the allowance buys more output than the model's context leaves after the prompt (a Pro allowance is about a million tokens), no `max_tokens` is sent, as before this feature. An unaffordable call is not made: the reply ends with `budget_exhausted`, and no tool runs after the allowance is used up. A `finish_reason: "length"` is a budget stop only when the budget's cap bound the call and the reply reached it or used up the allowance; a model stopping at its own limit with credits left ends normally. Text already streamed stays visible. Whether the provider counts reasoning tokens against `max_tokens` is model-specific; where it does not, only the settlement clamp bounds the charge.
 - **Settle once.** `settleReply` (`backend/src/billing/settle.ts`) is the only place a reply becomes a charge (agent chat, Eliza tasks, `/api/chat`). It runs once per reply and charges `min(observed credits, allowance, what is left of the window the reply started in)`. Usage observed after the clamp, or above it, is platform cost: it appears only in the `[billing] reply settled` log line (`rawCredits` vs `charged`).
@@ -99,11 +99,14 @@ A reply's **allowance** is the credits the account still had in its window when 
 
 The in-memory usage counter, each reply's allowance and the settlement clamp assume **one backend instance**. With a second instance each keeps its own counter, so the clamp can read stale and two replies on different instances could both be charged up to the limit. Running more than one instance is a design decision, not a config change: the fix would be an atomic conditional debit in the ledger. `backend/src/__tests__/single-instance-credit-counter.test.ts` fails if `docker-compose.phala.yml` defines more than one `tinychat-backend` or replicates it.
 
-## Paid windows are anchored, not calendar
+## Usage windows
 
-Paid tiers use a **rolling 7-day window anchored to the subscription's Stripe
-`billing_cycle_anchor`** (stable across renewals — exactly "subscription date"
-semantics). The window boundary is
+One uses Billing's `window_kind`, `window_start`, and `window_reset` when
+present. After a temporary failure, the last verified window can roll over
+from its reset; One does not reconstruct it from the subscription date.
+
+Only the older Billing path computes a Stripe-anchored 7-day window for
+paid tiers. Its window boundary is
 
 ```
 windowStart = anchor + floor((now − anchor) / 7 days) × 7 days
@@ -148,11 +151,12 @@ boundary.
 - `GET /api/billing/rates` — `{ baseline, models: [{ id, creditsPerKInput,
   creditsPerKOutput, multiplier }] }`. Public, no auth. Mirrors `/models`' 500/502
   error contract.
-- `GET /api/billing/config` — `tiers[].creditBudget` (renamed from
-  `tokenBudget`).
-- `GET /api/billing/status` — `usage.used` / `usage.limit` are credits.
+- `GET /api/billing/config` — `tiers[].creditBudget` is the allowance for
+  compatibility with older Billing. It does not publish plan prices.
+- `GET /api/billing/status` — `usage.used` / `usage.limit` are credits in the
+  window Billing assigns. See [Plans in TinyCloud One](billing-plans.md).
 - `POST /api/chat` 402 — `{ error: "credit_budget_exceeded", … }`.
 - `GET /api/chat/models` — each entry carries `creditsPerKInput`,
   `creditsPerKOutput`, `multiplier`.
 
-All denominated in credits. No dollar fields, no peg.
+Usage and model rates are denominated in credits, not money.

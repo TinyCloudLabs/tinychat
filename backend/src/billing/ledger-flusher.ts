@@ -25,6 +25,9 @@ const FLUSH_SIZE_TRIGGER = 50;
 
 export class LedgerFlusher {
   private outbox: LedgerUsageRecord[] = [];
+  private readonly retained = new Set<string>();
+  private readonly attempted = new Set<string>();
+  private completedUploads = 0;
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private flushing = false;
   private readonly serviceUrl: string;
@@ -35,14 +38,17 @@ export class LedgerFlusher {
     this.serviceSecret = serviceSecret;
   }
 
-  enqueue(record: LedgerUsageRecordInput): void {
-    if (this.outbox.length >= OUTBOX_CAP) {
+  enqueue(record: LedgerUsageRecordInput, authoritative = false): void {
+    const recordId = record.record_id ?? crypto.randomUUID();
+    if (authoritative) this.retained.add(recordId);
+    else if (this.outbox.length - this.retained.size >= OUTBOX_CAP) {
       console.warn(
         `[ledger-flusher] outbox at cap (${OUTBOX_CAP}); dropping oldest record`,
       );
-      this.outbox.shift();
+      const [dropped] = this.outbox.splice(this.outbox.findIndex(entry => !this.retained.has(entry.record_id)), 1);
+      this.attempted.delete(dropped.record_id);
     }
-    this.outbox.push({ ...record, record_id: record.record_id ?? crypto.randomUUID() });
+    this.outbox.push({ ...record, record_id: recordId });
     if (this.outbox.length >= FLUSH_SIZE_TRIGGER) {
       this.flush().catch((err) => {
         console.error("[ledger-flusher] size-trigger flush error:", err);
@@ -50,11 +56,27 @@ export class LedgerFlusher {
     }
   }
 
+  get uploadRevision(): number {
+    return this.completedUploads;
+  }
+
+  unsubmittedUsage(account: string, kind: LedgerUsageRecord["window_kind"], start: number): { credits: number; uncertain: boolean } {
+    let credits = 0;
+    let uncertain = false;
+    for (const row of this.outbox) {
+      if (row.window_start !== start || row.window_kind !== kind || row.account.toLowerCase() !== account) continue;
+      if (this.attempted.has(row.record_id)) uncertain = true;
+      else credits += row.credits;
+    }
+    return { credits, uncertain };
+  }
+
   async flush(): Promise<void> {
     if (this.flushing || this.outbox.length === 0) return;
     this.flushing = true;
     try {
-      const batch = this.outbox.slice();
+      const batch = this.outbox.slice(0, OUTBOX_CAP);
+      for (const row of batch) this.attempted.add(row.record_id);
       const reportId = crypto.randomUUID();
       let res: Response;
       try {
@@ -74,6 +96,11 @@ export class LedgerFlusher {
       if (res.ok) {
         const batchIds = new Set(batch.map((r) => r.record_id));
         this.outbox = this.outbox.filter((r) => !batchIds.has(r.record_id));
+        for (const id of batchIds) {
+          this.retained.delete(id);
+          this.attempted.delete(id);
+        }
+        this.completedUploads++;
       } else {
         console.warn(`[ledger-flusher] flush failed (HTTP ${res.status})`);
       }

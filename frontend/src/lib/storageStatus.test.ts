@@ -11,7 +11,6 @@ import {
   runStorageRecoveryWork,
   MANAGE_STORAGE_URL,
   STORAGE_READ_ONLY_NOTICE,
-  STORAGE_FULL_DETAIL,
   STORAGE_FULL_RECORDING_LINE,
   STORAGE_FULL_TRANSCRIPT_LINE,
   STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LINE,
@@ -34,8 +33,7 @@ const STORAGE_COPY = [
   STORAGE_FULL_TRANSCRIPT_LINE,
   STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LINE,
   STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LOCAL_AUDIO_LINE,
-  STORAGE_FULL_DETAIL.free,
-  STORAGE_FULL_DETAIL.paid,
+  STORAGE_READ_ONLY_NOTICE,
 ];
 
 describe("storage-full copy", () => {
@@ -53,22 +51,9 @@ describe("storage-full copy", () => {
     }
   });
 
-  test("paid detail ends with the no-larger-plan line; free detail is the first sentence only", () => {
-    expect(STORAGE_FULL_DETAIL.paid).toMatch(/There's no larger plan to buy\.$/);
-    expect(STORAGE_FULL_DETAIL.free).toMatch(/TinyCloud\.$/);
-    expect(STORAGE_FULL_DETAIL.free).not.toMatch(/larger plan/);
-    expect(STORAGE_FULL_DETAIL.paid.startsWith(STORAGE_FULL_DETAIL.free)).toBe(true);
-  });
-
-  test("a plan not confirmed as Free gets the paid detail", () => {
-    reportStoragePlanTier(null);
-    expect(STORAGE_FULL_DETAIL[isFreeStoragePlan() ? "free" : "paid"]).toBe(STORAGE_FULL_DETAIL.paid);
-    reportStoragePlanTier("free");
-    expect(STORAGE_FULL_DETAIL[isFreeStoragePlan() ? "free" : "paid"]).toBe(STORAGE_FULL_DETAIL.free);
-  });
   test("uses the canonical shared storage notice and billing link", () => {
     expect(STORAGE_READ_ONLY_NOTICE).toBe(
-      "Your TinyCloud storage, shared by all your TinyCloud apps, is full. You can still view and copy your data. New changes can't be saved while your storage is full.",
+      "Storage is full. New changes can't be saved, but everything already saved stays.",
     );
     expect(MANAGE_STORAGE_URL).toBe("https://account.tinycloud.xyz/billing?reason=storage-full");
   });

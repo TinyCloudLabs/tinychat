@@ -3,17 +3,14 @@ import type { Request, RequestHandler, Response } from "express";
 import {
   TIERS,
   creditBudgetFor,
-  type Interval,
-  type PaidTierId,
   type TierConfig,
   type TierId,
 } from "../billing/tiers.js";
 import { getUsage, isOverBudget, type UsageSnapshot } from "../billing/usage.js";
 import { evaluateLedgerGate, hasMissingWeeklyLedgerAnchor } from "../billing/ledger-gate.js";
 import type { LedgerRehydrator } from "../billing/ledger-rehydrate.js";
+import { planUsage, type CurrentPlans } from "../billing/current-plans.js";
 import {
-  BillingNotConfiguredError,
-  createCheckoutSession,
   paywallEnabled,
   resolveTier,
   stripeConfigured,
@@ -25,6 +22,7 @@ interface BillingRoutesConfig {
   authMiddleware: RequestHandler;
   /** Present only when the ledger is configured; /status reads the same authority the chat gate does. */
   rehydrator?: LedgerRehydrator;
+  plans?: CurrentPlans;
   /** TC-4416: whether this server runs the account erase (ACCOUNT_ERASE_ENABLED). The app reads it here to pick its delete flow. */
   accountEraseEnabled?: boolean;
 }
@@ -95,8 +93,6 @@ function publicTiers() {
     return {
       id: tier.id,
       name: tier.name,
-      priceMonthly: tier.priceMonthly,
-      priceYearly: tier.priceYearly,
       creditBudget: creditBudgetFor(tier.id),
       budgetWindow: tier.budgetWindow,
       modelPatterns: tier.modelPatterns,
@@ -118,6 +114,10 @@ export function createBillingRouter(config: BillingRoutesConfig) {
       // `${accountAppUrl}/billing` instead of a local Stripe redirect.
       accountAppUrl: ACCOUNT_APP_URL,
     });
+  });
+
+  router.get("/plans", async (_req: Request, res: Response) => {
+    res.json(await config.plans?.publicCatalog() ?? { plans: [] });
   });
 
   /**
@@ -166,32 +166,40 @@ export function createBillingRouter(config: BillingRoutesConfig) {
   });
 
   /** GET /status — caller's tier, usage, and subscription. */
-  router.get("/status", config.authMiddleware, async (req: Request, res: Response) => {
+  router.get("/status", (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); }, config.authMiddleware, async (req: Request, res: Response) => {
     const user = requireUser(req, res);
     if (!user) return;
     try {
-      const resolution = await resolveTier(user.address);
-      const anchor = resolution.subscription?.anchor
-        ? Date.parse(resolution.subscription.anchor)
-        : null;
-      const usage = await gateUsage(user.address, TIERS[resolution.tier], anchor, config.rehydrator);
-      res.json({
-        tier: resolution.tier,
-        usage,
-        subscription: resolution.subscription,
-      });
+      const current = paywallEnabled() ? await config.plans?.get(user.address) : undefined;
+      if (typeof current === "object") {
+        res.json({
+          tier: current.tier, usage: planUsage(current.window), subscription: current.subscription,
+          windowKind: current.window.kind, windowStart: current.window.start,
+          storageLimitBytes: current.storageLimitBytes, ...current.botLimits, billingPaused: current.billingPaused,
+        });
+        return;
+      }
+      const { tier, subscription } = await resolveTier(user.address);
+      if (tier === null && config.plans && current === undefined) {
+        res.json({ tier: null, usage: null, subscription, billingPaused: true });
+        return;
+      }
+      const legacyTier = tier ?? "free";
+      const anchor = subscription?.anchor ? Date.parse(subscription.anchor) : null;
+      const usage = await gateUsage(user.address, TIERS[legacyTier], anchor, config.rehydrator);
+      res.json({ tier: legacyTier, usage, subscription: tier === null ? null : subscription });
     } catch (error) {
       console.error("[billing] failed to load status:", error);
       res.status(500).json({ error: "internal_error", message: "Failed to load billing status" });
     }
   });
 
-  /** POST /checkout { tier, interval } — returns a Stripe Checkout URL. */
+  /** POST /checkout — checkout has moved to the Account app. */
   router.post("/checkout", config.authMiddleware, async (req: Request, res: Response) => {
     const user = requireUser(req, res);
     if (!user) return;
 
-    const { tier, interval } = (req.body ?? {}) as { tier?: unknown; interval?: unknown };
+    const { tier } = (req.body ?? {}) as { tier?: unknown };
     if (tier === "plus" || tier === "pro") {
       retiredBillingResponse(res);
       return;
@@ -205,41 +213,13 @@ export function createBillingRouter(config: BillingRoutesConfig) {
       return;
     }
 
-    if (tier !== "plus" && tier !== "pro") {
-      res.status(400).json({
-        error: "invalid_body",
-        message: "tier must be 'plus' or 'pro'.",
-      });
-      return;
-    }
-    if (interval !== "monthly" && interval !== "yearly") {
-      res.status(400).json({
-        error: "invalid_body",
-        message: "interval must be 'monthly' or 'yearly'.",
-      });
-      return;
-    }
-
-    try {
-      const url = await createCheckoutSession(
-        user.address,
-        tier as PaidTierId,
-        interval as Interval,
-      );
-      res.json({ url });
-    } catch (error) {
-      if (error instanceof BillingNotConfiguredError) {
-        res.status(503).json({ error: "billing_not_configured", message: error.message });
-        return;
-      }
-      console.error("[billing] failed to create checkout session:", error);
-      res
-        .status(500)
-        .json({ error: "internal_error", message: "Failed to create checkout session" });
-    }
+    res.status(400).json({
+      error: "invalid_body",
+      message: "tier must be 'plus' or 'pro'.",
+    });
   });
 
-  /** POST /portal — returns a Stripe billing portal URL. */
+  /** POST /portal — subscription management has moved to the Account app. */
   router.post("/portal", config.authMiddleware, async (req: Request, res: Response) => {
     const user = requireUser(req, res);
     if (!user) return;

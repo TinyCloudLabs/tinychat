@@ -1,4 +1,5 @@
 import { createApiClient, type SessionStore } from "@tinyboilerplate/client";
+import { readBillingPlans, type BillingPlan } from "@tinyboilerplate/core";
 
 import { dedupedRequest } from "./dedupedFetch";
 
@@ -12,8 +13,6 @@ export type TierId = "free" | "pro";
 export interface BillingTier {
   id: TierId;
   name: string;
-  priceMonthly: number;
-  priceYearly: number;
   /** Credit allowance per `budgetWindow`. */
   creditBudget: number;
   budgetWindow: "day" | "week";
@@ -34,6 +33,8 @@ export interface BillingConfig {
   accountAppUrl: string;
 }
 
+export type { BillingPlan };
+
 export interface BillingUsage {
   used: number;
   limit: number;
@@ -43,15 +44,23 @@ export interface BillingUsage {
 
 export interface BillingSubscription {
   status: string;
-  interval: "monthly" | "yearly";
+  interval: "monthly" | "yearly" | null;
   /** ISO timestamp of the current period end. */
-  currentPeriodEnd: string;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd?: boolean;
+  graceUntil?: string | null;
 }
 
 export interface BillingStatus {
-  tier: TierId;
-  usage: BillingUsage;
+  tier: string | null;
+  usage: BillingUsage | null;
   subscription: BillingSubscription | null;
+  windowKind?: BillingPlan["period_anchor"];
+  windowStart?: number;
+  storageLimitBytes?: number | null;
+  maxBots?: number | null;
+  maxPrivateBots?: number | null;
+  billingPaused?: boolean;
 }
 
 export interface ModelRates {
@@ -69,6 +78,7 @@ export interface RatesResponse {
 export interface BillingClient {
   /** Public, no-auth: tier catalog + master paywall flag. */
   getConfig(): Promise<BillingConfig>;
+  getPlans(): Promise<BillingPlan[]>;
   /** Authed: the signed-in user's tier, usage, and subscription. */
   getStatus(): Promise<BillingStatus>;
   /** Public, no-auth: per-model credit rates table. */
@@ -76,12 +86,8 @@ export interface BillingClient {
 }
 
 /**
- * Typed client for the billing endpoints.
- *
- * `getConfig` and `getRates` are public (no auth) — but we route them through
- * the same api client so the Bearer + X-Requested-With header plumbing stays in
- * one place. The backend ignores the token on public routes; if no session
- * exists yet the client simply omits the header.
+ * Typed client for the billing endpoints. The plan catalog is independent of
+ * the signed-in session and never sends its token.
  */
 export function createBillingClient(
   backendUrl: string,
@@ -93,6 +99,19 @@ export function createBillingClient(
       // Public and the same for every account: overlapping callers share one request.
       return dedupedRequest(`billing-config\u0000${backendUrl}`, () => api.get<BillingConfig>("/api/billing/config"),
         { ttlMs: BILLING_CONFIG_TTL_MS });
+    },
+    async getPlans() {
+      try {
+        return await dedupedRequest(`billing-plans\u0000${backendUrl}`, async () => {
+          const res = await fetch(`${backendUrl}/api/billing/plans`, {
+            credentials: "omit", signal: AbortSignal.timeout(5000),
+          });
+          if (!res.ok) throw new Error("Plan catalog unavailable");
+          return readBillingPlans(await res.json());
+        }, { ttlMs: 60_000 });
+      } catch {
+        return [];
+      }
     },
     getStatus() {
       return api.get<BillingStatus>("/api/billing/status");
@@ -125,59 +144,10 @@ export function getCachedRates(client: BillingClient): Promise<RatesResponse> {
   return cachedRatesPromise;
 }
 
-// ── Formatting helpers (shared by the pricing dialog + usage indicator) ──
-
-/** Human-format a raw credit budget, e.g. 50_000 → "50K credits". */
-export function formatCreditBudget(credits: number): string {
-  if (!Number.isFinite(credits) || credits <= 0) return "—";
-  if (credits >= 1_000_000) {
-    const m = credits / 1_000_000;
-    return `${trimNum(m)}M credits`;
-  }
-  if (credits >= 1_000) {
-    const k = credits / 1_000;
-    return `${trimNum(k)}K credits`;
-  }
-  return `${credits} credits`;
-}
-
-/** "50K credits/day" / "12K credits/wk" for a tier's budget + window. */
-export function formatCreditBudgetWithWindow(
-  credits: number,
-  window: "day" | "week",
-): string {
-  const base = formatCreditBudget(credits);
-  if (base === "—") return base;
-  return `${base}/${window === "day" ? "day" : "wk"}`;
-}
-
 /** Exact receipt-style credit count, e.g. 1240 → "1,240 credits". */
 export function formatCredits(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "—";
   return `${n.toLocaleString()} credits`;
-}
-
-/** Price in whole units (dollars). Backend sends cents → we divide. */
-export function formatPrice(cents: number): string {
-  if (!Number.isFinite(cents) || cents <= 0) return "Free";
-  const dollars = cents / 100;
-  return `$${trimNum(dollars)}`;
-}
-
-/** Yearly discount percentage vs. paying monthly for 12 months, or 0. */
-export function yearlyDiscountPercent(
-  priceMonthly: number,
-  priceYearly: number,
-): number {
-  if (priceMonthly <= 0 || priceYearly <= 0) return 0;
-  const fullYear = priceMonthly * 12;
-  if (priceYearly >= fullYear) return 0;
-  return Math.round(((fullYear - priceYearly) / fullYear) * 100);
-}
-
-function trimNum(n: number): string {
-  // 5 → "5", 5.5 → "5.5", 4.99 → "4.99"
-  return Number.parseFloat(n.toFixed(2)).toString();
 }
 
 // ── Credit math mirror (duplicated from backend by design) ──────────

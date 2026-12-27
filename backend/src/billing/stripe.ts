@@ -15,9 +15,7 @@
 import Stripe from "stripe";
 import {
   type Interval,
-  type PaidTierId,
   type TierId,
-  priceIdFor,
   tierForPriceId,
 } from "./tiers.js";
 
@@ -33,7 +31,8 @@ export interface SubscriptionInfo {
 }
 
 export interface TierResolution {
-  tier: TierId;
+  /** Null when a running subscription has no locally recognized price. */
+  tier: TierId | null;
   customerId: string | null;
   subscription: SubscriptionInfo | null;
 }
@@ -112,19 +111,25 @@ async function fetchTierFromStripe(address: string): Promise<TierResolution> {
   const customer = await findCustomerByAddress(stripe, address);
   if (!customer) return FREE_RESOLUTION;
 
-  // List subscriptions and find the first active/trialing one we can map.
+  // Prefer a recognized active/trialing subscription.
   const subs = await stripe.subscriptions.list({
     customer: customer.id,
     status: "all",
     limit: 100,
   });
 
+  let unknown: Stripe.Subscription | undefined;
   for (const sub of subs.data) {
-    if (sub.status !== "active" && sub.status !== "trialing") continue;
+    const { status } = sub;
+    const entitled = status === "active" || status === "trialing";
+    if (!entitled && status !== "past_due" && status !== "unpaid" && status !== "paused") continue;
     const priceId = sub.items.data[0]?.price?.id;
-    if (!priceId) continue;
-    const mapped = tierForPriceId(priceId);
-    if (!mapped) continue;
+    const mapped = priceId ? tierForPriceId(priceId) : null;
+    if (!mapped) {
+      unknown ??= sub;
+      continue;
+    }
+    if (!entitled) continue;
     return {
       tier: mapped.tier,
       customerId: customer.id,
@@ -137,6 +142,11 @@ async function fetchTierFromStripe(address: string): Promise<TierResolution> {
     };
   }
 
+  if (unknown) return {
+    tier: null,
+    customerId: customer.id,
+    subscription: { status: unknown.status, interval: null, currentPeriodEnd: periodEndIso(unknown), anchor: null },
+  };
   return { tier: "free", customerId: customer.id, subscription: null };
 }
 
@@ -219,52 +229,14 @@ export async function addressForCustomer(customerId: string): Promise<string | n
   return addressFromMetadata(customer.metadata);
 }
 
-// ── Checkout & portal ─────────────────────────────────────────────────────────
+// ── Portal ────────────────────────────────────────────────────────────────────
 
 function frontendUrl(): string {
   // FRONTEND_URL should be set explicitly wherever the paywall is enabled —
-  // Stripe redirects the user here after checkout, and a scheme mismatch
+  // Stripe redirects the user here from the portal, and a scheme mismatch
   // (http fallback vs the https dev server) lands on an ERR_EMPTY_RESPONSE
   // page. The https default matches the dev setup's mkcert TLS (see index.ts).
   return process.env.FRONTEND_URL ?? "https://localhost:5186";
-}
-
-/** Reuse an existing customer for the address, or create one carrying metadata. */
-async function ensureCustomer(stripe: Stripe, address: string): Promise<string> {
-  const existing = await findCustomerByAddress(stripe, address);
-  if (existing) return existing.id;
-  const created = await stripe.customers.create({ metadata: { address } });
-  return created.id;
-}
-
-export async function createCheckoutSession(
-  address: string,
-  tier: PaidTierId,
-  interval: Interval,
-): Promise<string> {
-  const priceId = priceIdFor(tier, interval);
-  if (!priceId) {
-    throw new BillingNotConfiguredError(
-      `No Stripe price id configured for ${tier}/${interval}`,
-    );
-  }
-
-  const stripe = getStripe();
-  const key = address.toLowerCase();
-  const customerId = await ensureCustomer(stripe, key);
-
-  const session = await stripe.checkout.sessions.create({
-    mode: "subscription",
-    customer: customerId,
-    client_reference_id: key,
-    line_items: [{ price: priceId, quantity: 1 }],
-    subscription_data: { metadata: { address: key } },
-    success_url: `${frontendUrl()}/?billing=success`,
-    cancel_url: `${frontendUrl()}/?billing=cancelled`,
-  });
-
-  if (!session.url) throw new Error("Stripe did not return a checkout URL");
-  return session.url;
 }
 
 export async function createPortalSession(address: string): Promise<string> {

@@ -6,8 +6,9 @@ import { BrowserRouter } from "react-router-dom";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { installDom } from "@/test/dom";
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
+import { emitReceipt } from "@/lib/chatApi";
 import { __resetStorageStatusForTests, isStorageReadOnly, reportStorageError, reportStoragePlanTier,
-  STORAGE_FULL_DETAIL, STORAGE_FULL_RECORDING_LINE, STORAGE_READ_ONLY_NOTICE } from "@/lib/storageStatus";
+  STORAGE_FULL_RECORDING_LINE, STORAGE_READ_ONLY_NOTICE } from "@/lib/storageStatus";
 
 const restoreImportDom = installDom({ localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage });
 const authStorage = { localStorage: window.localStorage, sessionStorage: window.sessionStorage };
@@ -30,7 +31,6 @@ const transcriberSyncApi = await import("@/chat/useTranscriberLibrarySync");
 const recorderProviderApi = await import("@/capture/recorder/RecorderProvider");
 const uploadResumerApi = await import("@/capture/upload/UploadResumer");
 const voiceNotesApi = await import("../src/lib/voiceNotes/nativeVoiceNotes");
-const storageDialogApi = await import("../src/chat/StorageFullDialog");
 await Promise.all([
   import("../src/shell/NativeSignIn"),
   import("../src/chat/PendingVoiceNoteSignOutDialog"),
@@ -178,14 +178,15 @@ mock.module("../src/chat/ChatWorkspace", () => ({
   ChatWorkspace: ({ settings }: { settings: React.ReactNode }) => <div data-testid="authenticated-workspace">{settings}</div>,
 }));
 mock.module("../src/chat/SettingsPage", () => ({
-  SettingsPage: ({ onSignOut, error }: { onSignOut: () => void; error?: string | null }) => (
+  SettingsPage: ({ onSignOut, error, billingTierName }: { onSignOut: () => void; error?: string | null; billingTierName?: string | null }) => (
     <>
       {window.location.pathname === "/chat/settings" && isStorageReadOnly() && (
         <div data-testid="settings-storage-full-banner" role="region" aria-label="Storage full">
-          <storageDialogApi.StorageFullMessage detail />
+          {STORAGE_READ_ONLY_NOTICE}
         </div>
       )}
       {error && <div role="alert">{error}</div>}
+      {billingTierName && <span>{billingTierName}</span>}
       <button onClick={() => void onSignOut()}>Test sign out</button>
     </>
   ),
@@ -353,7 +354,8 @@ test("browser sign-in mounts the workspace; committed A sign-out clears storage 
 
   await act(async () => { reportStorageError({ code: "STORAGE_QUOTA_EXCEEDED", message: "full" }); await tick(); });
   expect(isStorageReadOnly()).toBe(true);
-  expect(host!.textContent).toContain("Storage full");
+  expect(host!.querySelector('[data-testid="app-storage-read-only-notice"]')?.textContent)
+    .toContain("Storage is full. New changes can't be saved, but everything already saved stays.");
 
   let started!: () => void;
   const startedPromise = new Promise<void>((resolve) => { started = resolve; });
@@ -367,7 +369,7 @@ test("browser sign-in mounts the workspace; committed A sign-out clears storage 
   await settle();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
   expect(host!.textContent).toContain("You're signed out of TinyCloud One, but still signed in to OpenKey on this device. To use another account, sign out at openkey.so first.");
-  expect(host!.textContent).not.toContain("Storage full");
+  expect(host!.querySelector('[data-testid="app-storage-read-only-notice"]')).toBeNull();
   expect(isStorageReadOnly()).toBe(false);
 
   loginAddress = "0x00000000000000000000000000000000000000b2";
@@ -376,7 +378,7 @@ test("browser sign-in mounts the workspace; committed A sign-out clears storage 
   expect(signInCalls).toBe(2);
   expect(verifyCalls).toBe(2);
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
-  expect(host!.textContent).not.toContain("Storage full");
+  expect(host!.querySelector('[data-testid="app-storage-read-only-notice"]')).toBeNull();
   await click("Test sign out");
   await waitForSignIn();
   loginAddress = "0x00000000000000000000000000000000000000a1";
@@ -385,7 +387,7 @@ test("browser sign-in mounts the workspace; committed A sign-out clears storage 
   expect(signInCalls).toBe(3);
   expect(verifyCalls).toBe(3);
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
-  expect(host!.textContent).not.toContain("Storage full");
+  expect(host!.querySelector('[data-testid="app-storage-read-only-notice"]')).toBeNull();
 });
 test("web sign-out signs out the OpenKey session that signed in, so OpenKey stops that sign-in's renewal lease; the receipt leaves the device", async () => {
   await mount("web");
@@ -798,7 +800,7 @@ test("native interactive sign-in mounts the authenticated workspace", async () =
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
 });
 
-test("mounted App shows one shared read-only notice outside Settings and keeps Settings detail there", async () => {
+test("mounted App shows one shared storage notice in and out of Settings", async () => {
   await mount("web");
   await click("Sign in");
   await settle();
@@ -816,7 +818,7 @@ test("mounted App shows one shared read-only notice outside Settings and keeps S
   await navigate("/chat/settings");
   expect(host!.querySelector('[data-testid="app-storage-read-only-notice"]')).toBeNull();
   const settingsBanner = host!.querySelector('[data-testid="settings-storage-full-banner"]');
-  expect(settingsBanner?.textContent).toContain(STORAGE_FULL_DETAIL.free);
+  expect(settingsBanner?.textContent).toContain(STORAGE_READ_ONLY_NOTICE);
   expect(host!.querySelectorAll('[aria-label="Storage full"]')).toHaveLength(1);
 });
 
@@ -866,4 +868,36 @@ test("a restart that finds a sign-out still pending clears the owner's held answ
   await waitForSignIn();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
   for (const key of answers) expect(storage.getItem(key)).toBeNull();
+});
+
+test("the first receipt after a billing pause restores the displayed plan", async () => {
+  let paused = true;
+  let statusLoaded = false;
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = Object.assign(async (input: unknown) => {
+    const url = String(input);
+    if (url.endsWith("/api/billing/config")) return Response.json({ paywallEnabled: true, tiers: [{ id: "pro", name: "Paid plan" }] });
+    if (url.endsWith("/api/billing/plans")) return Response.json({ plans: [] });
+    if (url.endsWith("/api/billing/status")) {
+      statusLoaded = true;
+      return Response.json(paused
+        ? { tier: null, usage: null, subscription: null, billingPaused: true }
+        : { tier: "pro", usage: null, subscription: null, billingPaused: false });
+    }
+    return new Response(null, { status: 404 });
+  }, { preconnect: fetchBefore.preconnect });
+  try {
+    await mount("web");
+    await waitForSignIn();
+    await click("Sign in");
+    await waitFor(() => statusLoaded);
+    await settle();
+    expect(statusLoaded).toBe(true);
+    paused = false;
+    await act(async () => { emitReceipt("reply", 1, "model"); });
+    await settle();
+    expect(host!.textContent).toContain("Paid plan");
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
 });
