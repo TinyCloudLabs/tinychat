@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { installLocalStorage } from "@/test/localStorage";
 import { clearAccountSignOutStorage, SIGN_OUT_STORAGE_ALLOWLIST } from "./accountSignOutStorage";
 import {
   _resetFeedSyncCheckForTests,
@@ -20,7 +21,21 @@ function memoryStorage(initial: Record<string, string> = {}) {
     getItem(key: string) { return values.get(key) ?? null; },
     setItem(key: string, value: string) { values.set(key, value); },
     removeItem(key: string) { values.delete(key); },
+    clear() { values.clear(); },
     values,
+  };
+}
+
+function installSessionStorage(sessionStorage: Storage): () => void {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    writable: true,
+    value: { sessionStorage },
+  });
+  return () => {
+    if (descriptor) Object.defineProperty(globalThis, "window", descriptor);
+    else Reflect.deleteProperty(globalThis, "window");
   };
 }
 
@@ -126,12 +141,7 @@ describe("clearAccountSignOutStorage", () => {
   test("sweeps feed-sync-check in-memory Map and sessionStorage even when did, address, or localStorage are missing", () => {
     _resetFeedSyncCheckForTests();
     const session = memoryStorage();
-    const originalWindow = globalThis.window;
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      writable: true,
-      value: { sessionStorage: session },
-    });
+    const restoreWindow = installSessionStorage(session);
     try {
       const key = feedSyncCheckKey(feedSyncCheckAccount("did:pkh:eip155:1:0xabc", "space-1"), "agenta");
       const now = 1_700_000_000_000;
@@ -147,11 +157,7 @@ describe("clearAccountSignOutStorage", () => {
       expect(session.values.has(`${FEED_SYNC_CHECK_PREFIX}${key}`)).toBe(false);
       expect(session.values.get("unrelated-session-key")).toBe("keep");
     } finally {
-      Object.defineProperty(globalThis, "window", {
-        configurable: true,
-        writable: true,
-        value: originalWindow,
-      });
+      restoreWindow();
       _resetFeedSyncCheckForTests();
     }
   });
@@ -160,37 +166,38 @@ describe("clearAccountSignOutStorage", () => {
     _resetFeedSyncCheckForTests();
     const did = "did:pkh:eip155:1:0xd9Fbf2af3d21311c179775f26B3557B4FDD787d4";
     const otherDid = "did:pkh:eip155:1:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const storage = memoryStorage({
-      [`${FEED_POLICY_CLEAR_PENDING_PREFIX}${did.toLowerCase()}\u0000space-a`]: "1",
-      [`${FEED_POLICY_CLEAR_PENDING_PREFIX}${otherDid}\u0000space-b`]: "1",
-    });
-    markFeedPolicyClearPending({ did, spaceId: "space-a" });
-    markFeedPolicyClearPending({ did: otherDid, spaceId: "space-b" });
+    const storage = memoryStorage();
+    const restoreStorage = installLocalStorage(storage);
+    const key = `${FEED_POLICY_CLEAR_PENDING_PREFIX}${did.toLowerCase()}\u0000space-a`;
+    const otherKey = `${FEED_POLICY_CLEAR_PENDING_PREFIX}${otherDid}\u0000space-b`;
+    try {
+      markFeedPolicyClearPending({ did, spaceId: "space-a" });
+      markFeedPolicyClearPending({ did: otherDid, spaceId: "space-b" });
+      expect(storage.values.get(key)).toBe("1");
+      expect(storage.values.get(otherKey)).toBe("1");
 
-    clearAccountSignOutStorage(did, "0xd9Fbf2af3d21311c179775f26B3557B4FDD787d4", storage);
+      clearAccountSignOutStorage(did, "0xd9Fbf2af3d21311c179775f26B3557B4FDD787d4", storage);
 
-    expect(storage.values.has(`${FEED_POLICY_CLEAR_PENDING_PREFIX}${did.toLowerCase()}\u0000space-a`)).toBe(false);
-    expect(storage.values.has(`${FEED_POLICY_CLEAR_PENDING_PREFIX}${otherDid}\u0000space-b`)).toBe(false);
-    expect(isFeedPolicyClearPending({ did, spaceId: "space-a" })).toBe(false);
-    expect(isFeedPolicyClearPending({ did: otherDid, spaceId: "space-b" })).toBe(false);
-    _resetFeedSyncCheckForTests();
+      expect(storage.values.has(key)).toBe(false);
+      expect(storage.values.has(otherKey)).toBe(false);
+      expect(isFeedPolicyClearPending({ did, spaceId: "space-a" })).toBe(false);
+      expect(isFeedPolicyClearPending({ did: otherDid, spaceId: "space-b" })).toBe(false);
+    } finally {
+      restoreStorage();
+      _resetFeedSyncCheckForTests();
+    }
   });
 
   test("targetAccountOnly clears feed-policy clear-pending and feed-sync-check state only for the revoked DID", () => {
     _resetFeedSyncCheckForTests();
     const did = "did:pkh:eip155:1:0xd9Fbf2af3d21311c179775f26B3557B4FDD787d4";
     const otherDid = "did:pkh:eip155:1:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const storage = memoryStorage({
-      [`${FEED_POLICY_CLEAR_PENDING_PREFIX}${did.toLowerCase()}\u0000space-a`]: "1",
-      [`${FEED_POLICY_CLEAR_PENDING_PREFIX}${otherDid}\u0000space-b`]: "1",
-    });
+    const storage = memoryStorage();
     const session = memoryStorage();
-    const originalWindow = globalThis.window;
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      writable: true,
-      value: { sessionStorage: session },
-    });
+    const restoreWindow = installSessionStorage(session);
+    const restoreStorage = installLocalStorage(storage);
+    const key = `${FEED_POLICY_CLEAR_PENDING_PREFIX}${did.toLowerCase()}\u0000space-a`;
+    const otherKey = `${FEED_POLICY_CLEAR_PENDING_PREFIX}${otherDid}\u0000space-b`;
     try {
       const revokedKey = feedSyncCheckKey(feedSyncCheckAccount(did, "space-a"), "agenta");
       const activeKey = feedSyncCheckKey(feedSyncCheckAccount(otherDid, "space-b"), "agentb");
@@ -199,14 +206,16 @@ describe("clearAccountSignOutStorage", () => {
       writeFeedSyncCheckedAt(activeKey, now);
       markFeedPolicyClearPending({ did, spaceId: "space-a" });
       markFeedPolicyClearPending({ did: otherDid, spaceId: "space-b" });
+      expect(storage.values.get(key)).toBe("1");
+      expect(storage.values.get(otherKey)).toBe("1");
 
       clearAccountSignOutStorage(did, "0xd9Fbf2af3d21311c179775f26B3557B4FDD787d4", storage, {
         keepUnsentWork: false,
         targetAccountOnly: true,
       });
 
-      expect(storage.values.has(`${FEED_POLICY_CLEAR_PENDING_PREFIX}${did.toLowerCase()}\u0000space-a`)).toBe(false);
-      expect(storage.values.has(`${FEED_POLICY_CLEAR_PENDING_PREFIX}${otherDid}\u0000space-b`)).toBe(true);
+      expect(storage.values.has(key)).toBe(false);
+      expect(storage.values.has(otherKey)).toBe(true);
       expect(isFeedPolicyClearPending({ did, spaceId: "space-a" })).toBe(false);
       expect(isFeedPolicyClearPending({ did: otherDid, spaceId: "space-b" })).toBe(true);
       expect(readFeedSyncCheckedAt(revokedKey, now)).toBe(Number.NEGATIVE_INFINITY);
@@ -214,12 +223,12 @@ describe("clearAccountSignOutStorage", () => {
       expect(session.values.has(`${FEED_SYNC_CHECK_PREFIX}${revokedKey}`)).toBe(false);
       expect(session.values.has(`${FEED_SYNC_CHECK_PREFIX}${activeKey}`)).toBe(true);
     } finally {
-      Object.defineProperty(globalThis, "window", {
-        configurable: true,
-        writable: true,
-        value: originalWindow,
-      });
-      _resetFeedSyncCheckForTests();
+      try {
+        restoreStorage();
+      } finally {
+        restoreWindow();
+        _resetFeedSyncCheckForTests();
+      }
     }
   });
 });

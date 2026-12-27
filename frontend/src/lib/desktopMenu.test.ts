@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { setImmediate, setTimeout as deadline } from "node:timers/promises";
 
 import {
   __resetNewChatForTests,
@@ -19,11 +20,17 @@ import {
 import { installDom } from "@/test/dom";
 
 let restoreDom: (() => void) | undefined;
+let stopDesktopMenuActions: (() => void) | undefined;
 
 afterEach(() => {
-  __resetNewChatForTests();
-  restoreDom?.();
-  restoreDom = undefined;
+  try {
+    stopDesktopMenuActions?.();
+    __resetNewChatForTests();
+  } finally {
+    stopDesktopMenuActions = undefined;
+    restoreDom?.();
+    restoreDom = undefined;
+  }
 });
 
 const SIGNED_OUT: DesktopMenuInputs = {
@@ -205,6 +212,7 @@ describe("the desktop bridge", () => {
   test("in the desktop app the state goes to the menu command and actions arrive on the menu event", async () => {
     restoreDom = installDom();
     const calls: { cmd: string; args: unknown }[] = [];
+    const claimInvoked = Promise.withResolvers<void>();
     let pending: unknown = { id: 7, action: "help" };
     Object.assign(window, {
       __TAURI_INTERNALS__: {
@@ -214,6 +222,7 @@ describe("the desktop bridge", () => {
           if (cmd === "desktop_menu_take_pending_action") {
             const claimed = pending;
             pending = null;
+            claimInvoked.resolve();
             return claimed;
           }
           return undefined;
@@ -229,13 +238,18 @@ describe("the desktop bridge", () => {
       args: { settings: true, newChat: false, newRecording: true, helpInApp: false },
     });
     const seen: DesktopMenuAction[] = [];
-    const stop = subscribeDesktopMenuActions((action) => seen.push(action));
-    for (let i = 0; i < 20; i += 1) await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    stopDesktopMenuActions = subscribeDesktopMenuActions((action) => seen.push(action));
+    const waiting = new AbortController();
+    try {
+      await Promise.race([claimInvoked.promise, deadline(1_000, undefined, { signal: waiting.signal })]);
+    } finally {
+      waiting.abort();
+    }
+    // Drain the claim's delivery and any queued duplicate, not just the first callback.
+    await setImmediate();
     const listen = calls.find((call) => call.cmd === "plugin:event|listen");
     expect((listen?.args as { event?: string } | undefined)?.event).toBe(MENU_ACTION_EVENT);
     expect(seen).toEqual(["help"]);
-    stop();
   });
 });
 
