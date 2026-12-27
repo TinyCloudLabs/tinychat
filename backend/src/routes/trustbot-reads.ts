@@ -185,9 +185,12 @@ export function createTrustBotReadsRouter(
   router.get("/telegram/chats", async (req, res) => {
     if (!telegramGrants) { res.json({ chats: [] }); return; }
     try {
-      await telegramGrants.access(req.user!.address, "telegram");
-      const port = delegatedTelegramPort(() => telegramGrants.access(req.user!.address, "telegram"));
-      res.json(await listTelegramChats(port, {}, new Set()));
+      const address = req.user!.address;
+      await telegramGrants.access(address, "telegram");
+      const port = delegatedTelegramPort(() => telegramGrants.access(address, "telegram"));
+      const result = await listTelegramChats(port, {}, new Set());
+      await telegramGrants.assertAreaSelected(address, "telegram");
+      res.json(result);
     } catch (error) {
       if ((error instanceof ReadGrantRefused && ["none", "off", "ended"].includes(error.code)) || (error instanceof TelegramReadError && error.code === "not_ready")) { res.json({ chats: [] }); return; }
       res.status(503).json({ error: "reads_unavailable" });
@@ -430,10 +433,12 @@ export function createTrustBotReadsInternalRouter(
     const answer = async (status: number, body: ToolAnswer, outcome: ReadOutcome) => {
       try { await settle(outcome); }
       catch { res.status(200).json({ ok: false, error: "unavailable" }); return; }
-      // A stop can land while recording either scheduled search, before inference or publication.
-      if (body.ok && prepQuery && id !== undefined) {
-        try { await grants.access(address, "meetings"); }
-        catch (error) { res.status(200).json(refusal(error)); return; }
+      // A stop can land while recording a meeting read, before its result leaves the backend.
+      if (body.ok && area === "meetings" && (!prepQuery || id !== undefined)) {
+        try {
+          if (prepQuery) await grants.access(address, "meetings");
+          else await grants.assertAreaSelected(address, "meetings");
+        } catch (error) { res.status(200).json(refusal(error)); return; }
       }
       res.status(status).json(body);
     };
@@ -474,7 +479,9 @@ export function createTrustBotReadsInternalRouter(
       try {
         const denied = await grants.deniedChatIds(address);
         const port = delegatedTelegramPort(() => telegramGrants!.access(address, "telegram"));
-        reply({ ok: true, text: await runTelegramTool(telegram, args as Record<string, unknown>, port, denied, () => grants.deniedChatIds(address)) });
+        const text = await runTelegramTool(telegram, args as Record<string, unknown>, port, denied, () => grants.deniedChatIds(address));
+        await telegramGrants!.assertAreaSelected(address, "telegram");
+        reply({ ok: true, text });
       } catch (error) {
         if (error instanceof ReadGrantRefused) { reply(refusal(error)); return; }
         if (error instanceof TelegramReadError) {
