@@ -56,6 +56,11 @@ export function MorphConfig({ children, quiet = false }: { children: ReactNode; 
 export type MorphItemProps = {
   /** Which version of the card is showing ("compact", "full", "post"). A new key crossfades old content into new. */
   contentKey: string;
+  /**
+   * False in Expanded, where cards stay open and need no layout projection or crossfade. Once an item has morphed it
+   * keeps doing so: changing back would rebuild its content, and with it a comment being written.
+   */
+  morph?: boolean;
   children: ReactNode;
   className?: string;
   /** Out of sight but still mounted (a card whose answer waits out its undo window). */
@@ -74,7 +79,14 @@ export type MorphItemProps = {
  * undone for the content, so text is never stretched. While the box moves it clips what spills out of it (the
  * old content, an open card still growing); the rest of the time it does not, so focus rings stay whole.
  */
-export function MorphItem({ contentKey, children, className, ...attributes }: MorphItemProps) {
+export function MorphItem({ morph = true, contentKey, children, className, ...attributes }: MorphItemProps) {
+  const morphs = useRef(morph);
+  if (morph) morphs.current = true;
+  if (!morphs.current) return <li {...attributes} className={cn("relative", className)}>{children}</li>;
+  return <AnimatedMorphItem contentKey={contentKey} className={className} {...attributes}>{children}</AnimatedMorphItem>;
+}
+
+function AnimatedMorphItem({ contentKey, children, className, ...attributes }: Omit<MorphItemProps, "morph">) {
   const reduce = useReducedMotion();
   const quiet = useContext(QuietLayout);
   const ref = useRef<HTMLLIElement>(null);

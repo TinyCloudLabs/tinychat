@@ -96,6 +96,7 @@ function typed(index: number, needs: boolean): HomeFeedEntry {
     context: SITREP_CONTEXT,
     createdAt: iso(BASE_MS - index * 7 * 60_000),
     updatedAt: iso(BASE_MS - index * 7 * 60_000),
+    ...(template.kind === "ask" ? { expiresAt: "never" } : {}),
     post: `Typed post ${index}: decide the next reversible step.`,
   };
   if (template.kind === "work") record.askIds = [`ask-${index - 1}`];

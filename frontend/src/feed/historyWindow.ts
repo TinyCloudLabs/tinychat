@@ -5,6 +5,12 @@
  * above it, so focus, scroll and deep links keep landing on a real element.
  */
 export const HISTORY_PAGE_SIZE = 25;
+/**
+ * Expanded draws every card open, so its live sections are mounted a page at a time too: about three screens of cards
+ * at first, and the next page well before scrolling reaches it (HomeFeedEntries.tsx).
+ */
+export const EXPANDED_INITIAL_SIZE = 6;
+export const EXPANDED_PAGE_SIZE = 8;
 
 export interface HistoryWindow<T> {
   /** The rows to mount, in order. */

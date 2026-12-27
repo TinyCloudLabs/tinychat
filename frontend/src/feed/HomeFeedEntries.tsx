@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
-import { Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { startTransition, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, EyeIcon, InfoIcon, LayoutGridIcon, MicIcon, RefreshCwIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import { connectorStatusLabel, type ConnectorFeedSummary } from "./connectorFeedStatus";
@@ -21,7 +22,7 @@ import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
 import { DROP_LABEL, SitrepCard } from "./SitrepCard";
 import { NextDecisionSwitch, OpenKeyDone, type OpenKeyDoneData } from "./OpenKeyDone";
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
-import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
+import { humanFeedReference, humanFeedReferenceIndex, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
 import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, PyramidBody, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
@@ -100,7 +101,7 @@ import { FEED_CARD_LINK_COPY, FEED_SKILL_URL, liveUpdatesOff } from "./strings";
 import { sameData, shareSnapshot } from "./snapshotSharing";
 import { updatesToday } from "./updatesToday";
 import { lastInteractionOf } from "./pendingItems";
-import { HISTORY_PAGE_SIZE, historyWindow } from "./historyWindow";
+import { EXPANDED_INITIAL_SIZE, EXPANDED_PAGE_SIZE, HISTORY_PAGE_SIZE, historyWindow } from "./historyWindow";
 import { CardSeenIndicator, createVisitReads, useHistoryEntry, VisitReads, withVisitRead } from "./visitReads";
 import { entryKey as keyOf, isTypedPayload, lineageIndex, newestByLineage } from "./feedLineage";
 import {
@@ -127,6 +128,8 @@ const SENDING_COPY = "Sending…";
 const UNDO_AVAILABLE = "Undo is available until then.";
 /** Long enough for the list's boxes to take a background update's places before a tap may morph them again. */
 const QUIET_MORPH_MS = 120;
+/** A jump through the Feed is over once nothing has scrolled for this long. */
+const JUMP_IDLE_MS = 300;
 
 type ScrollAnchor = { slotId?: string; key?: string; offset: number };
 const lineageNodes = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-lineage-key]")];
@@ -737,6 +740,9 @@ function updateSnapshotEntry(snapshot: HomeFeedSnapshot | null, key: string, upd
 }
 
 const scrollBySource = new WeakMap<HomeFeedSource, number>();
+/** How much of each live section was mounted, by section: with the scroll position, what brings a reader back to their card. */
+type LiveEnds = ReadonlyMap<string, { row: string; count: number }>;
+const endsBySource = new WeakMap<HomeFeedSource, LiveEnds>();
 const NO_ENTRIES: HomeFeedEntry[] = [];
 
 type Row =
@@ -1004,6 +1010,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   // History mounts a page at a time (historyWindow.ts); "Show more" mounts the next.
   const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
+  const [liveLimits, setLiveLimits] = useState<{ reset: string; limits: Readonly<Record<string, number>> }>({ reset: "", limits: {} });
+  // The last mounted row of each live section, so a live arrival above it never unmounts a card that was there.
+  const liveEnds = useRef<{ reset?: string; ends: LiveEnds }>({ ends: endsBySource.get(source) ?? new Map() });
+  // Cards the owner has typed in, by lineage. Most fields keep their words only while mounted, so these stay mounted.
+  const typedIn = useRef(new Set<string>());
+  // The sections whose mounted end the reader is still coming to; one they jumped past is not among them.
+  const endsAhead = useRef(new Set<string>());
+  // A jump (the island, a linked card, coming back to where they were) passes a section's end without mounting more of it.
+  const [jumping, setJumping] = useState(() => (scrollBySource.get(source) ?? 0) > 0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
   // The agent view over the list: every agent ("list"), or one agent's page, by its agent key.
@@ -1267,7 +1282,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     reopenPageKeyRef.current = null;
     shownSnapshot.current = warm;
     setSnapshot(warm); setActive(null); setPageState(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
-    setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); setHistoryOpen(false); setPendingOpen(false); ownDrafts.current.clear();
+    setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); setHistoryOpen(false); setPendingOpen(false); ownDrafts.current.clear(); typedIn.current.clear();
     const reconcileSnapshot = (loadedSnapshot: HomeFeedSnapshot): HomeFeedSnapshot => {
       if (!committed.current.size && !savedActions.current.size) return loadedSnapshot;
       const reconcile = (stored: HomeFeedEntry): HomeFeedEntry => {
@@ -1649,6 +1664,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const entries = snoozedOnly || expiredOnly
     ? deduplicatedAll
     : snapshot?.entries ?? NO_ENTRIES;
+  const referenceIndex = useMemo(() => humanFeedReferenceIndex(entries), [entries]);
   // The clock moves on when something on screen changes with time: a snooze ends, a card expires or falls due,
   // or the active time-of-day window changes (e.g. Quiet night -> Morning).
   useEffect(() => {
@@ -2114,6 +2130,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     if (historyOpen) {
       for (const entry of historyList) openInDrawerLineages.add(lineageKey(entry));
     }
+    // A pass asks for a card's signature up to three times, and each one walks the card's whole payload.
+    const signatures = new Map<HomeFeedEntry, string>();
+    const signatureOf = (entry: HomeFeedEntry) => {
+      let signature = signatures.get(entry);
+      if (signature === undefined) signatures.set(entry, signature = cardContentSignature(entry, contextFor(entry)));
+      return signature;
+    };
     return reconcileSession(sessionRef.current, {
       mode: commitKindRef.current,
       resetKey: sessionResetKey,
@@ -2131,7 +2154,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       decideMode: decide,
       lineageOf: lineageKey,
       keyOf,
-      signatureOf: (entry) => cardContentSignature(entry, contextFor(entry)),
+      signatureOf,
       isDecision: (entry) => needing(entry),
     });
   }, [
@@ -2278,6 +2301,119 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const acknowledgeable = (sections.find(([id]) => id === "updates")?.[2] ?? [])
     .flatMap((row) => row.kind === "card" ? (row.retained ? [] : [row.item]) : row.items).filter((entry) => canAcknowledge(entry));
 
+  const windowReset = `${sessionResetKey}:${viewMode}`;
+  const windowRowKey = (row: Row) => row.slotId ?? rowKey(row);
+  /** Mounted wherever it is: the owner has it open, linked, focused, counting down, or has typed in it. */
+  const rowPinned = (row: Row) => (row.kind === "card" && (row.retained || row.expiredRetained))
+    || (row.kind === "card" ? [row.item] : row.items).some((entry) => {
+      const lineage = lineageKey(entry), key = keyOf(entry);
+      return openCardSlotKeys.has(lineage) || waits.has(lineage) || lineage === outlined || lineage === pageKey || key === selectedKey || key === focusedKey
+        || typedIn.current.has(lineage);
+    });
+  const sectionWindows = new Map<string, { shown: readonly Row[]; hidden: number }>();
+  for (const [id, , list] of sections) {
+    const key = id || "cards";
+    if (id === "history") { sectionWindows.set(key, historyWindow(list, historyLimit, rowPinned)); continue; }
+    if (viewMode !== "expanded") { sectionWindows.set(key, { shown: list, hidden: 0 }); continue; }
+    const previous = (liveEnds.current.reset ?? windowReset) === windowReset ? liveEnds.current.ends.get(key) : undefined;
+    const asked = liveLimits.reset === windowReset ? liveLimits.limits[key] : undefined;
+    let limit = Math.max(asked ?? EXPANDED_INITIAL_SIZE, previous?.count ?? 0);
+    // Followed for a few arrivals only: when the rest of the Feed lands after the first load, the old end can be
+    // hundreds of rows further down. The rows up to the reader keep their places either way (sessionOrder.ts).
+    if (previous) {
+      const end = list.findIndex((row) => windowRowKey(row) === previous.row) + 1;
+      if (end > limit && end - previous.count <= EXPANDED_PAGE_SIZE) limit = end;
+    }
+    sectionWindows.set(key, historyWindow(list, limit, rowPinned));
+  }
+  useLayoutEffect(() => {
+    if (!feedShown) return;
+    const ends: LiveEnds = new Map([...sectionWindows].flatMap(([key, window]) => {
+      const last = window.shown.at(-1);
+      return last ? [[key, { row: windowRowKey(last), count: window.shown.length }]] : [];
+    }));
+    liveEnds.current = { reset: windowReset, ends };
+    if (viewMode === "expanded") endsBySource.set(source, ends);
+  });
+  const expandLiveSection = (key: string, all = false) => {
+    const mounted = sectionWindows.get(key)?.shown.length ?? 0;
+    const total = sections.find(([id]) => (id || "cards") === key)?.[2].length ?? 0;
+    setLiveLimits((current) => ({
+      reset: windowReset,
+      limits: { ...(current.reset === windowReset ? current.limits : {}), [key]: all ? total : mounted + EXPANDED_PAGE_SIZE },
+    }));
+  };
+  const expandLiveRef = useRef(expandLiveSection);
+  expandLiveRef.current = expandLiveSection;
+  const truncatedSignature = viewMode === "expanded" && agentPage === null
+    ? [...sectionWindows].filter(([key, window]) => key !== "history" && window.hidden > 0).map(([key, window]) => `${key}:${window.shown.length}`).join("|")
+    : "";
+  /** Whether a section's end is still below the top of what the reader sees. */
+  const isAhead = (top: number, root: HTMLElement) => top >= root.getBoundingClientRect().top + coveredHeight();
+  useEffect(() => {
+    const root = mainRef.current;
+    const ends = [...root?.querySelectorAll<HTMLElement>("[data-expanded-more]") ?? []];
+    const keys = ends.map((end) => end.dataset.expandedMore!);
+    // A section that was whole has no end to come to: cards that arrive in it later must not push down who reads below.
+    for (const key of endsAhead.current) if (!keys.includes(key)) endsAhead.current.delete(key);
+    if (!root || !ends.length || jumping || typeof IntersectionObserver === "undefined") return;
+    const passed = new Set<string>();
+    const watch = (ahead: number, mount: (key: string) => void) => {
+      const observer = new IntersectionObserver((records) => {
+        for (const record of records) {
+          const key = (record.target as HTMLElement).dataset.expandedMore!;
+          if (isAhead(record.boundingClientRect.top, root)) {
+            endsAhead.current.add(key);
+            // Only the section the reader comes to first: its next page pushes the one after it out of reach again.
+            const first = keys.find((other) => endsAhead.current.has(other)) === key;
+            if (record.isIntersecting && first) { observer.unobserve(record.target); mount(key); }
+          } else if (endsAhead.current.has(key) && !passed.has(key)) {
+            // Scrolled past before the page was there: the scroll goes on through its cards, not in the next section.
+            passed.add(key);
+            const { scrollTop } = root;
+            flushSync(() => expandLiveRef.current(key));
+            root.scrollTop = scrollTop;
+          }
+        }
+      }, { root, rootMargin: `0px 0px ${ahead}px 0px` });
+      for (const end of ends) observer.observe(end);
+      return observer;
+    };
+    // Well ahead of the screen the next page is a transition, drawn in slices between frames, so scrolling goes on
+    // meanwhile. A scroll fast enough to come near the end first gets it at once, before it passes into the next section.
+    const observers = [
+      watch(1500, (key) => startTransition(() => expandLiveRef.current(key))),
+      watch(500, (key) => expandLiveRef.current(key)),
+    ];
+    return () => { for (const observer of observers) observer.disconnect(); };
+  }, [truncatedSignature, source, jumping]);
+  // Over once nothing has scrolled for a moment (WebKit has no `scrollend` on older systems); the observer then starts
+  // afresh and mounts the next page if the jump ended near a section's end.
+  useEffect(() => {
+    const root = mainRef.current;
+    if (!root || !jumping || !feedShown) return;
+    const landed = () => {
+      for (const end of root.querySelectorAll<HTMLElement>("[data-expanded-more]")) {
+        if (!isAhead(end.getBoundingClientRect().top, root)) endsAhead.current.delete(end.dataset.expandedMore!);
+      }
+      setJumping(false);
+    };
+    let timer = setTimeout(landed, JUMP_IDLE_MS);
+    const moved = () => { clearTimeout(timer); timer = setTimeout(landed, JUMP_IDLE_MS); };
+    root.addEventListener("scroll", moved, { passive: true });
+    return () => { clearTimeout(timer); root.removeEventListener("scroll", moved); };
+  }, [jumping, feedShown]);
+  // Browser Find remains native. Its shortcut materializes the active lists first; the menu's Find can use Show all.
+  useEffect(() => {
+    const find = (event: globalThis.KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f" || viewMode !== "expanded"
+        || mainRef.current?.closest("[hidden],[inert]")) return;
+      setLiveLimits({ reset: windowReset, limits: Object.fromEntries(sections.map(([id, , list]) => [id || "cards", list.length])) });
+    };
+    window.addEventListener("keydown", find);
+    return () => window.removeEventListener("keydown", find);
+  }, [viewMode, windowReset, sections]);
+
   // In Expanded every card is open, so opening cannot mark it seen: a card counts as seen once enough of it has stayed
   // on screen for a moment (expandedSeen.ts), not because it is somewhere down the list or was scrolled past. A post
   // keeps its row and its own rule.
@@ -2286,7 +2422,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const entry = shown.find((candidate) => keyOf(candidate) === key);
     if (entry && !labPageOf(entry)) void reads.mark(entry);
   });
-  const expandedKeys = viewMode === "expanded" ? shown.filter((entry) => !labPageOf(entry)).map(keyOf).join("|") : "";
+  const expandedKeys = viewMode === "expanded" && agentPage === null
+    ? [...sectionWindows].flatMap(([id, window]) => id === "history" && !historyOpen ? [] : window.shown.flatMap((row) => row.kind === "card" ? [row.item] : row.items))
+        .concat(pendingOpen ? pendingEntries : []).filter((entry) => !labPageOf(entry)).map(keyOf).join("|")
+    : "";
   useEffect(() => {
     const root = mainRef.current;
     if (!expandedKeys || !root || typeof IntersectionObserver === "undefined") return;
@@ -2365,7 +2504,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const offset = topInScroller(node, root) - root.scrollTop;
     const rests = coveredHeight() + 8;
     const off = offset < coveredHeight() || offset > root.clientHeight - 80;
-    if (target.fold ? off : single ? Math.abs(offset - rests) > 2 : off) root.scrollTo({ top: root.scrollTop + offset - rests, behavior });
+    if (target.fold ? off : single ? Math.abs(offset - rests) > 2 : off) {
+      if (viewMode === "expanded") setJumping(true);
+      root.scrollTo({ top: root.scrollTop + offset - rests, behavior });
+    }
   });
   // Focus follows the card (the row's own button is replaced by the open card, and its Show less by the row): to the open
   // card's fold control when it opens, to its row when it folds. Not scrolled to: the scroll above decides where it sits.
@@ -2910,7 +3052,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const context = contextFor(entry);
     const unsupported = isTypedPayload(entry) && !context;
     const author = cardAuthor(entry, context?.record);
-    const refText = humanFeedReference(entry, entries);
+    const refText = humanFeedReference(entry, entries, referenceIndex);
     const plainReference = <code aria-label="Card reference" title={homeFeedKey(entry)} className="block truncate select-all text-xs">{refText}</code>;
     const typedReference = context && refText !== context.record.id ? <Reference title={homeFeedKey(entry)}>{refText}</Reference> : undefined;
     const brief = briefOf(entry.state.card.payload);
@@ -3115,7 +3257,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
           : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
         : "";
-    return <MorphItem key={slotKey} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} data-lineage-key={key} {...(slotId ? { "data-session-slot": slotId, onPointerDownCapture: () => { lastEngagedSlotIdRef.current = slotId; }, onFocusCapture: () => { lastEngagedSlotIdRef.current = slotId; } } : {})} {...(frozen ? { "data-session-frozen": "true" } : {})} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
+    // A card open in its own right stays open in the other views too, so it is the item they morph from the start.
+    return <MorphItem key={slotKey} morph={viewMode !== "expanded" || (openCardSlotKeys.has(key) && !typedIn.current.has(key))} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} data-lineage-key={key} onFocusCapture={(event) => { if (slotId) lastEngagedSlotIdRef.current = slotId; if (isEditableTarget(event.target)) typedIn.current.add(key); }} {...(slotId ? { "data-session-slot": slotId, onPointerDownCapture: () => { lastEngagedSlotIdRef.current = slotId; } } : {})} {...(frozen ? { "data-session-frozen": "true" } : {})} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
       {page ? postCard(entry, arrival, slotId) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(slotKey)} hidden={waiting} inert={waiting}>{fullCard(entry, retained, false, arrival, slotId)}</div>
@@ -3130,7 +3273,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     </MorphItem>;
   };
   /** A section's items: groups on their own, and each run of cards (rows, and a card open in its row) together in one bordered list. */
-  function renderList(list: Row[], updates = false) {
+  function renderList(list: Row[], updates = false, whole = list) {
     const out: ReactNode[] = [];
     let run: ReactNode[] = [];
     // A personal arrival in front of a group must not remount a draft in the next run.
@@ -3140,7 +3283,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       out.push(<li key={runKey} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
       run = [];
     };
-    for (const row of updates ? mixedUpdates(list, published, sortBy === "recent" || sortBy === "adaptive", newest) : list) {
+    // Personal posts take their places in the whole section, then the page is cut: one that belongs further down waits
+    // for its page instead of standing here and moving when more cards come in above it.
+    let mixed = updates ? mixedUpdates(whole, published, sortBy === "recent" || sortBy === "adaptive", newest) : list;
+    if (updates && whole.length > list.length) mixed = mixed.slice(0, mixed.indexOf(list.at(-1)!) + 1);
+    for (const row of mixed) {
       if (row.kind === "personal") {
         const key = `personal:${row.slot.id}`;
         run.push(<li key={key} data-lineage-key={key} data-personal-update="" data-personal-feed="" tabIndex={-1}
@@ -3363,6 +3510,25 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       const activeRow = document.activeElement?.closest<HTMLElement>(STREAM_ROWS);
       const currentIndex = activeRow ? visibleRows.indexOf(activeRow) : focusedKey && !inPersonal
         ? visibleRows.findIndex((row) => row.dataset.cardKey === focusedKey) : -1;
+      const activeSection = activeRow?.closest<HTMLElement>("[data-stream]");
+      const sectionKey = activeSection?.dataset.stream || "cards";
+      const sectionWindow = sectionWindows.get(sectionKey);
+      if (event.key === "j" && viewMode === "expanded" && sectionWindow?.hidden
+        && activeRow === [...(activeSection?.querySelectorAll<HTMLElement>(STREAM_ROWS) ?? [])].at(-1)) {
+        event.preventDefault();
+        expandLiveSection(sectionKey);
+        requestAnimationFrame(() => {
+          const nextRows = [...root.querySelectorAll<HTMLElement>(STREAM_ROWS)].filter((row) => !row.hidden && !row.closest("[hidden],[inert]"));
+          const next = nextRows[nextRows.indexOf(activeRow!) + 1];
+          if (!next) return;
+          setFocusedKey(next.dataset.cardKey ?? null);
+          next.querySelector<HTMLElement>("button:not([disabled])")?.focus({ preventScroll: true });
+          next.scrollIntoView?.({ block: "nearest" });
+          const offset = topInScroller(next, root) - root.scrollTop;
+          if (offset < coveredHeight()) root.scrollTop += offset - coveredHeight() - 8;
+        });
+        return;
+      }
       const nextIndex = currentIndex < 0
         ? (event.key === "j" ? 0 : visibleRows.length - 1)
         : event.key === "j"
@@ -3446,6 +3612,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       if (!node) return;
       setSection(next);
       const top = root.scrollTop + node.getBoundingClientRect().top - root.getBoundingClientRect().top - pinnedHeight();
+      if (viewMode === "expanded") setJumping(true);
       root.scrollTo({ top, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     };
     if (next === "history" && !historyOpen) {
@@ -3502,24 +3669,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const usedByRule = !filtersOn && agentPage === null && plainAll.some((entry) => entry.responses?.some((response) => isUnseenRuleAnswer(response, entry.view.seenAt)));
   const ruleUses = usedByRule && <LazyRuleUses key="rule-uses" entries={plainAll} now={clock} source={source} onOpenRules={(ruleId) => { setRulesOpen(ruleId); mainRef.current?.scrollTo({ top: 0 }); }} onLeave={focusCards} />;
   const usesAfterNeeds = sections.some(([id]) => id === "needs");
-  // A History row stays mounted past the window while the owner works on it: open, linked, focused, or counting down.
-  const historyPinned = (row: Row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => {
-    const lineage = lineageKey(entry);
-    const key = keyOf(entry);
-    return openCardSlotKeys.has(lineage) || waits.has(lineage) || lineage === outlined || lineage === pageKey || key === selectedKey || key === focusedKey;
-  });
-  /** A section's rows: History mounts its window and offers the next page; every other section mounts all of its rows. */
+  /** Mount a stable prefix; headings, ordering, Decide, filters and deep links still use the complete section. */
   const sectionList = (id: StreamPart[0], list: Row[]) => {
-    if (id !== "history") return <ul className="space-y-2">{renderList(list, id === "updates")}</ul>;
-    const { shown: mounted, hidden } = historyWindow(list, historyLimit, historyPinned);
-    const next = Math.min(hidden, HISTORY_PAGE_SIZE);
+    const key = id || "cards";
+    const { shown: mounted, hidden } = sectionWindows.get(key) ?? { shown: list, hidden: 0 };
+    const next = Math.min(hidden, id === "history" ? HISTORY_PAGE_SIZE : EXPANDED_PAGE_SIZE);
+    const heading = sections.find(([section]) => section === id)?.[1] || "Feed";
     return <>
-      <ul className="space-y-2">{renderList([...mounted])}</ul>
-      {hidden > 0 && <div className="mt-2 flex justify-center">
+      <ul className="space-y-2">{renderList([...mounted], id === "updates", list)}</ul>
+      {hidden > 0 && (id === "history" ? <div className="mt-2 flex justify-center">
         <button type="button" data-history-more aria-label={`Show ${next} more of ${hidden} older cards in History`} onClick={() => setHistoryLimit((limit) => Math.max(limit, mounted.length) + HISTORY_PAGE_SIZE)} className={quietClass}>
           Show {next} more
         </button>
-      </div>}
+      </div> : <div data-expanded-more={key} className="mt-2 flex flex-wrap justify-center gap-2">
+        <button type="button" aria-label={`Show ${next} more cards in ${heading}`} onClick={() => expandLiveSection(key)} className={quietClass}>Show {next} more</button>
+        <button type="button" aria-label={`Show all cards in ${heading}`} onClick={() => expandLiveSection(key, true)} className={quietClass}>Show all</button>
+      </div>)}
     </>;
   };
   const acknowledgeCount = acknowledgeable.length;

@@ -28,11 +28,26 @@ function shortReference(entry: HomeFeedEntry): string {
   const card = entry.state.card;
   return `F-${card.cardId.slice(0, 8)}/${card.revision}/${card.issuanceId.slice(0, 8)}`;
 }
+/** One display-reference collision index per rendered entries array; null means distinct identities share a short ref. */
+export function humanFeedReferenceIndex(entries: readonly HomeFeedEntry[]): ReadonlyMap<string, string | null> {
+  const index = new Map<string, string | null>();
+  for (const entry of entries) {
+    const short = shortReference(entry), key = homeFeedKey(entry);
+    const previous = index.get(short);
+    if (previous === undefined) index.set(short, key);
+    else if (previous !== key) index.set(short, null);
+  }
+  return index;
+}
+
 /** Display only. All reads/writes still require the complete canonical identity. */
-export function humanFeedReference(entry: HomeFeedEntry, entries: readonly HomeFeedEntry[]): string {
+export function humanFeedReference(entry: HomeFeedEntry, entries: readonly HomeFeedEntry[], index?: ReadonlyMap<string, string | null>): string {
   const short = shortReference(entry);
   const key = homeFeedKey(entry);
-  return entries.some((other) => shortReference(other) === short && homeFeedKey(other) !== key)
+  const existing = index?.get(short);
+  const collision = index ? existing !== undefined && existing !== key
+    : entries.some((other) => shortReference(other) === short && homeFeedKey(other) !== key);
+  return collision
     ? `${entry.source.sourceId}:${entry.state.card.cardId}/${entry.state.card.revision}/${entry.state.card.issuanceId}`
     : short;
 }

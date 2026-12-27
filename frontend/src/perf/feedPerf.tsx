@@ -14,6 +14,7 @@ import {
   perfSource,
   seedLocalFeedSnapshot,
 } from "./feedFixture";
+import { storeFixture } from "./feedStoreFixture";
 import "@/index.css";
 
 markExo("exo:boot");
@@ -124,17 +125,25 @@ void (async () => {
     await seedLocalFeedSnapshot(account, snapshot);
     result.seededFromIdb = true;
   }
-  const fixture = perfSource(snapshot, { mode, account, network, remoteUrl });
+  const fixture = query.has("store")
+    ? await storeFixture(snapshot, query.get("fixture") ?? "synthetic")
+    : perfSource(snapshot, { mode, account, network, remoteUrl });
   const host = document.getElementById("root")!;
 
   result.marks.mountStart = performance.now();
-  createRoot(host).render(
+  const root = createRoot(host);
+  // `false` leaves the Feed, as moving to another screen does; `true` comes back to it.
+  const show = (feed: boolean) => root.render(
     <Profiler id="feed" onRender={onRender}>
       <MemoryRouter>
-        <FeedViewEntries realEntries={[]} source={fixture.source} />
+        {feed && <FeedViewEntries realEntries={[]} source={fixture.source}
+          {...(query.get("linked") ? { linked: { cardId: query.get("linked")!, visit: "fixture-link", dismiss() {} } } : {})} />}
       </MemoryRouter>
     </Profiler>,
   );
+  const fixtureWindow = window as unknown as { __feedFixture: typeof fixture & { show: typeof show } };
+  fixtureWindow.__feedFixture = Object.assign(fixture, { show });
+  show(true);
 
   await waitCards();
   result.marks.firstCards = performance.now();
