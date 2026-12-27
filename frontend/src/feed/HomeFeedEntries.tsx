@@ -3662,29 +3662,29 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     scrollToNode();
   }
   // Scrolling moves the island's highlight to the last section whose top has come up under the pinned row.
-  const syncSection = useEffectEvent((current: StreamSection) => {
-    // Don't queue a render on every scroll frame while a page transition is pending.
+  const scrolledTo = useEffectEvent((current: StreamSection) => {
+    // While the next cards are being drawn in a transition, React renders even for an unchanged value: not on every frame.
     if (section !== current) setSection(current);
   });
   useEffect(() => {
     const root = mainRef.current;
     if (!root) return;
-    const sync = () => {
+    const sectionInView = () => {
       const line = root.getBoundingClientRect().top + pinnedHeight() + 8;
       const firstStream = root.querySelector<HTMLElement>("[data-stream]")?.dataset.stream as StreamSection | undefined;
       let current: StreamSection = firstStream ?? "needs";
       for (const node of root.querySelectorAll<HTMLElement>("[data-stream]")) if (node.getBoundingClientRect().top <= line) current = node.dataset.stream as StreamSection;
-      syncSection(current);
+      return current;
     };
     let rafId: number | null = null;
     const onScroll = () => {
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
-        sync();
+        scrolledTo(sectionInView());
       });
     };
-    sync();
+    setSection(sectionInView());
     root.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
