@@ -346,6 +346,12 @@ export class TrustBotReadGrants {
     await this.#loadSelected(checkAddress(address), area);
   }
 
+  /** Recheck the chat area and its exclusions in the same saved snapshot. */
+  async selectedChatDenials(address: string): Promise<ReadonlySet<string>> {
+    const stored = await this.#loadSelected(checkAddress(address), "feed_chats");
+    return new Set(stored.deniedChatIds);
+  }
+
   async #loadSelected(owner: string, area: ReadArea): Promise<StoredReads> {
     let stored: StoredReads | undefined;
     try { stored = (await this.#load(owner))?.record; } catch (cause) { throw new ReadGrantRefused("unavailable", undefined, { cause }); }

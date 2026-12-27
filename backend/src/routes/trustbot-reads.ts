@@ -416,7 +416,7 @@ export function createTrustBotReadsInternalRouter(
     }
     const tool = req.params.tool;
     const telegram = isTelegramTool(tool) ? tool : undefined;
-    // The read audit covers the standing-read areas (meetings, feed_chats); Telegram reads use their own grant and are not audited.
+    // Primary reads are audited; Telegram uses its own grant.
     const area = readAuditArea(tool);
     if (!area && !telegram) { res.status(404).end(); return; }
     let id: string | undefined;
@@ -426,18 +426,27 @@ export function createTrustBotReadsInternalRouter(
       res.status(200).json({ ok: false, error: "unavailable" });
       return;
     }
+    const audited = id !== undefined;
     const settle = async (outcome: ReadOutcome) => {
-      if (id !== undefined) await audit!.settle(id, outcome);
+      const auditId = id;
+      id = undefined;
+      if (auditId !== undefined) await audit!.settle(auditId, outcome);
     };
     let prepQuery: string | undefined;
-    const answer = async (status: number, body: ToolAnswer, outcome: ReadOutcome) => {
+    const answer = async (status: number, body: ToolAnswer, outcome: ReadOutcome, hasExcludedChat?: (denied: ReadonlySet<string>) => boolean) => {
       try { await settle(outcome); }
       catch { res.status(200).json({ ok: false, error: "unavailable" }); return; }
-      // A stop can land while recording a meeting read, before its result leaves the backend.
-      if (body.ok && area === "meetings" && (!prepQuery || id !== undefined)) {
+      if (body.ok && area) {
         try {
-          if (prepQuery) await grants.access(address, "meetings");
-          else await grants.assertAreaSelected(address, "meetings");
+          if (prepQuery && audited) await grants.access(address, "meetings");
+          // Take the final settings snapshot after audit and entitlement work.
+          if (hasExcludedChat) {
+            const denied = await grants.selectedChatDenials(address);
+            if (denied.size > 0 && hasExcludedChat(denied)) {
+              res.status(200).json({ ok: false, error: "not_found", code: "not_found" });
+              return;
+            }
+          } else await grants.assertAreaSelected(address, area);
         } catch (error) { res.status(200).json(refusal(error)); return; }
       }
       res.status(status).json(body);
@@ -500,12 +509,8 @@ export function createTrustBotReadsInternalRouter(
           const result = feedChat === "list_chats"
             ? await listChats(sql, args as Record<string, unknown>, denied)
             : await readChat(sql, args as Record<string, unknown>, denied);
-          // Reload immediately before serialization: a denial committed during SQL must discard the result.
-          const latest = await grants.deniedChatIds(address);
-          if ("chats" in result ? result.chats.some(chat => latest.has(chat.chat)) : latest.has(result.chat)) {
-            throw new FeedChatReadError("not_found");
-          }
-          await answer(200, { ok: true, text: JSON.stringify(result) }, "ok");
+          await answer(200, { ok: true, text: JSON.stringify(result) }, "ok", latest =>
+            "chats" in result ? result.chats.some(chat => latest.has(chat.chat)) : latest.has(result.chat));
         } else {
           await answer(200, { ok: true, text: await runFeedChatTool(feedChat, args as Record<string, unknown>, sql) }, "ok");
         }
