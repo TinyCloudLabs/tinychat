@@ -2,10 +2,15 @@ name: Back up CONNECTOR_CREDENTIAL_MASTER
 
 # One-off, operator-only backup of CONNECTOR_CREDENTIAL_MASTER into the owner's TinyCloud Secrets (TC-3895).
 # Dispatched by hand from main only; deleted in a follow-up PR after a successful run.
-#   gh workflow run backup-connector-master.yml --ref main
+# Dispatch with a one-time age public key; keep its private half out of GitHub.
 
 on:
   workflow_dispatch:
+    inputs:
+      age_recipient:
+        description: One-time age public key
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,7 +24,7 @@ jobs:
     # The environment's secret is only for main. A dispatch from any other ref is skipped before it reaches the environment.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 210
     environment:
       name: production-api
     steps:
@@ -38,8 +43,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - name: Copy secret into TinyCloud Secrets
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+      - name: Run one-time backup
         env:
+          AGE_RECIPIENT: ${{ inputs.age_recipient }}
           CONNECTOR_CREDENTIAL_MASTER: ${{ secrets.CONNECTOR_CREDENTIAL_MASTER }}
           OWNER_DID: ${{ vars.TC_BACKUP_OWNER_DID }}
           GITHUB_REF: ${{ github.ref }}
