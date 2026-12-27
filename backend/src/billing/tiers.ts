@@ -126,7 +126,7 @@ export function creditBudgetFor(tier: TierId): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     console.warn(
-      `[billing] invalid ${envKey}=${JSON.stringify(raw)}; falling back to default ${fallback}`,
+      `[billing] invalid ${envKey}; expected a positive number; using ${fallback}`,
     );
     return fallback;
   }

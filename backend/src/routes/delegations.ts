@@ -1,6 +1,7 @@
 import express, { Router } from "express";
 import type { Request, RequestHandler, Response } from "express";
 import type { DelegationStore } from "@tinyboilerplate/server";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { backendDelegationPolicyHash } from "../manifest.js";
 import { evictStoredGrantVerification, grantDependencies, parseStoredGrant, verifyTranscriptWriterGrant } from "../delegation-verify.js";
@@ -174,7 +175,7 @@ export function createDelegationRouter(config: DelegationRoutesConfig) {
     // is logged and the exo grant stays for the owner's DELETE retry.
     if (config.teardownExoOwner) {
       try { await config.teardownExoOwner(address); } catch (error) {
-        console.log(`[delegations] code=exo_teardown outcome=failed error=${error instanceof Error ? error.message : "unknown"}`);
+        console.log(`[delegations] code=exo_teardown outcome=failed error=${redactedErrorMessage(error)}`);
       }
     }
     res.json({ status: "none", expiresAt: null });

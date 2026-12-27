@@ -25,6 +25,22 @@ RUN mkdir -p \
     && ln -sf /dev/stdout /var/log/nginx/access.log \
     && ln -sf /dev/stderr /var/log/nginx/error.log
 
+# Load the request log format and destination in the http context.
+COPY access-log.conf /etc/nginx/conf.d/00-access-log.conf
+RUN set -e; \
+    conf=/etc/nginx/nginx.conf; \
+    test "$(grep -cE '^[[:space:]]*access_log[[:space:]]' "$conf")" = 1; \
+    sed -i \
+        -e '/^[[:space:]]*access_log[[:space:]]/d' \
+        -e '/^[[:space:]]*log_format[[:space:]]\+main[[:space:]]/,/;[[:space:]]*$/d' \
+        "$conf"; \
+    if grep -Eq 'access_log|log_format[[:space:]]+main([[:space:];]|$)' "$conf" \
+        || [ "$(grep -E '(^|[[:space:];{}])error_log[[:space:]]' "$conf")" != 'error_log  /var/log/nginx/error.log notice;' ] \
+        || ! grep -Fxq '    include /etc/nginx/conf.d/*.conf;' "$conf"; then \
+        echo "ingress: unexpected $conf after configuring request logs" >&2; \
+        exit 1; \
+    fi
+
 COPY --from=upstream-scripts /scripts /scripts
 COPY --from=upstream-scripts /etc/.GIT_REV /etc/.GIT_REV
 

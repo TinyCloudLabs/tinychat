@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { inspect } from "node:util";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { configureRequestLogAccountHash, requestLogAccountHash } from "../../request-context.js";
+import { logCreditGateDeny } from "../ledger-gate.js";
 import { LedgerFlusher, type LedgerUsageRecord } from "../ledger-flusher.js";
 import { LedgerRehydrator } from "../ledger-rehydrate.js";
 import { TIERS } from "../tiers.js";
@@ -21,6 +24,35 @@ const BASE_RECORD = {
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
   _resetUsage();
+});
+
+test.each([undefined, "synthetic-request-log-key"])("ledger diagnostics omit raw account data (key: %s)", async (key) => {
+  const account = `0x${"a1".repeat(20)}`;
+  const now = Date.now();
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  configureRequestLogAccountHash(key);
+  try {
+    globalThis.fetch = mock(async () => { throw new Error(`private failure reading entitlement/${account}`); }) as typeof fetch;
+    const ledger = new LedgerRehydrator("http://sidecar", "secret");
+    await ledger.rehydrateIfNeeded(account, TIERS.free, null, now);
+    await ledger.getEntitlement(account, TIERS.free, null, now);
+
+    globalThis.fetch = mock(async () => Response.json({ credit_limit: 100, committed_credits: null })) as typeof fetch;
+    await ledger.getEntitlement(account, TIERS.free, null, now);
+    logCreditGateDeny({ source: "ledger", address: account, committed: 100, limit: 100, windowKind: "day" });
+
+    expect(warn.mock.calls).toHaveLength(5);
+    for (const call of warn.mock.calls) {
+      const line = inspect(call);
+      expect(line).not.toContain(account);
+      if (key) expect(line).toContain(`account_hash=${requestLogAccountHash(account)}`);
+      else expect(line).not.toContain("account_hash");
+    }
+    expect(inspect(warn.mock.calls)).toContain("private failure reading entitlement/<address>");
+  } finally {
+    warn.mockRestore();
+    configureRequestLogAccountHash(undefined);
+  }
 });
 
 // ── (a) enqueue → flush commits batch ────────────────────────────────────────
@@ -55,17 +87,24 @@ describe("LedgerFlusher", () => {
   // ── (b) outage: fetch rejects → outbox grows, no throw ───────────────────
 
   test("(b) outage: network error → outbox preserved, no throw", async () => {
+    const account = `0x${"b2".repeat(20)}`;
     globalThis.fetch = mock(async () => {
-      throw new Error("network error");
+      throw new Error(`network error for usage/${account}`);
     }) as typeof fetch;
 
     const flusher = new LedgerFlusher("http://sidecar", "secret");
-    flusher.enqueue(BASE_RECORD);
-    flusher.enqueue({ ...BASE_RECORD, credits: 5 });
+    flusher.enqueue({ ...BASE_RECORD, account });
+    flusher.enqueue({ ...BASE_RECORD, account, credits: 5 });
 
-    expect(flusher.outboxSize).toBe(2);
-    await expect(flusher.flush()).resolves.toBeUndefined(); // must not throw
-    expect(flusher.outboxSize).toBe(2); // records retained
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(flusher.outboxSize).toBe(2);
+      await expect(flusher.flush()).resolves.toBeUndefined(); // must not throw
+      expect(flusher.outboxSize).toBe(2); // records retained
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(inspect(warn.mock.calls)).toContain("network error for usage/<address>");
+      expect(inspect(warn.mock.calls)).not.toContain(account);
+    } finally { warn.mockRestore(); }
   });
 
   test("(b) non-200 response → outbox preserved", async () => {

@@ -322,7 +322,7 @@ export class AccountDeletionFeedReader {
         failed += result.failed;
       } catch {
         failed++;
-        console.warn(`[account-deletion-feed] row_failed event=${row.id}`);
+        console.warn("[account-deletion-feed] row_failed");
       }
     }
     if (dryRun + handed + failed > 0) {
@@ -358,7 +358,7 @@ export class AccountDeletionFeedReader {
         await this.save(current);
       } catch {
         failed++;
-        console.warn(`[account-deletion-feed] erase_failed event=${row.id} aid=${tag(address)}`);
+        console.warn(`[account-deletion-feed] erase_failed aid=${tag(address)}`);
       }
     }
     if (failed > 0) {

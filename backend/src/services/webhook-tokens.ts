@@ -1,6 +1,7 @@
 import { createHmac, hkdfSync, randomBytes } from "node:crypto";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import * as serverPackage from "@tinyboilerplate/server";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import { verifyHmacSha256Signature } from "./webhook-verify.js";
 
 const { assertKvResult, withSessionRefresh } = serverPackage;
@@ -505,59 +506,6 @@ export function webhookSigKeyCohort(): {
   const prev = countSigKey("prev");
   const current = countSigKey("current");
   return { current, prev, total: sigKeyCohort.size };
-}
-
-const ADDRESS_LIKE = /0x[a-fA-F0-9]{40}/g;
-const TOKEN_LIKE = /[A-Za-z0-9_-]{43}/g;
-/**
- * Code-controlled KV key shape carrying a raw meeting id in the tail segment. Fireflies ids
- * are typically 24–32 chars — they pass under TOKEN_LIKE's 43-char pattern and would otherwise
- * ship raw onto the `public_logs=true` stream (§6.3). The rewrite targets ONLY these known
- * key prefixes so unrelated triage text is preserved verbatim; the `<address>` pass has
- * already run and reduced the address segment to `<address>` before this fires. Order matters
- * here — this pattern MUST run after ADDRESS_LIKE.
- */
-const WEBHOOK_KEY_MEETING_LIKE =
-  /(webhooks\/(?:pending|dead|corrupt|purged|corrupt\/purged)\/[a-z0-9-]+\/<address>\/)([A-Za-z0-9_-]+)/g;
-/**
- * W8 (plan §8.1 W8; §9 anti-pattern 7). The three passes above are a DENYLIST of shapes we
- * already knew about — a 40-hex address, a 43-char token, our own KV key layout. Provider credential
- * custody put two new classes of string into the reach of an error message: a provider credential
- * (`ff-access-token-…`, a refresh token, an API key) and a meeting id in any position that is not
- * one of our KV keys. Neither matches a pass above, and both would ship raw onto the
- * `public_logs=true` stream from any `err=${redactedErrorMessage(error)}` field.
- *
- * So the last pass is a DEFAULT-DENY on shape rather than on provenance: an unbroken run of 20+
- * identifier characters is an opaque id or a secret, never prose. It runs LAST so the specific
- * placeholders above (`<address>`, `<meeting>`, `<token>`) are already in place and survive, and
- * the length floor is above every word a human error message contains — the "does not touch
- * unrelated text" case is exactly what it must not break.
- */
-const OPAQUE_LIKE = /[A-Za-z0-9_-]{20,}/g;
-const MAX_LOGGED_ERROR_LENGTH = 300;
-
-/**
- * §6.3 operating assumption — `public_logs=true` on the CVM, so: ids only, never payload
- * content, never key material. The connector code hashes every id it logs itself, and then
- * `console.warn("…failed:", error)` walks around all of it: the KV keys these calls are built
- * from embed the raw token and the raw address, an Error prints its own enumerable properties
- * (body-parser puts the request body on one), and nothing promises the SDK keeps the key out of
- * its message. So: message only, never the object, with the two id shapes redacted and a length
- * bound.
- */
-export function redactedErrorMessage(error: unknown): string {
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : "unknown";
-  return message
-    .replace(ADDRESS_LIKE, "<address>")
-    .replace(WEBHOOK_KEY_MEETING_LIKE, "$1<meeting>")
-    .replace(TOKEN_LIKE, "<token>")
-    .replace(OPAQUE_LIKE, "<redacted>")
-    .slice(0, MAX_LOGGED_ERROR_LENGTH);
 }
 
 // ── Token store (backend-own KV, §4.1) ───────────────────────────────

@@ -11,6 +11,7 @@
  * `502 { error: "upstream_error", message }` shape the routes used before.
  */
 import type { Response } from "express";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 
 /** Default upstream timeout — generous enough for slow attestation services. */
 const UPSTREAM_TIMEOUT_MS = 15_000;
@@ -31,7 +32,7 @@ export async function relayUpstream(
   try {
     upstream = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch (error) {
-    console.error(`[relay] failed to reach ${label}:`, error);
+    console.error(`[relay] failed to reach ${label}:`, redactedErrorMessage(error));
     res.status(502).json({ error: "upstream_error", message: `Failed to reach ${label}` });
     return;
   }
@@ -42,7 +43,7 @@ export async function relayUpstream(
     if (contentType) res.type(contentType);
     res.status(upstream.status).send(body);
   } catch (error) {
-    console.error(`[relay] failed to read ${label} response:`, error);
+    console.error(`[relay] failed to read ${label} response:`, redactedErrorMessage(error));
     res.status(502).json({ error: "upstream_error", message: `Failed to reach ${label}` });
   }
 }
