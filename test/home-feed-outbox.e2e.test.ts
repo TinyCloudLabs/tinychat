@@ -460,6 +460,47 @@ test("Feed comment drafts follow a reply-only revision, not a new question or it
   } finally { await context.close(); }
 });
 
+for (const state of ["open", "folded", "in Chat"]) test(`Feed discards a comment draft when its card expires ${state}`, async () => {
+  const context = await draftBrowser(true);
+  try {
+    const space = `draft-expiry-${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + 120_000).toISOString();
+    const agent = await seed(space, { ...CARD, payload: { expiresAt } });
+    await registerAgent(context, space, agent);
+    const page = await open(context, space, false);
+    page.setDefaultTimeout(7500);
+    await page.clock.install();
+    await page.evaluate(() => window.harness.mount());
+    await (await openQuestion(page)).fill("Check whether the fare includes a bag.");
+    if (state !== "open") await closeQuestion(page);
+    if (state === "in Chat") await page.evaluate(() => window.harness.showChat());
+    await page.clock.fastForward(121_000);
+    if (state === "in Chat") await page.evaluate(() => window.harness.mount());
+    const expired = page.getByText(/^This card is now expired/);
+    if (state === "open") {
+      await expired.waitFor();
+      await closeQuestion(page);
+    }
+    const history = page.getByRole("region", { name: "History" });
+    const toggle = history.locator("[data-history-toggle]");
+    await toggle.waitFor();
+    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+    await history.locator("[data-card-row]").filter({ hasText: CARD.title }).press("Enter");
+    await expired.waitFor();
+    const field = await editComment(page);
+    expect(await field.inputValue()).toBe("");
+    expect(await stored(agent.responses)).toEqual([]);
+    if (state === "open") {
+      const late = "Is the fare still available?";
+      await field.fill(late);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      await page.clock.fastForward(5000);
+      await history.locator("[data-mine]:not([data-outgoing])").getByText(late, { exact: true }).waitFor();
+      expect((await stored(agent.responses)).map(({ text }) => text)).toEqual([late]);
+    }
+  } finally { await context.close(); }
+});
+
 for (const committed of [true, false]) test(`Feed comment ${committed ? "committed without a reply never becomes a draft" : "late failure after unmount never overwrites later typing"}`, async () => {
   const context = await draftBrowser();
   const release = Promise.withResolvers<void>();
@@ -594,6 +635,67 @@ test("Feed sending an OpenKey comment leaves a different card's draft alone", as
     expect((await stored(agent.responses)).map(({ kind }) => kind)).toEqual(["answer", "message"]);
   } finally { await context.close(); }
 });
+
+async function openPendingApprovalComment(page: Page) {
+  const pending = page.getByRole("region", { name: "Pending" });
+  const toggle = pending.getByRole("button", { name: /^Pending/ });
+  await toggle.waitFor();
+  if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+  await pending.locator("[data-card-row]").filter({ hasText: APPROVAL }).tap();
+  return editComment(page);
+}
+
+for (const exit of ["empty OK", "Discard", "OK with text", "empty X"]) test(`Feed transfers its draft to the OpenKey result window: ${exit}`, async () => {
+  const context = await draftBrowser(true);
+  try {
+    const space = `draft-transfer-${crypto.randomUUID()}`;
+    const agent = await seed(space, request(false));
+    await registerAgent(context, space, agent);
+    const page = await open(context, space);
+    page.setDefaultTimeout(7500);
+    const note = "Please use the Thursday itinerary.";
+    await (await openQuestion(page, APPROVAL)).fill(note);
+    await page.getByRole("button", { name: "I approved in OpenKey", exact: true }).press("Enter");
+    await page.getByRole("button", { name: "Send now", exact: true }).press("Enter");
+    const done = page.locator("[data-openkey-done]");
+    const comment = done.getByRole("textbox", { name: "Comment" });
+    await comment.waitFor();
+    expect(await comment.inputValue()).toBe(note);
+    const later = "Check the fare on a different flight.";
+    let peer: Page | undefined;
+    if (exit === "OK with text") {
+      // A second view of the same card shares the account's drafts, but not the modal.
+      const popup = page.waitForEvent("popup");
+      await page.evaluate(() => window.harness.showPeer(window.open("")!.document.body));
+      peer = await popup;
+      peer.setDefaultTimeout(7500);
+      if (css) await peer.addStyleTag({ url: new URL("/feed.css", server.url).href });
+      const field = await openPendingApprovalComment(peer);
+      expect(await field.inputValue()).toBe("");
+      await field.fill(later);
+      await page.bringToFront();
+      expect(await comment.inputValue()).toBe(note);
+    }
+    if (exit.startsWith("empty")) await comment.fill("");
+    if (exit === "Discard" || exit === "empty X") {
+      await done.getByRole("button", { name: "Close", exact: true }).press("Enter");
+      if (exit === "Discard") await done.getByRole("button", { name: "Discard", exact: true }).press("Enter");
+    } else await done.getByRole("button", { name: "OK", exact: true }).press("Enter");
+    await done.waitFor({ state: "hidden" });
+    if (peer) {
+      await page.evaluate(() => window.harness.showPeer());
+      await peer.close();
+    }
+    await page.evaluate(() => { window.harness.showChat(); window.harness.mount(); });
+    expect(await (await openPendingApprovalComment(page)).inputValue()).toBe(exit === "OK with text" ? later : "");
+    const rows = await stored(agent.responses);
+    expect(rows.map(({ kind }) => kind)).toEqual(exit === "OK with text" ? ["answer", "message"] : ["answer"]);
+    if (exit === "OK with text") {
+      expect(value(await readFeedResponsePayload(agent.responses, rows[1]!))).toMatchObject({ data: { text: note } });
+    }
+  } finally { await context.close(); }
+});
+
 for (const mode of layouts) test(`OpenKey code input Enter carries the draft and defers the next decision (${mode})`, async () => {
   const phone = mode.startsWith("phone");
   const context = await chrome.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1360, height: 950 },

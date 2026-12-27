@@ -2,8 +2,8 @@
 // createHomeFeedSource) in a real browser. Only the SDK transport is replaced: every SQL call goes
 // to the test's server, which runs it on SQLite and can hold a write back to stand in for a slow
 // node. Home mounts only when the test asks, so the outbox can be read first.
-import { createElement } from "react";
-import { flushSync } from "react-dom";
+import { createElement, Fragment } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
@@ -53,6 +53,7 @@ function sourceFor(space: string) {
 }
 
 let root: Root | undefined;
+let peer: HTMLElement | undefined;
 let account: string | null = initialSpace;
 let source = sourceFor(initialSpace);
 
@@ -62,11 +63,12 @@ function show(screen: "feed" | "chat" = "feed") {
     document.body.append(host);
     root = createRoot(host);
   }
+  const feed = createElement(FeedViewEntries, { key: account, realEntries: [], source });
   const content = account === null ? createElement("p", null, "Signed out")
-    : screen === "chat" ? createElement("main", null, "Chat")
-    : createElement(FeedViewEntries, { key: account, realEntries: [], source });
+    : screen === "chat" ? createElement("main", null, "Chat") : feed;
   root.render(createElement(MemoryRouter, null,
-    createElement(FeedCommentDraftScope, { account, children: content })));
+    createElement(FeedCommentDraftScope, { account, children: createElement(Fragment, null, content,
+      peer && account !== null && createPortal(feed, peer)) })));
 }
 
 const api = {
@@ -82,6 +84,7 @@ const api = {
   },
   mount() { show(); },
   showChat() { flushSync(() => show("chat")); },
+  showPeer(host?: HTMLElement) { peer = host; flushSync(() => show()); },
   signIn(space: string) {
     if (account !== space) source = sourceFor(space);
     account = space;

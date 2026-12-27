@@ -12,7 +12,6 @@ import { actionClass, CardDetails, footActionClass, type CardClose } from "./Car
 import { isCourierPublisher, safeUrl } from "./feedData";
 import { homeFeedKey } from "./feedIdentity";
 import type { HomeFeedEntry, HomeFeedOwnerEvent, HomeFeedSource } from "./feedStoreTypes";
-import { useCommentDraft } from "./commentDrafts";
 import { HomeCardThread } from "./HomeCardThread";
 import type { OpenKeySaved, PrepareOpenKeyDone } from "./OpenKeyDone";
 import { useHistoryEntry } from "./visitReads";
@@ -443,18 +442,12 @@ export function SitrepCard(props: Props) {
   // The conversation keeps its own closed box ("Leave a comment for …") above the foot, as on the lab's cards.
   const commentTo = closed || locked ? undefined : destinations.length ? names(destinations.map((recipient) => recipient.legacyName)) : route ? names(unresolved.length ? unresolved : [ownerLabel]) : record.from || agent;
   const commentDraft = useRef("");
-  const storedDraft = useCommentDraft(commentTo && props.prepareOpenKeyDone ? props.commentDraftKey : undefined);
   const sendComment = (value: string) => perform(() => messageAgent(value));
-  const prepareDone = props.prepareOpenKeyDone && (() => {
-    const text = commentDraft.current;
-    const snapshot = storedDraft?.read();
-    return props.prepareOpenKeyDone?.(text, async (value) => {
-      if (snapshot?.text === text) storedDraft?.consume(snapshot);
-      let notice: string | undefined;
-      const saved = await perform(() => messageAgent(value, (message) => { notice = message; }));
-      return saved ? notice ?? true : false;
-    });
-  });
+  const prepareDone = props.prepareOpenKeyDone && (() => props.prepareOpenKeyDone?.(commentDraft.current, async (value) => {
+    let notice: string | undefined;
+    const saved = await perform(() => messageAgent(value, (message) => { notice = message; }));
+    return saved ? notice ?? true : false;
+  }));
   const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
     draft={prepareDone ? commentDraft : undefined} draftKey={props.commentDraftKey} onSend={sendComment} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
   // A non-option action counting down, with "Undo · N"; it stands where the card's controls were. An option's own
