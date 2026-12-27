@@ -23,6 +23,7 @@ import { NextDecisionSwitch, OpenKeyDone, type OpenKeyDoneData } from "./OpenKey
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
+import { commentDraftKey } from "./commentDrafts";
 import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, PyramidBody, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
@@ -672,7 +673,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
       highlightTimerRef.current = null;
     }, 1500);
   }
-  const thread = <CardConversation lines={conversationLines} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
+  const thread = <CardConversation lines={conversationLines} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked} draftKey={commentDraftKey(entry, draftKey)}
     {...(seenAt ? { seenAt } : {})} highlightedReplyKey={highlightedReplyKey}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
@@ -3022,7 +3023,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         );
       })()}
       {context
-        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
+        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference} commentDraftKey={commentDraftKey(entry, key)}
           ratingResponses={lineageResponses} onRefused={onRefused} onSaved={onSaved} onRated={onRated} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
           prepareOpenKeyDone={context.record.kind === "approval" && context.record.approvalType === "openkey" && !context.projection.foldedInto ? (draft, send) => {
             const attempt = { key, entryKey, defer: true, shown: false };
@@ -4422,7 +4423,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           {pageExpired && <p role="status" className="text-[13px] text-muted-foreground">{pageExpiresAt ? `This card is now expired · ${shortTime(pageExpiresAt, clock)}` : "This card is now expired."}</p>}
           {(answeredIn(pageEntry) ?? pageEntry).state.response && <ResponseStatus entry={answeredIn(pageEntry) ?? pageEntry} focusOnMount={false} />}
         </>}
-        footer={<CardConversation lines={plainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)))} to={source.sendMessage && !pageLocked ? pageEntry.source.label : undefined} stale={pageLocked} disabled={pageLocked}
+        footer={<CardConversation lines={plainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)))} to={source.sendMessage && !pageLocked ? pageEntry.source.label : undefined} stale={pageLocked} disabled={pageLocked} draftKey={commentDraftKey(pageEntry, lineageKey(pageEntry))}
           {...((pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry))) ? { seenAt: pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry)) } : {})}
           onSend={async (text) => {
             if (!source.sendMessage) return false;
