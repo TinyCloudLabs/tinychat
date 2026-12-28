@@ -1,0 +1,8 @@
+{
+  "versions": {
+    "@tinychat/backend": "0.19.4"
+  },
+  "changesets": [
+    ".changeset/pre/trustbot-area-state.md"
+  ]
+}
