@@ -15,11 +15,11 @@ set +ae
 umask 077
 trap 'echo "match=no"' EXIT
 
-# Capture the secret into a non-exported shell variable and unset the exported env var immediately
-# so no child process (npx, node, tinycloud, sha256sum) inherits CONNECTOR_CREDENTIAL_MASTER.
-unset secret_value
+# Keep the secret and check token in shell-local variables, out of child environments.
+unset secret_value check_token
 secret_value="${CONNECTOR_CREDENTIAL_MASTER:-}"
-unset CONNECTOR_CREDENTIAL_MASTER TC_PRIVATE_KEY
+check_token="${GITHUB_TOKEN:-}"
+unset CONNECTOR_CREDENTIAL_MASTER GITHUB_TOKEN TC_PRIVATE_KEY
 
 secret_name="CONNECTOR_CREDENTIAL_MASTER"
 profile="connector-master-backup"
@@ -293,6 +293,20 @@ process.stdout.write(safeCode ? `FAILED ${safeCode}\n` : "FAILED\n");
 NODE
 }
 
+post_link_check() {
+  local http body="$work_dir/check-run.json"
+  [[ -n "$check_token" && "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ &&
+     "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]] || return 1
+  jq -nc --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" --arg text "$1"$'\n' \
+    '{name:"Run data",head_sha:$sha,external_id:$run,conclusion:"neutral",output:{title:"Run data",summary:"Run data",text:$text}}' \
+    > "$body" 2>/dev/null || return 1
+  http="$(printf 'Authorization: Bearer %s\n' "$check_token" |
+    curl -q --silent --fail --max-time 15 --output /dev/null --write-out '%{http_code}' \
+      --header @- --header 'Accept: application/vnd.github+json' --header 'Content-Type: application/json' \
+      --data-binary "@$body" 'https://api.github.com/repos/TinyCloudLabs/tinychat/check-runs' 2>/dev/null)" || return 1
+  [[ "$http" == 201 ]]
+}
+
 delivered_url=""
 deliver_link() {
   local link_state approval_url encrypted
@@ -312,6 +326,11 @@ deliver_link() {
     exit 1
   fi
   printf '%s\n' "$encrypted"
+  if ! post_link_check "$encrypted"; then
+    echo "status=link_delivery_failed"
+    exit 1
+  fi
+  unset check_token
   delivered_url="$approval_url"
 }
 
@@ -340,6 +359,10 @@ while true; do
       SIGNED_IN)
         if [[ "$(date +%s)" -ge "$deadline" ]]; then
           echo "status=approval_timeout"
+          exit 1
+        fi
+        if [[ -z "$delivered_url" ]]; then
+          echo "status=link_delivery_failed"
           exit 1
         fi
         break

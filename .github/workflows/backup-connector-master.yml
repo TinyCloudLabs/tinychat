@@ -27,6 +27,9 @@ jobs:
     timeout-minutes: 210
     environment:
       name: production-api
+    permissions:
+      contents: read
+      checks: write
     steps:
       - name: Require main ref
         env:
@@ -50,5 +53,6 @@ jobs:
           AGE_RECIPIENT: ${{ inputs.age_recipient }}
           CONNECTOR_CREDENTIAL_MASTER: ${{ secrets.CONNECTOR_CREDENTIAL_MASTER }}
           OWNER_DID: ${{ vars.TC_BACKUP_OWNER_DID }}
+          GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REF: ${{ github.ref }}
         run: bash scripts/ops/backup-connector-master.sh
