@@ -17,6 +17,8 @@ const APPROVAL_URL = "https://openkey.so/a/req_abc12345#frag-token-xyz";
 const SECRET_VALUE = "cmk-super-secret-value-!@#$%^&*()-_+=\\\"'\\n\tXYZ987654321";
 const SECRET_SHA256 = createHash("sha256").update(SECRET_VALUE, "utf8").digest("hex");
 const SECRET_PREFIX_8 = SECRET_SHA256.slice(0, 8);
+const CHECK_TOKEN = "synthetic-run-token";
+const CHECK_SHA = "1".repeat(40);
 const ARMOR = /-----BEGIN AGE ENCRYPTED FILE-----\n[\s\S]+?\n-----END AGE ENCRYPTED FILE-----\n/g;
 const statuses = (text: string) => text.replace(ARMOR, "");
 
@@ -36,7 +38,7 @@ afterEach(() => {
 
 interface FakeCliConfig {
   approvalUrl?: string;
-  loginMode?: "ok" | "pending_then_ok" | "wide_scope" | "missing_decrypt" | "declined" | "expired" | "refused" | "bad_url" | "hang";
+  loginMode?: "ok" | "pending_then_ok" | "wide_scope" | "missing_decrypt" | "declined" | "expired" | "refused" | "bad_url" | "hang" | "no_link";
   whoamiMode?: "ok" | "exit_nonzero" | "garbage_json" | "missing_owner";
   whoamiOwnerDid?: string;
   whoamiAuthenticated?: boolean;
@@ -54,6 +56,7 @@ interface RecordedCall {
   tcHome: string | undefined;
   hasPrivateKey: boolean;
   hasSecretEnv: boolean;
+  hasCheckToken: boolean;
   manifest?: Record<string, unknown>;
 }
 
@@ -125,6 +128,7 @@ fs.appendFileSync(
     tcHome: process.env.TC_HOME,
     hasPrivateKey: Object.prototype.hasOwnProperty.call(process.env, "TC_PRIVATE_KEY"),
     hasSecretEnv: Object.prototype.hasOwnProperty.call(process.env, "CONNECTOR_CREDENTIAL_MASTER"),
+    hasCheckToken: Object.values(process.env).includes(${JSON.stringify(CHECK_TOKEN)}),
     manifest,
   }) + "\\n",
 );
@@ -157,7 +161,9 @@ if (cmd[0] === "auth" && cmd[1] === "login") {
     return;
   }
 
-  process.stderr.write(\`Approve this request in OpenKey (open the complete link):\\n\${cfg.approvalUrl}\\nThe link is valid until 2099-01-01T00:00:00.000Z.\\n\`);
+  if (cfg.loginMode !== "no_link") {
+    process.stderr.write(\`Approve this request in OpenKey (open the complete link):\\n\${cfg.approvalUrl}\\nThe link is valid until 2099-01-01T00:00:00.000Z.\\n\`);
+  }
 
   if (cfg.loginMode === "hang") {
     // Spawn a grandchild process in the same process group to prove process-group kill reaches descendants.
@@ -284,6 +290,41 @@ process.exit(2);
   return { binDir, logFile, rogueFlagFile };
 }
 
+interface CheckCall {
+  argv: string[];
+  authorized: boolean;
+  hasCheckToken: boolean;
+  body: string;
+}
+
+function recordCheckCalls(sandbox: string, binDir: string, httpStatus: number): string {
+  const path = join(sandbox, "checks.jsonl");
+  const curl = join(binDir, "curl");
+  writeFileSync(curl, `#!/usr/bin/env node
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+const data = argv[argv.indexOf("--data-binary") + 1];
+const body = fs.readFileSync(data.slice(1), "utf8");
+const { output } = JSON.parse(body);
+const invalidOutput = ["title", "summary", "text"].some((key) =>
+  typeof output?.[key] !== "string" || !output[key].trim());
+const status = invalidOutput ? 422 : ${httpStatus};
+fs.appendFileSync(${JSON.stringify(path)}, JSON.stringify({
+  argv,
+  authorized: argv[argv.indexOf("--header") + 1] === "@-" &&
+    fs.readFileSync(0, "utf8") === ${JSON.stringify(`Authorization: Bearer ${CHECK_TOKEN}\n`)},
+  hasCheckToken: Object.values(process.env).includes(${JSON.stringify(CHECK_TOKEN)}),
+  body,
+}) + "\\n");
+process.stdout.write(String(status));
+if (status >= 400) {
+  process.stderr.write("synthetic API failure body\\n");
+  process.exitCode = 22;
+}
+`, { mode: 0o755 });
+  return path;
+}
+
 function readCalls(logFile: string): RecordedCall[] {
   try {
     return readFileSync(logFile, "utf8")
@@ -335,6 +376,7 @@ function makeRecipient(dir: string): { identity: string; recipient: string } {
 async function runScript(
   envOverrides: Record<string, string | undefined>,
   fakeConfig?: FakeCliConfig,
+  checkStatus = 201,
 ): Promise<{
   stdout: string;
   stderr: string;
@@ -343,11 +385,13 @@ async function runScript(
   tmpRoot: string;
   rogueCalled: boolean;
   identity: string;
+  checkCalls: CheckCall[];
 }> {
   const sandbox = makeTempDir("tc3895-test-");
   const tmpRoot = join(sandbox, "tmp");
   mkdirSync(tmpRoot, { recursive: true });
   const { binDir, logFile, rogueFlagFile } = createFakeNpx(sandbox, fakeConfig);
+  const checkLog = recordCheckCalls(sandbox, binDir, checkStatus);
   const { identity, recipient } = makeRecipient(sandbox);
 
   const env: Record<string, string> = {
@@ -356,6 +400,10 @@ async function runScript(
     PATH: `${binDir}:${process.env.PATH ?? ""}`,
     TMPDIR: tmpRoot,
     GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: CHECK_SHA,
+    GITHUB_RUN_ID: "12345",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_TOKEN: CHECK_TOKEN,
     OWNER_DID,
     CONNECTOR_CREDENTIAL_MASTER: SECRET_VALUE,
     TC_BACKUP_APPROVAL_TIMEOUT_SECONDS: "10",
@@ -385,10 +433,63 @@ async function runScript(
     tmpRoot,
     rogueCalled: existsSync(rogueFlagFile),
     identity,
+    checkCalls: existsSync(checkLog)
+      ? readFileSync(checkLog, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line) as CheckCall)
+      : [],
   };
 }
 
 describe("backup-connector-master.sh", () => {
+  test("files exactly one check with the same ciphertext as the log and no plaintext", async () => {
+    const result = await runScript({}, { loginMode: "pending_then_ok" });
+    expect(result.code).toBe(0);
+    expect(result.checkCalls).toHaveLength(1);
+    const call = result.checkCalls[0]!;
+    expect(call.argv).toContain("https://api.github.com/repos/TinyCloudLabs/tinychat/check-runs");
+    expect(call.body).not.toContain(APPROVAL_URL);
+    expect(call.body).not.toContain(SECRET_VALUE);
+    expect(call.body).not.toContain(CHECK_TOKEN);
+    const armor = result.stdout.match(ARMOR);
+    expect(armor).toHaveLength(1);
+    expect(JSON.parse(call.body)).toEqual({
+      name: "Run data",
+      head_sha: CHECK_SHA,
+      external_id: "12345:1",
+      conclusion: "neutral",
+      output: { title: "Run data", summary: "Run data", text: armor![0] },
+    });
+  });
+
+  test("stops before checking or writing the secret if GitHub does not create the check", async () => {
+    for (const status of [403, 302]) {
+      const result = await runScript({}, {}, status);
+      expect(result.code).toBe(1);
+      expect(result.checkCalls).toHaveLength(1);
+      expect(statuses(result.stdout)).toBe("status=link_delivery_failed\nmatch=no\n");
+      expect(result.stderr).toBe("");
+      expect(result.calls.some((c) => c.argv.includes("secrets"))).toBe(false);
+      expect(result.calls.some((c) => c.argv.includes("logout"))).toBe(true);
+    }
+    const withoutLink = await runScript({}, { loginMode: "no_link" });
+    expect(withoutLink.code).toBe(1);
+    expect(withoutLink.stdout).toBe("status=link_delivery_failed\nmatch=no\n");
+    expect(withoutLink.checkCalls).toEqual([]);
+    expect(withoutLink.calls.some((c) => c.argv.includes("secrets"))).toBe(false);
+  });
+
+  test("sends the check token only through curl's header stdin, not through child environments or argv", async () => {
+    const result = await runScript({});
+    expect(result.code).toBe(0);
+    expect(result.calls.length).toBeGreaterThanOrEqual(6);
+    expect(result.calls.every((call) => !call.hasCheckToken)).toBe(true);
+    expect(result.checkCalls).toHaveLength(1);
+    const call = result.checkCalls[0]!;
+    expect(call.authorized).toBe(true);
+    expect(call.hasCheckToken).toBe(false);
+    expect(call.argv.join(" ")).not.toContain(CHECK_TOKEN);
+    expect(result.stdout + result.stderr).not.toContain(CHECK_TOKEN);
+  });
+
   test("does not print an approval URL or digest, and never succeeds without readback", async () => {
     const result = await runScript({});
     expect(result.stdout + result.stderr).not.toContain(APPROVAL_URL);
@@ -738,6 +839,7 @@ describe("backup-connector-master.yml workflow structure", () => {
     expect(job.if).toBe("github.ref == 'refs/heads/main'");
     expect(job.environment).toEqual({ name: "production-api" });
     expect(job["timeout-minutes"]).toBe(210);
+    expect(job.permissions).toEqual({ contents: "read", checks: "write" });
 
     // Main-ref guard step runs BEFORE checkout.
     const steps = job.steps as Array<Record<string, any>>;
@@ -774,6 +876,8 @@ describe("backup-connector-master.yml workflow structure", () => {
     );
     expect(stepsReferencingSecret[0]!.env?.OWNER_DID).toBe("${{ vars.TC_BACKUP_OWNER_DID }}");
     expect(stepsReferencingSecret[0]!.env?.AGE_RECIPIENT).toBe("${{ inputs.age_recipient }}");
+    expect(steps.filter((s) => s.env?.GITHUB_TOKEN)).toEqual(stepsReferencingSecret);
+    expect(stepsReferencingSecret[0]!.env?.GITHUB_TOKEN).toBe("${{ github.token }}");
 
     // No artifact uploads and no shell tracing (ignoring comments).
     expect(raw).not.toMatch(/upload-artifact/i);
