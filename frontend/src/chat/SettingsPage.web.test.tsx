@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { BillingStatus } from "@/lib/billingApi";
-import { __resetStorageStatusForTests, NATIVE_PLAN_NOTE, reportStorageError, reportStoragePlanTier, STORAGE_FULL_DETAIL, STORAGE_READ_ONLY_NOTICE } from "@/lib/storageStatus";
+import { __resetStorageStatusForTests, reportStorageError, reportStoragePlanTier, STORAGE_READ_ONLY_NOTICE } from "@/lib/storageStatus";
 
 import { StaticRecorderProvider } from "@/capture/recorder/RecorderProvider";
 import { AgentAccessProvider } from "./useAgentEnablement";
@@ -154,8 +154,7 @@ test("mounted Settings keeps one detailed storage notice on root and opens agent
 
     const storageRegions = host.querySelectorAll('[role="region"][aria-label="Storage full"]');
     expect(storageRegions).toHaveLength(1);
-    expect(storageRegions[0]?.textContent).toContain(STORAGE_FULL_DETAIL.free);
-    expect(host.textContent).not.toContain(STORAGE_READ_ONLY_NOTICE);
+    expect(storageRegions[0]?.textContent).toContain(STORAGE_READ_ONLY_NOTICE);
     expect(host.querySelector('[data-testid="settings-account-card"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="settings-group-preferences"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="settings-group-recording"]')).not.toBeNull();
@@ -245,7 +244,7 @@ afterEach(() => __resetStorageStatusForTests());
 
 for (const platform of ["web", "tauri", "ios", "android"] as const) {
   const billingLinks = platform === "web" || platform === "tauri";
-  test(`${platform} Settings ${billingLinks ? "keeps Manage storage, Upgrade and Manage plan" : "shows usage only, with no link or button to a purchase page"}`, async () => {
+  test(`${platform} Settings ${billingLinks ? "shows catalog availability and Manage plan" : "shows usage without directing people to a purchase page"}`, async () => {
     __setVoiceNotesForTests(null, { available: false });
     __resetStorageStatusForTests();
     reportStoragePlanTier("free");
@@ -253,7 +252,7 @@ for (const platform of ["web", "tauri", "ios", "android"] as const) {
     const { SettingsPage } = await import("./SettingsPage");
     const tcw = { did: "did:example:account", spaceId: "space-1", address: () => "0x00000000000000000000000000000000000000a1" } as unknown as TinyCloudWeb;
     const sessionStore = { getToken: () => "signed-in-token" } as unknown as SessionStore;
-    const billingStatus: BillingStatus = { tier: "free", usage: { used: 1200, limit: 5000, resetsAt: "" }, subscription: null };
+    const billingStatus: BillingStatus = { tier: "free", usage: { used: 0, limit: 0, resetsAt: "" }, subscription: null };
     const managePlan: string[] = [];
     const noop = () => {};
     const host = document.createElement("div");
@@ -270,7 +269,7 @@ for (const platform of ["web", "tauri", "ios", "android"] as const) {
                     address={tcw.address()} did={tcw.did} spaceId={tcw.spaceId} state="ready" error={null}
                     onSignOut={noop} signingOut={false} paywallEnabled onBack={noop}
                     tcw={tcw} memoryRef={createRef<string | null>()} onMemoryUpdated={noop} onImported={noop}
-                    billingStatus={billingStatus} billingTierName="Free" onManagePlan={() => managePlan.push("open")} onOpenRates={noop}
+                    billingStatus={billingStatus} billingTierName="Free" billingPlans={[]} onManagePlan={() => managePlan.push("open")} onOpenRates={noop}
                     backendUrl="http://localhost" sessionStore={sessionStore}
                   />
                 </AgentAccessProvider>
@@ -295,17 +294,17 @@ for (const platform of ["web", "tauri", "ios", "android"] as const) {
       }
       const buttons = [...host.querySelectorAll("button")].map((button) => button.textContent?.trim());
       const storage = host.querySelector('[role="region"][aria-label="Storage full"]');
-      expect(host.textContent).toContain("1,200 / ");
+      expect(host.textContent).toContain("0 / 0 credits");
       if (billingLinks) {
-        expect(buttons).toContain("Manage storage");
-        expect(buttons).toContain("Upgrade");
+        expect(buttons).not.toContain("Upgrade");
         expect(buttons).toContain("Manage plan");
-        expect(host.textContent).not.toContain(NATIVE_PLAN_NOTE);
+        expect(buttons).toContain("Manage storage");
+        expect(storage?.textContent).toContain("There's no bigger plan available right now.");
       } else {
         expect(buttons).not.toContain("Manage storage");
         expect(buttons).not.toContain("Upgrade");
         expect(buttons).not.toContain("Manage plan");
-        expect(storage?.textContent).toContain(NATIVE_PLAN_NOTE);
+        expect(storage?.textContent).not.toMatch(/on the web|tinycloud\.xyz|Upgrade/);
         expect(host.querySelector('a[href*="account.tinycloud.xyz"]')).toBeNull();
         expect(managePlan).toEqual([]);
       }

@@ -78,10 +78,10 @@ import {
   subscribeStorageScopeRetired,
   reportStoragePlanTier,
   STORAGE_READ_ONLY_NOTICE,
-  NATIVE_PLAN_NOTE,
 } from "./lib/storageStatus";
-import { billingLinksAllowed, openManageStorage } from "./lib/openManageStorage";
-import { useStorageFreePlan } from "./lib/useStorageFreePlan";
+import { billingLinksAllowed } from "./lib/openManageStorage";
+import { billingPlanName, currentPlanId } from "./lib/billingPresentation";
+import { StorageFullActions } from "./chat/StorageFullActions";
 import {
   clearThreadStoreMemoryCaches,
   hydrateMemoryCache,
@@ -101,6 +101,7 @@ import {
   createBillingClient,
   type BillingClient,
   type BillingConfig,
+  type BillingPlan,
   type BillingStatus,
 } from "./lib/billingApi";
 import {
@@ -661,6 +662,7 @@ export function App() {
   const calendarRef = useRef(createCalendarAutojoinClient(BACKEND_URL, sessionStoreRef.current));
   const [billingConfig, setBillingConfig] = useState<BillingConfig | null>(null);
   const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
+  const [billingPlans, setBillingPlans] = useState<BillingPlan[] | null>(null);
   // A1 — refs mirror the config-fetch policy inputs so the trigger callbacks
   // (settings entry / 402 / focus) read the live state without stale closures.
   const billingConfigRef = useRef<BillingConfig | null>(null);
@@ -680,14 +682,14 @@ export function App() {
   // TC-4416: the server runs the account erase. Unknown (config not loaded) reads as off.
   const accountEraseEnabled = billingConfig?.accountEraseEnabled === true;
   const markSessionEnded = useSessionEndedNotice({ signedOut: state === "unauthenticated", enabled: accountEraseEnabled, show: setError });
-  const canUpgrade = useStorageFreePlan() && paywallEnabled;
-  // The iOS and Android apps open no purchase page: no pricing dialog, Manage storage or Upgrade (App Store 3.1.1, Play Payments).
   const billingLinks = billingLinksAllowed(platform);
-  const billingTierName = billingConfig?.tiers.find(
-    (tier) => tier.id === billingStatus?.tier,
-  )?.name ?? (billingStatus
-    ? billingStatus.tier.charAt(0).toUpperCase() + billingStatus.tier.slice(1)
-    : null);
+  const billingTierName = billingPlanName(billingStatus, billingPlans, billingConfig?.tiers ?? []);
+  useEffect(() => {
+    if (!paywallEnabled) return;
+    let active = true;
+    void billingRef.current.getPlans().then(plans => { if (active) setBillingPlans(plans); });
+    return () => { active = false; };
+  }, [paywallEnabled, pricingOpen, storageDialogOpen, storageReadOnly]);
   const openRates = useCallback(() => {
     setRatesMounted(true);
     setRatesOpen(true);
@@ -699,7 +701,7 @@ export function App() {
       const status = await billingRef.current.getStatus();
       if (!isStorageAccountScopeCurrent(scope)) return;
       setBillingStatus(status);
-      reportStoragePlanTier(status.tier, scope);
+      reportStoragePlanTier(currentPlanId(status), scope);
     } catch {
       // status is optional UI; a failure just leaves the indicator unpopulated.
     }
@@ -1171,13 +1173,10 @@ export function App() {
 
   // What a turn that got no reply for lack of credits says about the plan and
   // the reset time. Read at turn end, so it holds the latest billing status.
-  const creditLimitContextRef = useRef<CreditLimitContext>({ tierName: null, resetsAt: null });
+  const creditLimitContextRef = useRef<CreditLimitContext>({ resetsAt: null });
   useEffect(() => {
-    creditLimitContextRef.current = {
-      tierName: billingTierName,
-      resetsAt: billingStatus?.usage.resetsAt ?? null,
-    };
-  }, [billingTierName, billingStatus]);
+    creditLimitContextRef.current = { resetsAt: billingStatus?.usage?.resetsAt ?? null };
+  }, [billingStatus]);
   const getCreditLimitContext = useCallback(() => creditLimitContextRef.current, []);
 
   // Re-request the config for a trigger, but ONLY while it is still null
@@ -1263,15 +1262,19 @@ export function App() {
   useEffect(() => {
     return onBillingEvent((event) => {
       if (event.type !== "receipt") return;
+      if (billingStatus?.windowKind !== undefined || billingStatus?.billingPaused) {
+        void refreshBillingStatus();
+        return;
+      }
       setBillingStatus((prev) => {
-        if (!prev) return prev;
+        if (!prev?.usage) return prev;
         return {
           ...prev,
           usage: { ...prev.usage, used: prev.usage.used + event.credits },
         };
       });
     });
-  }, []);
+  }, [billingStatus?.windowKind, billingStatus?.billingPaused, refreshBillingStatus]);
 
   // Listen for paywall (402) errors thrown from the chat stream. The human
   // message still renders in-chat via ErrorPrimitive; here we additionally
@@ -1288,17 +1291,14 @@ export function App() {
       // transient failure left us config-null, recover it now so the pricing
       // dialog can actually mount (no-op when a config is already held).
       refetchConfigOnTrigger("paywall-402");
-      // ST3 — branch on the error so we only open the pricing dialog when an
-      // upgrade can actually resolve the 402. `credit_budget_exceeded` and a
-      // `model_not_allowed` carrying a higher `requiredTier` are upgrade-fixable.
-      const actionable = isPaywallActionable(payload, billingConfigRef.current);
+      // Open pricing only when Billing lists a purchasable option for this refusal.
+      const actionable = isPaywallActionable(payload, billingConfigRef.current, billingPlans);
       if (actionable) {
         void refreshBillingStatus();
-        setPricingOpen(true);
+        if (billingLinks) setPricingOpen(true);
         return;
       }
-      // Out of credits on the top tier: no upgrade exists, so the in-chat
-      // message stands alone and the dialog stays closed.
+      // Without a confirmed upgrade, leave the in-chat message on its own.
       if (payload.error === "credit_budget_exceeded") {
         void refreshBillingStatus();
         return;
@@ -1308,7 +1308,7 @@ export function App() {
       // verifiable model and surface a brief notice instead of an un-fixable dialog.
       remediateUnavailableModel();
     });
-  }, [refreshBillingStatus, remediateUnavailableModel, refetchConfigOnTrigger]);
+  }, [billingLinks, billingPlans, refreshBillingStatus, remediateUnavailableModel, refetchConfigOnTrigger]);
 
   useEffect(() => {
     return onModelSelectionError(() => {
@@ -1322,21 +1322,20 @@ export function App() {
     return onAgentPaywallError((payload) => {
       // A1 trigger (b): recover a config-null session on a 402 (see above).
       refetchConfigOnTrigger("paywall-402");
-      const actionable = isPaywallActionable(payload, billingConfigRef.current);
+      const actionable = isPaywallActionable(payload, billingConfigRef.current, billingPlans);
       if (actionable) {
         void refreshBillingStatus();
-        setPricingOpen(true);
+        if (billingLinks) setPricingOpen(true);
         return;
       }
-      // Out of credits on the top tier: no upgrade exists, so the in-chat
-      // message stands alone and the dialog stays closed.
+      // Without a confirmed upgrade, leave the in-chat message on its own.
       if (payload.error === "credit_budget_exceeded") {
         void refreshBillingStatus();
         return;
       }
       remediateUnavailableModel();
     });
-  }, [refreshBillingStatus, remediateUnavailableModel, refetchConfigOnTrigger]);
+  }, [billingLinks, billingPlans, refreshBillingStatus, remediateUnavailableModel, refetchConfigOnTrigger]);
 
   useEffect(() => {
     return onAgentModelSelectionError(() => {
@@ -2090,6 +2089,7 @@ export function App() {
                 onImported={onImported}
                 billingStatus={billingStatus}
                 billingTierName={billingTierName}
+                billingPlans={billingPlans}
                 onManagePlan={openPricing}
                 onOpenRates={openRates}
                 backendUrl={BACKEND_URL}
@@ -2153,20 +2153,8 @@ export function App() {
       )}
       {storageReadOnly && screen.id !== "settings" && (
         <div data-testid="app-storage-read-only-notice" role="region" aria-label="Storage full" aria-live="polite" className="border-t border-border bg-muted px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] text-sm">
-          <strong>Storage full</strong>{" "}
-          {STORAGE_READ_ONLY_NOTICE}{" "}
-          {billingLinks ? (
-            <>
-              <button type="button" className="inline-flex min-h-11 items-center font-medium underline underline-offset-2 fine:min-h-0" onClick={() => void openManageStorage()}>
-                Manage storage
-              </button>
-              {canUpgrade && (
-                <button type="button" className="ml-3 inline-flex min-h-11 items-center font-medium underline underline-offset-2 fine:min-h-0" onClick={() => void openManageStorage()}>
-                  Upgrade
-                </button>
-              )}
-            </>
-          ) : NATIVE_PLAN_NOTE}
+          {STORAGE_READ_ONLY_NOTICE}
+          <StorageFullActions paywallEnabled={paywallEnabled} plans={billingPlans} status={billingStatus} />
         </div>
       )}
 
@@ -2176,6 +2164,7 @@ export function App() {
             open={pricingOpen}
             onOpenChange={setPricingOpen}
             config={billingConfig}
+            plans={billingPlans}
             status={billingStatus}
             onOpenRates={openRates}
           />
@@ -2183,7 +2172,7 @@ export function App() {
       )}
       {storageDialogOpen && (
         <Suspense fallback={null}>
-          <StorageFullDialog open={storageDialogOpen} onOpenChange={setStorageDialogOpen} paywallEnabled={paywallEnabled} />
+          <StorageFullDialog open={storageDialogOpen} onOpenChange={setStorageDialogOpen} paywallEnabled={paywallEnabled} plans={billingPlans} status={billingStatus} />
         </Suspense>
       )}
       <RoutedFinishSetupLinkHost tcw={tcw} ready={state === "ready"}

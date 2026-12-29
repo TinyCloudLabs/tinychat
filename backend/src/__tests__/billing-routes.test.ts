@@ -3,6 +3,7 @@ import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import type Stripe from "stripe";
 import { _resetCatalogCache } from "../billing/catalog.js";
+import { CurrentPlans } from "../billing/current-plans.js";
 import { _resetCreditsWarnings, PEG_USD } from "../billing/credits.js";
 import { _resetCache, _setStripeClient } from "../billing/stripe.js";
 import { createBillingRouter } from "../routes/billing.js";
@@ -18,10 +19,10 @@ function authStub(req: Request, _res: Response, next: NextFunction) {
   next();
 }
 
-function createApp() {
+function createApp(plans?: CurrentPlans) {
   const app = express();
   app.use(express.json());
-  app.use("/api/billing", createBillingRouter({ authMiddleware: authStub }));
+  app.use("/api/billing", createBillingRouter({ authMiddleware: authStub, plans }));
   return app;
 }
 
@@ -117,7 +118,7 @@ afterEach(() => {
 });
 
 describe("GET /api/billing/config (public)", () => {
-  test("returns paywall flag + only the free/pro public tiers with cents prices", async () => {
+  test("keeps the legacy allowance rows without offering legacy prices", async () => {
     process.env.PAYWALL_ENABLED = "false";
     const res = await request(createApp(), "/api/billing/config");
     expect(res.status).toBe(200);
@@ -128,8 +129,8 @@ describe("GET /api/billing/config (public)", () => {
     expect(body.tiers.map((t: any) => t.id)).toEqual(["free", "pro"]);
     const pro = body.tiers.find((t: any) => t.id === "pro");
     expect(pro.name).toBe("Early Access Demo");
-    expect(pro.priceMonthly).toBe(5000);
-    expect(pro.priceYearly).toBe(19200);
+    expect(pro).not.toHaveProperty("priceMonthly");
+    expect(pro).not.toHaveProperty("priceYearly");
     expect(pro.creditBudget).toBe(28_000);
     expect(pro.budgetWindow).toBe("week");
     expect(Array.isArray(pro.modelPatterns)).toBe(true);
@@ -149,6 +150,28 @@ describe("GET /api/billing/config (public)", () => {
     const res = await request(createApp(), "/api/billing/config");
     expect((await res.json()).paywallEnabled).toBe(true);
   });
+});
+
+test("public catalog keeps readable offers and quietly handles an older Billing", async () => {
+  const plan = {
+    tier_id: "a", name: "Plan a", price_cents: 725, currency: "usd", interval: "month",
+    credit_limit: 99, period_anchor: "utc_day", storage_limit_bytes: 4321, max_bots: 2, max_private_bots: 0, purchasable: true,
+  };
+  const responses = [
+    new Response(null, { status: 404 }),
+    Response.json({}),
+    Response.json({ plans: [plan, { ...plan, interval: "quarter" }] }),
+  ];
+  globalThis.fetch = Object.assign(async (input: URL | RequestInfo, init?: RequestInit) => {
+    if (String(input) === "https://plans.test/api/plans") return responses.shift()!;
+    return ORIGINAL_FETCH(input, init);
+  }, { preconnect: ORIGINAL_FETCH.preconnect });
+  const app = createApp(new CurrentPlans("https://plans.test", "local"));
+  for (const expected of [[], [], [plan]]) {
+    const res = await request(app, "/api/billing/plans");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ plans: expected });
+  }
 });
 
 describe("GET /api/billing/status", () => {
@@ -284,13 +307,11 @@ describe("GET /api/billing/rates (public)", () => {
 });
 
 describe("no dollar-denominated fields leak across billing responses (spec §2.1)", () => {
-  // Walk every key + value in the response objects. Any key matching the
-  // dollar/peg regex (other than the cents-denominated list prices, which are
-  // explicitly allowed) is a violation. Any string value mentioning USD or "$"
+  // Walk every key + value in the non-catalog responses. Any key matching the
+  // dollar/peg regex is a violation. Any string value mentioning USD or "$"
   // is a violation. Any number equal to a known credit value * PEG_USD is a
   // violation (would mean we're publishing COGS dollars derived from the peg).
   const DOLLAR_KEY_RE = /usd|dollar|price.*usd|peg/i;
-  const ALLOWED_DOLLAR_KEYS = new Set(["priceMonthly", "priceYearly"]);
 
   function walk(
     obj: unknown,
@@ -316,7 +337,7 @@ describe("no dollar-denominated fields leak across billing responses (spec §2.1
       }
     });
     walk(body, (key, val, path) => {
-      if (key !== null && !ALLOWED_DOLLAR_KEYS.has(key) && DOLLAR_KEY_RE.test(key)) {
+      if (key !== null && DOLLAR_KEY_RE.test(key)) {
         throw new Error(`Dollar-denominated key "${key}" at ${path}`);
       }
       if (typeof val === "string" && (/\busd\b/i.test(val) || /dollar/i.test(val) || val.includes("$"))) {

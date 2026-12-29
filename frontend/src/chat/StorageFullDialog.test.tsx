@@ -1,163 +1,43 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { act, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
-import { installDom } from "@/test/dom";
-import { NATIVE_PLAN_NOTE, reportStoragePlanTier, STORAGE_FULL_DETAIL, STORAGE_FULL_RECORDING_LINE } from "@/lib/storageStatus";
+import { expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { BillingPlan, BillingStatus } from "@/lib/billingApi";
 import { PlatformContext } from "@/lib/platform";
-import { StorageFullActions, StorageFullMessage } from "./StorageFullDialog";
+import { StorageFullActions } from "./StorageFullActions";
 
-afterEach(() => reportStoragePlanTier(null));
-
-type Rendered = {
-  text: () => string;
-  rerender: (node: ReactNode) => Promise<void>;
-  close: () => Promise<void>;
-  restore: () => void;
+const plan: BillingPlan = {
+  tier_id: "b", name: "Plan b", price_cents: 725, currency: "usd", interval: "month", credit_limit: 99,
+  period_anchor: "utc_day", storage_limit_bytes: 4321, max_bots: 2, max_private_bots: 0, purchasable: true,
 };
+const status: BillingStatus = { tier: "a", storageLimitBytes: 1234, usage: null, subscription: null };
 
-async function renderNode(node: ReactNode): Promise<Rendered> {
-  const restoreDom = installDom();
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  const rerender = (next: ReactNode) => act(async () => root.render(next));
-  await rerender(node);
-  return {
-    text: () => container.textContent ?? "",
-    rerender,
-    close: () => act(async () => root.unmount()),
-    restore: restoreDom,
-  };
-}
-
-async function renderActions(paywallEnabled: boolean): Promise<Rendered & { setPaywall: (on: boolean) => Promise<void> }> {
-  const rendered = await renderNode(<StorageFullActions paywallEnabled={paywallEnabled} />);
-  return { ...rendered, setPaywall: (on) => rendered.rerender(<StorageFullActions paywallEnabled={on} />) };
-}
-
-describe("StorageFullActions", () => {
-  test("a positively Free plan with the paywall on sees Upgrade beside Manage storage", async () => {
-    reportStoragePlanTier("free");
-    const actions = await renderActions(true);
-    try {
-      expect(actions.text()).toContain("Manage storage");
-      expect(actions.text()).toContain("Upgrade");
-    } finally {
-      await actions.close();
-      actions.restore();
-    }
-  });
-
-  test("a Free plan with the paywall off sees no Upgrade", async () => {
-    reportStoragePlanTier("free");
-    const actions = await renderActions(false);
-    try {
-      expect(actions.text()).toContain("Manage storage");
-      expect(actions.text()).not.toContain("Upgrade");
-    } finally {
-      await actions.close();
-      actions.restore();
-    }
-  });
-
-  test("a Free plan reported after mount offers Upgrade only while the paywall is on", async () => {
-    const actions = await renderActions(false);
-    try {
-      await act(async () => reportStoragePlanTier("free"));
-      expect(actions.text()).not.toContain("Upgrade");
-      await actions.setPaywall(true);
-      expect(actions.text()).toContain("Upgrade");
-    } finally {
-      await actions.close();
-      actions.restore();
-    }
-  });
-
-  test("a paid or unknown plan sees Manage storage but no Upgrade", async () => {
-    reportStoragePlanTier("pro");
-    const paid = await renderActions(true);
-    try {
-      expect(paid.text()).toContain("Manage storage");
-      expect(paid.text()).not.toContain("Upgrade");
-    } finally {
-      await paid.close();
-      paid.restore();
-    }
-    reportStoragePlanTier(null);
-    const unknown = await renderActions(true);
-    try {
-      expect(unknown.text()).toContain("Manage storage");
-      expect(unknown.text()).not.toContain("Upgrade");
-    } finally {
-      await unknown.close();
-      unknown.restore();
-    }
-  });
-});
-
-describe("StorageFullMessage", () => {
-  test("the App banner shows the main line without any plan detail", async () => {
-    reportStoragePlanTier("free");
-    const message = await renderNode(<StorageFullMessage detail={false} />);
-    try {
-      expect(message.text()).toContain(STORAGE_FULL_RECORDING_LINE);
-      expect(message.text()).not.toContain(STORAGE_FULL_DETAIL.free);
-      expect(message.text()).not.toContain(STORAGE_FULL_DETAIL.paid);
-    } finally {
-      await message.close();
-      message.restore();
-    }
-  });
-
-  test("the Settings banner and dialog add the Free detail only for a positively Free plan", async () => {
-    reportStoragePlanTier("free");
-    const message = await renderNode(<StorageFullMessage detail />);
-    try {
-      expect(message.text()).toContain(STORAGE_FULL_RECORDING_LINE);
-      expect(message.text()).toContain(STORAGE_FULL_DETAIL.free);
-      expect(message.text()).not.toContain(STORAGE_FULL_DETAIL.paid);
-    } finally {
-      await message.close();
-      message.restore();
-    }
-  });
-
-  test("an unknown plan gets the paid detail", async () => {
-    const message = await renderNode(<StorageFullMessage detail />);
-    try {
-      expect(message.text()).toContain(STORAGE_FULL_DETAIL.paid);
-    } finally {
-      await message.close();
-      message.restore();
-    }
-  });
-});
-
-describe("StorageFullActions in the iOS and Android apps", () => {
-  for (const platform of ["ios", "android"] as const) {
-    test(`${platform}: no Manage storage or Upgrade, no button or link; the plan is managed on the web, said as text`, async () => {
-      reportStoragePlanTier("free");
-      const actions = await renderNode(<PlatformContext.Provider value={platform}><StorageFullActions paywallEnabled /></PlatformContext.Provider>);
-      try {
-        expect(actions.text()).toBe(NATIVE_PLAN_NOTE);
-        expect(document.querySelector("button")).toBeNull();
-        expect(document.querySelector("a")).toBeNull();
-      } finally {
-        await actions.close();
-        actions.restore();
-      }
-    });
+test("storage full offers an upgrade only when billing lists a purchasable plan with more storage", () => {
+  const render = (plans: BillingPlan[], account = status) => renderToStaticMarkup(<StorageFullActions paywallEnabled plans={plans} status={account} />);
+  expect(render([plan])).toContain(">Upgrade</button>");
+  const legacyFree = { tier: "free", usage: null, subscription: null };
+  const withoutFree = render([plan], legacyFree);
+  expect(withoutFree).toContain(">Manage storage</button>");
+  expect(withoutFree).not.toContain(">Upgrade</button>");
+  expect(withoutFree).not.toContain("There&#x27;s no bigger plan");
+  expect(render([plan, { ...plan, tier_id: "free", purchasable: false, storage_limit_bytes: 1234 }], legacyFree)).toContain(">Upgrade</button>");
+  for (const html of [render([]), render([{ ...plan, purchasable: false }]), render([plan], { ...status, storageLimitBytes: 4321 })]) {
+    expect(html).toContain("There&#x27;s no bigger plan available right now.");
+    expect(html).toContain(">Manage storage</button>");
+    expect(html).not.toContain(">Upgrade</button>");
   }
-
-  test("desktop keeps Manage storage and Upgrade", async () => {
-    reportStoragePlanTier("free");
-    const actions = await renderNode(<PlatformContext.Provider value="tauri"><StorageFullActions paywallEnabled /></PlatformContext.Provider>);
-    try {
-      expect(actions.text()).toContain("Manage storage");
-      expect(actions.text()).toContain("Upgrade");
-    } finally {
-      await actions.close();
-      actions.restore();
-    }
-  });
+  for (const platform of ["web", "tauri"] as const) {
+    const html = renderToStaticMarkup(<PlatformContext.Provider value={platform}>
+      <StorageFullActions paywallEnabled={false} plans={null} status={null} />
+    </PlatformContext.Provider>);
+    expect(html).toContain(">Manage storage</button>");
+    expect(html).not.toContain(">Upgrade</button>");
+  }
 });
+
+for (const platform of ["ios", "android"] as const) {
+  test(`${platform} storage notice has no purchase action or direction to the web`, () => {
+    const html = renderToStaticMarkup(<PlatformContext.Provider value={platform}>
+      <StorageFullActions paywallEnabled plans={[plan]} status={status} />
+    </PlatformContext.Provider>);
+    expect(html).toBe("");
+  });
+}

@@ -570,7 +570,7 @@ export function createChatModelAdapter(deps: AdapterDeps): ChatModelAdapter {
             // A status-only update preserves already yielded text in the local
             // runtime and resolves the composer's otherwise unobserved promise.
             const error = err.code === "budget_exhausted" && !producedText
-              ? outOfCreditsMessage(deps.getCreditLimitContext?.() ?? { tierName: null, resetsAt: null }, Date.now())
+              ? outOfCreditsMessage(deps.getCreditLimitContext?.() ?? { resetsAt: null }, Date.now())
               : err.message;
             yield { status: { type: "incomplete", reason: "error", error } };
             return;

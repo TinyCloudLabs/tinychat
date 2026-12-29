@@ -36,6 +36,13 @@ describe("how many bots an account may have", () => {
     }
   });
 
+  test("publishes billing's null and zero without letting them change the enforced flat limit", () => {
+    const caps = botCaps("flat3", undefined, record(1), { maxBots: null, maxPrivateBots: 0 });
+    expect(caps.planLimits).toEqual({ maxBots: null, maxPrivateBots: 0 });
+    expect(caps.limits?.private).toEqual({ max: 3, used: 1 });
+    expect(caps.canCreate.private).toBe(true);
+  });
+
   test("the per-plan table holds exactly these numbers", () => {
     expect(BOT_LIMITS_BY_PLAN).toEqual({
       tier1: { private: 0, regular: 1 },

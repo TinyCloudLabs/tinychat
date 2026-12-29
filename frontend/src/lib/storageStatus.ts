@@ -1,5 +1,5 @@
 import { emitStoragePaywallError } from "./chatApi";
-import type { TierId } from "./billingApi";
+import type { BillingPlan, BillingStatus } from "./billingApi";
 
 export const MANAGE_STORAGE_URL = "https://account.tinycloud.xyz/billing?reason=storage-full";
 export const STORAGE_FULL_SAVE_MESSAGE =
@@ -19,18 +19,18 @@ export const STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LINE = `${TRANSCRIPT_NOT_SAVED_SE
 /** Positive evidence the recording is on this device (its ledger local audio is ready). */
 export const STORAGE_FULL_TRANSCRIPT_NOT_SAVED_LOCAL_AUDIO_LINE =
   `${TRANSCRIPT_NOT_SAVED_SENTENCE} Your recording is safe on this device. ${TRANSCRIBE_AGAIN_SENTENCE}`;
-const STORAGE_DELETION_NOTE =
-  "Some deletions may lower your storage usage, but TinyCloud One can't yet remove saved voice-note audio, saved uploads or your copies of Transcriber meetings from TinyCloud.";
-const STORAGE_NO_LARGER_PLAN = "There's no larger plan to buy.";
-/** Detail under the main line on the detailed surfaces. Free sees only the first sentence; paid and unknown get both. */
-export const STORAGE_FULL_DETAIL: Record<"free" | "paid", string> = {
-  free: STORAGE_DELETION_NOTE,
-  paid: `${STORAGE_DELETION_NOTE} ${STORAGE_NO_LARGER_PLAN}`,
-};
-/** What the iOS and Android apps say where web and desktop offer Manage storage or Upgrade. Plain text: never a link or a button. */
-export const NATIVE_PLAN_NOTE = "Manage your plan on the web at tinycloud.xyz.";
+export const NO_STORAGE_PLAN = "There's no bigger plan available right now.";
+export function storageUpgradeAvailable(plans: readonly BillingPlan[], status: BillingStatus | null): boolean | null {
+  if (!plans.some(plan => plan.purchasable && plan.tier_id !== status?.tier)) return false;
+  if (!status || !status.tier || status.billingPaused) return null;
+  const bytes = status.storageLimitBytes === undefined
+    ? plans.find(plan => plan.tier_id === status.tier)?.storage_limit_bytes
+    : status.storageLimitBytes;
+  if (bytes == null) return null;
+  return plans.some(plan => plan.purchasable && plan.tier_id !== status.tier && plan.storage_limit_bytes > bytes);
+}
 export const STORAGE_READ_ONLY_NOTICE =
-  "Your TinyCloud storage, shared by all your TinyCloud apps, is full. You can still view and copy your data. New changes can't be saved while your storage is full.";
+  "Storage is full. New changes can't be saved, but everything already saved stays.";
 
 const STORAGE_CODES: Record<string, true> = {
   STORAGE_QUOTA_EXCEEDED: true,
@@ -363,7 +363,7 @@ export async function runStorageRecoveryWork(scope: StorageAccountScope | null =
 }
 
 /** Records the signed-in plan from billing status. `null` (unknown) is never treated as Free. */
-export function reportStoragePlanTier(tier: TierId | null, scope: StorageAccountScope | null = activeStorageScope): void {
+export function reportStoragePlanTier(tier: string | null, scope: StorageAccountScope | null = activeStorageScope): void {
   if (!isActiveScope(scope)) return;
   const next = tier === "free";
   const state = scope.state;

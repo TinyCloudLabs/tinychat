@@ -18,6 +18,7 @@ export const REQUEST_LOG_ROUTE_TEMPLATES: readonly string[] = [
   "/api/auth/verify-renewal",
   "/api/billing/checkout",
   "/api/billing/config",
+  "/api/billing/plans",
   "/api/billing/portal",
   "/api/billing/rates",
   "/api/billing/status",

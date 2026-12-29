@@ -21,7 +21,6 @@ import "./final/soft.css";
 import { VoiceNotes, type LocalTranscript, type NoteSttState, type TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { localTranscriptionUnavailable } from "@/lib/voiceNotes/captureEngine";
 import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage";
-import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
 import { isOnDeviceReady, isOnDeviceStatusLoaded, OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
 import { downloadOnDeviceModel, onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
@@ -233,7 +232,7 @@ export function SavedReceipt(props: SavedReceiptProps) {
   const platform = useContext(PlatformContext);
   const localDevice = deviceName(props.device === "mac" ? "tauri" : platform);
   const saved = props.outcome === "saved";
-  // Manage storage opens a purchase page, so the iOS and Android apps keep Save now and say where the plan is managed.
+  // Phones keep Save now instead of opening Manage storage.
   const storageFull = useStorageReadOnly();
   const manageStorage = storageFull && billingLinksAllowed(platform);
   const holdReason = props.holdReason ?? props.localUploadHeldReason;
@@ -400,9 +399,6 @@ export function SavedReceipt(props: SavedReceiptProps) {
             </Button>
           )}
         </div>
-      )}
-      {storageFull && !manageStorage && !(saved || props.outcome === "local" || props.localAudioState === "failed") && (
-        <p className="text-meta text-muted-foreground" data-testid="voice-note-plan-note">{NATIVE_PLAN_NOTE}</p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
         {saved || props.outcome === "local" || props.localAudioState === "failed" ? (

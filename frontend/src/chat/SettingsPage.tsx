@@ -28,16 +28,17 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { StorageFullMessage } from "./StorageFullDialog";
-import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage";
-import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
+import { StorageFullActions } from "./StorageFullActions";
+import { STORAGE_READ_ONLY_NOTICE } from "@/lib/storageStatus";
+import { billingLinksAllowed } from "@/lib/openManageStorage";
+import { billingStatusNote } from "@/lib/billingPresentation";
+import type { BillingPlan } from "@/lib/billingApi";
 import { requestDesktopUpdateCheck } from "@/lib/desktopMenu";
 import { PlatformContext } from "@/lib/platform";
 import { DeleteOpenKeyAccountButton } from "./DeleteOpenKeyAccountButton";
 import { EraseAccountButton } from "./EraseAccountButton";
 import { DeleteRecordingsStep } from "./DeleteRecordingsStep";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
-import { useStorageFreePlan } from "@/lib/useStorageFreePlan";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { Button } from "@/components/ui/button";
@@ -182,6 +183,7 @@ interface SettingsPageProps {
   onImported: () => void;
   billingStatus: BillingStatus | null;
   billingTierName: string | null;
+  billingPlans?: readonly BillingPlan[] | null;
   onManagePlan: () => void;
   onOpenRates: () => void;
   backendUrl: string;
@@ -208,6 +210,7 @@ export function SettingsPage({
   onImported,
   billingStatus,
   billingTierName,
+  billingPlans,
   onManagePlan,
   onOpenRates,
   backendUrl,
@@ -234,16 +237,15 @@ export function SettingsPage({
   const wordFixes = useWordFixes();
   const compact = useSizeClass().size === "compact";
   const usage = billingStatus?.usage;
-  const hasLimit = !!usage && usage.limit > 0;
-  const pct = hasLimit
-    ? Math.min(100, Math.round((usage.used / usage.limit) * 100))
-    : 0;
+  const hasLimit = !!usage;
+  const pct = usage ? usage.limit === 0 ? 100 : Math.min(100, Math.round((usage.used / usage.limit) * 100)) : 0;
   const near = pct >= 90;
   const storageFull = useStorageReadOnly();
-  const canUpgrade = useStorageFreePlan() && paywallEnabled;
   // The iOS and Android apps show usage only: no Manage storage, Upgrade or Manage plan (App Store 3.1.1, Play Payments).
   const platform = useContext(PlatformContext);
   const billingLinks = billingLinksAllowed(platform);
+  const planNote = billingStatusNote(billingStatus, { billingLinks, planName: billingTierName });
+  const planName = billingTierName ?? (billingStatus && !planNote ? "Can't be shown right now" : "—");
   const resetsLabel = usage?.resetsAt ? formatResetsAt(usage.resetsAt) : null;
   const showVoiceNotes = nativeVoiceNotesAvailable() || appPlatform() === "web" || appPlatform() === "tauri";
 
@@ -444,7 +446,7 @@ export function SettingsPage({
               <SectionCard icon={CreditCardIcon} title="Plan & Usage">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                   <span className="text-xs text-muted-foreground">Current plan</span>
-                  <span className="text-sm font-medium">{billingTierName ?? "—"}</span>
+                  <span className="text-sm font-medium">{planName}</span>
                 </div>
                 {hasLimit && (
                   <div className="mt-3">
@@ -468,9 +470,7 @@ export function SettingsPage({
                     )}
                   </div>
                 )}
-                {!billingLinks && (
-                  <p className="mt-3 text-xs text-muted-foreground">{NATIVE_PLAN_NOTE}</p>
-                )}
+                {planNote && <p className="mt-3 text-xs text-muted-foreground">{planNote}</p>}
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   {billingLinks && (
                     <Button
@@ -659,23 +659,8 @@ export function SettingsPage({
       <div className={CONTENT_CLASS}>
         {storageFull && (
           <div role="region" aria-label="Storage full" className="mb-5 rounded-xl border border-border bg-muted p-4 text-sm">
-            <p>
-              <strong>Storage full</strong> <StorageFullMessage detail />
-            </p>
-            {billingLinks ? (
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => void openManageStorage()}>
-                  Manage storage
-                </Button>
-                {canUpgrade && (
-                  <Button type="button" variant="outline" size="sm" onClick={() => void openManageStorage()}>
-                    Upgrade
-                  </Button>
-                )}
-              </div>
-            ) : (
-              <p className="mt-3 text-muted-foreground">{NATIVE_PLAN_NOTE}</p>
-            )}
+            <p>{STORAGE_READ_ONLY_NOTICE}</p>
+            <StorageFullActions paywallEnabled={paywallEnabled} plans={billingPlans} status={billingStatus} />
           </div>
         )}
 
@@ -715,7 +700,7 @@ export function SettingsPage({
               <div className="mt-3 border-t border-border pt-3">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                   <span className="text-xs text-muted-foreground">Current plan</span>
-                  <span className="text-sm font-medium">{billingTierName ?? "—"}</span>
+                  <span className="text-sm font-medium">{planName}</span>
                 </div>
                 {hasLimit && (
                   <div className="mt-2.5">
@@ -739,9 +724,7 @@ export function SettingsPage({
                     )}
                   </div>
                 )}
-                {!billingLinks && (
-                  <p className="mt-2.5 text-xs text-muted-foreground">{NATIVE_PLAN_NOTE}</p>
-                )}
+                {planNote && <p className="mt-2.5 text-xs text-muted-foreground">{planNote}</p>}
               </div>
             )}
           </section>

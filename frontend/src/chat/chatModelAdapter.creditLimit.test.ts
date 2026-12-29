@@ -6,7 +6,7 @@ import { createMeetingMessageRegistry } from "./pendingHandoff";
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
-const PARTIAL_COPY = "You've reached today's credit limit, so this reply stopped early. What's below is what was produced before the limit.";
+const PARTIAL_COPY = "You've reached your credit limit, so this reply stopped early. What's below is what was produced before the limit.";
 
 function makeDeps(overrides: Partial<AdapterDeps> = {}): AdapterDeps {
   return {
@@ -50,24 +50,24 @@ async function runTurn(sse: string, deps: AdapterDeps): Promise<unknown[]> {
 const LIMIT = 'data: {"stream_error":{"code":"budget_exhausted"}}\n\ndata: [DONE]\n\n';
 
 describe("agent turn stopped by the credit limit", () => {
-  test("an empty reply says what happened with the plan name and reset time", async () => {
+  test("an empty reply can give the reset time without assuming no usage was charged", async () => {
     const resetsAt = new Date(Date.now() + 3 * 3_600_000).toISOString();
-    const updates = await runTurn(LIMIT, makeDeps({ getCreditLimitContext: () => ({ tierName: "Free", resetsAt }) }));
+    const updates = await runTurn(LIMIT, makeDeps({ getCreditLimitContext: () => ({ resetsAt }) }));
     expect(updates).toHaveLength(1);
     const error = (updates[0] as { status: { error: string } }).status.error;
-    expect(error).toStartWith("You're out of credits on the Free plan, so this message got no reply. Credits reset ");
-    expect(error).toEndWith(" UTC.");
+    expect(error).toStartWith("You've used all your credits, so this message got no reply. You'll get new ones ");
+    expect(error).not.toContain("UTC");
   });
 
-  test("an empty reply names your plan when no billing data is available", async () => {
+  test("an empty reply gives no reset time when billing data is missing", async () => {
     const updates = await runTurn(LIMIT, makeDeps());
     expect(updates).toEqual([{ status: { type: "incomplete", reason: "error", error:
-      "You're out of credits on your plan, so this message got no reply." } }]);
+      "You've used all your credits, so this message got no reply." } }]);
   });
 
   test("a partial reply keeps the existing text", async () => {
     const sse = 'data: {"id":"c1","choices":[{"delta":{"content":"Partial."}}]}\n\n' + LIMIT;
-    const updates = await runTurn(sse, makeDeps({ getCreditLimitContext: () => ({ tierName: "Free", resetsAt: null }) }));
+    const updates = await runTurn(sse, makeDeps({ getCreditLimitContext: () => ({ resetsAt: null }) }));
     expect(updates).toEqual([
       { content: [{ type: "text", text: "Partial." }] },
       { status: { type: "incomplete", reason: "error", error: PARTIAL_COPY } },

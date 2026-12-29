@@ -15,9 +15,11 @@ import {
   PaywallError,
   ModelSelectionError,
   classifyContextOverflow,
+  readPaywallResponse,
   type PaywallErrorPayload,
   type ModelSelectionErrorPayload,
 } from "./chatApi.js";
+import { BILLING_PAUSED_NOTICE } from "./billingPresentation";
 
 export type { UsageInfo };
 
@@ -107,7 +109,7 @@ export class AgentStreamError extends Error {
                 : code === "result_size_limit"
                   ? "The response was too large to process safely. Try a smaller request or fewer meetings."
                   : code === "budget_exhausted"
-                    ? "You've reached today's credit limit, so this reply stopped early. What's below is what was produced before the limit."
+                    ? "You've reached your credit limit, so this reply stopped early. What's below is what was produced before the limit."
                     : "The connection ended before the reply finished. You can try again.");
     this.name = "AgentStreamError";
   }
@@ -214,12 +216,7 @@ export async function* streamAgentChat(
 
   if (res.status === 401) throw new Error("Session expired. Please sign in again.");
   if (res.status === 402) {
-    let payload: PaywallErrorPayload;
-    try {
-      payload = (await res.json()) as PaywallErrorPayload;
-    } catch {
-      payload = { error: "credit_budget_exceeded", message: "You've reached your plan's limit. Upgrade to continue.", tier: "free" };
-    }
+    const payload = await readPaywallResponse(res);
     emitAgentPaywallError(payload);
     throw new PaywallError(payload);
   }
@@ -243,8 +240,9 @@ export async function* streamAgentChat(
     // error.code === "context_overflow" → typed ContextOverflowError, distinct
     // from the 401/402/403 branches above (§F.8). Reuses the plain-path
     // classifier so both transports agree.
-    const { overflow, detail } = await classifyContextOverflow(res);
+    const { overflow, detail, code } = await classifyContextOverflow(res);
     if (overflow) throw overflow;
+    if (code === "billing_unavailable") throw new Error(BILLING_PAUSED_NOTICE);
     throw new Error(`Agent chat request failed (${res.status}): ${detail}`);
   }
   if (!res.body) {

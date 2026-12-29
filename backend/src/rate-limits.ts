@@ -110,6 +110,10 @@ export const ACCOUNT_ERASE_LIMIT = 30;
 export const ACCOUNT_ERASE_SESSION_LIMIT = 6;
 export const ACCOUNT_ERASE_PATHS = ["/api/account/erase"] as const;
 
+/** The anonymous catalog is a public read which proxies Billing. Keep its traffic out of the shared global bucket. */
+const BILLING_PLANS_LIMIT = 600;
+const BILLING_PLANS_PATH = "/api/billing/plans";
+
 /**
  * The transcriber surface (routes/transcriber.ts) polls: while a bot is joining or in a meeting
  * the settings card re-reads the list every few seconds, and that alone would exhaust the
@@ -238,6 +242,7 @@ export type Bucket =
   | "calendarAutojoin"
   | "calendarAutojoinMutation"
   | "accountErase"
+  | "billingPlans"
   | "granolaProxy"
   | "transcriber"
   | "privateCloudTranscription"
@@ -306,6 +311,7 @@ export function bucketFor(method: string, rawPath: string): Bucket {
   if (isUnlimitedPath(rawPath.toLowerCase())) return "none";
   const path = collapseSlashes(rawPath.toLowerCase());
   if (method === "POST" && (PAID_CHAT_PATHS.some((p) => withoutTrailingSlash(path) === p) || PAID_BOT_SEND_PATH.test(withoutTrailingSlash(path)))) return "paidChat";
+  if (READ_METHODS.has(method) && withoutTrailingSlash(path) === BILLING_PLANS_PATH) return "billingPlans";
   for (const [mounts, bucket] of PREFIX_BUCKETS) {
     if (mounts.some((m) => matchesMountPath(path, m))) {
       const mutation = MUTATION_BUCKETS[bucket];
@@ -428,6 +434,7 @@ export const SESSION_LIMITS: Record<Exclude<Bucket, "none" | "auth" | "credentia
   calendarAutojoin: 240,
   calendarAutojoinMutation: 30,
   accountErase: ACCOUNT_ERASE_SESSION_LIMIT,
+  billingPlans: 30,
   // Per-session sync traffic: hundreds of transcript pages in one window must not exhaust chat.
   granolaProxy: 600,
   googleOAuth: 30,
@@ -585,6 +592,7 @@ export function applyRateLimiters(app: Express, { sessionKey, accountErase = tru
     calendarAutojoin: CALENDAR_AUTOJOIN_LIMIT,
     calendarAutojoinMutation: CALENDAR_AUTOJOIN_MUTATION_LIMIT,
     accountErase: ACCOUNT_ERASE_LIMIT,
+    billingPlans: BILLING_PLANS_LIMIT,
     granolaProxy: GRANOLA_PROXY_LIMIT,
     transcriber: TRANSCRIBER_LIMIT,
     privateCloudTranscription: PRIVATE_CLOUD_TRANSCRIPTION_LIMIT,

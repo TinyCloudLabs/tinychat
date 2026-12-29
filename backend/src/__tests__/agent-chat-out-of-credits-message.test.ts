@@ -10,7 +10,7 @@ import { _resetUsage, recordUsage } from "../billing/usage.js";
 import { TIERS } from "../billing/tiers.js";
 
 // TC-4312: in enforce mode a turn below the minimum answers 402 with words that say
-// what happened: no reply was produced and nothing was charged.
+// what happened: no reply was produced and no credits were used.
 
 const address = "0xAbC123OutOfCreditsAddr";
 const model = "z-ai/glm-5.2";
@@ -81,15 +81,16 @@ function config(): AgentChatConfig {
 }
 
 describe("enforce-mode 402 text", () => {
-  test("says no reply was produced and nothing was charged, naming the tier", async () => {
+  test("says no credits were used when the turn was refused before model work", async () => {
     recordUsage(address, TIERS.free, budget - 10);
     const local = browser();
     await createAgentChatHandler(config())(local.req, local.res, () => {});
     expect(local.status()).toBe(402);
     expect(local.json()).toEqual({
       error: "credit_budget_exceeded",
-      message: `You're out of credits on the ${TIERS.free.name} plan, so this message got no reply and nothing was charged.`,
+      message: "You've used all your credits, so this message got no reply and used no credits.",
       tier: "free",
+      noCreditsUsed: true,
     });
   });
 });

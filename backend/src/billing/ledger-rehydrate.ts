@@ -6,6 +6,8 @@
 // unrehydratedServes. Once it exceeds K = 200 per process, degrade first-touch
 // requests to at-limit (402) until the store is reachable again.
 
+import { CurrentPlans } from "./current-plans.js";
+import type { LedgerFlusher } from "./ledger-flusher.js";
 import type { TierConfig } from "./tiers.js";
 import {
   getUsage,
@@ -37,10 +39,12 @@ export class LedgerRehydrator {
   private readonly serviceSecret: string;
   private readonly rehydratedKeys = new Set<string>();
   private unrehydratedServes = 0;
+  readonly plans: CurrentPlans;
 
-  constructor(serviceUrl: string, serviceSecret: string) {
+  constructor(serviceUrl: string, serviceSecret: string, flusher?: LedgerFlusher) {
     this.serviceUrl = serviceUrl.replace(/\/$/, "");
     this.serviceSecret = serviceSecret;
+    this.plans = new CurrentPlans(this.serviceUrl, this.serviceSecret, flusher);
   }
 
   /**

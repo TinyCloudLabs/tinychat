@@ -118,7 +118,7 @@ describe("agent stream lifecycle", () => {
     ["upstream_failed", "The model service could not complete this request. Please try again later."],
     ["interpretation_timeout", "Understanding this request took too long. Please try again."],
     ["result_size_limit", "The response was too large to process safely. Try a smaller request or fewer meetings."],
-    ["budget_exhausted", "You've reached today's credit limit, so this reply stopped early. What's below is what was produced before the limit."],
+    ["budget_exhausted", "You've reached your credit limit, so this reply stopped early. What's below is what was produced before the limit."],
     ["private_response_unverified", "The model service could not complete this request. Please try again later."],
     ["agent_failed", interruptionMessage],
   ] as const) {
@@ -659,8 +659,11 @@ describe("streamAgentChat", () => {
       unsub();
     }
 
-    expect(emitted).toHaveLength(1);
-    expect((emitted[0] as { error: string }).error).toBe("credit_budget_exceeded");
+    expect(emitted).toEqual([{
+      error: "credit_budget_exceeded",
+      message: "You've used all your credits, so this message got no reply.",
+      tier: null,
+    }]);
   });
 
   it("throws ModelSelectionError and emits onAgentModelSelectionError on 403 model_not_offered", async () => {

@@ -14,7 +14,6 @@ import { NotePlaybackContext } from "@/lib/audio/notePlayback";
 import { appPlatform, PlatformContext } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage";
-import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
 import { Empty } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { NotePipelineContext } from "@/capture/pipeline/NotePipelineContext";
@@ -165,16 +164,13 @@ export function Frame(props: { title: string; pushed: boolean; onBack: () => voi
 }
 
 /**
- * Private storage-full: Manage storage first (web and desktop; the iOS and Android apps say where the plan is managed,
- * as plain text). Retry follows the committed transcript state.
+ * Private storage-full: Manage storage only where billing links are allowed. Retry follows the committed transcript state.
  */
 function StorageFullActions(props: Pick<TranscribeActionProps, "noteId" | "transcription" | "durationSecs"> & { privateAudioSource?: PrivateAudioSource; hasCommittedTranscript: boolean }) {
   const billingLinks = billingLinksAllowed(useContext(PlatformContext));
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {billingLinks
-        ? <Button type="button" onClick={() => void openManageStorage()}>Manage storage</Button>
-        : <p className="w-full text-meta text-muted-foreground">{NATIVE_PLAN_NOTE}</p>}
+      {billingLinks && <Button type="button" onClick={() => void openManageStorage()}>Manage storage</Button>}
       <TranscribeAction noteId={props.noteId} transcription={props.transcription} durationSecs={props.durationSecs} privateAudioSource={props.privateAudioSource} rerun={props.hasCommittedTranscript} label="Transcribe again" />
     </div>
   );

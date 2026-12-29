@@ -33,6 +33,8 @@ import { TRUNCATION_MARKER, truncateToolResults, trimConvoToBudget } from "../li
 import { FALLBACK_MODEL_RATES, ratesForModel, type ModelRates } from "../billing/credits.js";
 import { createReplyBudget, lengthStoppedByBudget, type ReplyBudget } from "../billing/reply-budget.js";
 import { settleReply, type FailureCause, type ReplyOutcome } from "../billing/settle.js";
+import { denyCurrentPlan, planUsage, type CurrentPlans } from "../billing/current-plans.js";
+import { BILLING_UNAVAILABLE, CREDIT_LIMIT_DENIAL, LEGACY_BILLING_PAUSED } from "../billing/credit-denial.js";
 import type { LedgerFlusher } from "../billing/ledger-flusher.js";
 import type { LedgerRehydrator } from "../billing/ledger-rehydrate.js";
 import {
@@ -132,6 +134,7 @@ export interface AgentChatConfig {
   flusher?: LedgerFlusher;
   /** §E.7 — lazy rehydrator (disabled when absent). */
   rehydrator?: LedgerRehydrator;
+  plans?: CurrentPlans;
   /** Read-only meeting tools and web_search over the hosted MCP (MCP_CHAT_ENABLED). */
   mcpMeetings?: McpMeetingTools;
   /** Must name an account (or `*`) for the MCP path to apply to it; an empty or absent gate admits nobody. */
@@ -1520,7 +1523,15 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     let budgetSource: AgentChatBudgetSource = "local";
     // The window and allowance a reply is charged against are those at admission.
     const startedAt = Date.now();
-    if (paywallEnabled()) {
+    const gated = paywallEnabled();
+    const planRead = gated ? await config.plans?.get(address) : undefined;
+    const currentPlan = typeof planRead === "object" ? planRead : undefined;
+    if (currentPlan) {
+      if (denyCurrentPlan(res, currentPlan)) return;
+      const { limit, counter } = currentPlan.window;
+      if (limit !== null) budgetRemaining = limit - counter.used;
+      budgetSource = currentPlan.stale ? "outage" : "ledger";
+    } else if (gated) {
       let resolution;
       try {
         resolution = await resolveTier(address);
@@ -1529,7 +1540,11 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
         res.status(500).json({ error: "internal_error", message: "Failed to resolve subscription tier" });
         return;
       }
-      const tier = resolution.tier;
+      if (resolution.tier === null && config.plans && planRead === undefined) {
+        res.status(503).json(BILLING_UNAVAILABLE);
+        return;
+      }
+      const tier = resolution.tier ?? "free";
       gatedTier = tier;
       anchor = resolution.subscription?.anchor ? Date.parse(resolution.subscription.anchor) : null;
       const tierConfig = TIERS[tier];
@@ -1571,8 +1586,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
               windowKind: tierConfig.budgetWindow,
             });
             res.status(402).json({
-              error: "credit_budget_exceeded",
-              message: `Credit budget exhausted for the ${tierConfig.name} tier.`,
+              ...LEGACY_BILLING_PAUSED,
               tier,
               usage,
               ...exposeGateSource(kDegrade.source),
@@ -1602,8 +1616,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
             windowKind: tierConfig.budgetWindow,
           });
           res.status(402).json({
-            error: "credit_budget_exceeded",
-            message: `Credit budget exhausted for the ${tierConfig.name} tier.`,
+            ...(gate.reason === "outage" ? LEGACY_BILLING_PAUSED : CREDIT_LIMIT_DENIAL),
             tier,
             ...(usage ? { usage } : {}),
             ...exposeGateSource(gate.source),
@@ -1627,8 +1640,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
             windowKind: tierConfig.budgetWindow,
           });
           res.status(402).json({
-            error: "credit_budget_exceeded",
-            message: `You're out of credits on the ${tierConfig.name} plan, so this message got no reply and nothing was charged.`,
+            ...CREDIT_LIMIT_DENIAL,
             tier,
             usage,
             ...exposeGateSource("local"),
@@ -1638,7 +1650,8 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
         const localUsage = getUsage(address, tierConfig, anchor);
         budgetRemaining = localUsage.limit - localUsage.used;
       }
-
+    }
+    if (gated) {
       try {
         const catalog = await getCatalog();
         rates = resolveRates(catalog, resolvedModel);
@@ -1648,11 +1661,15 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
         return;
       }
       const minimum = minTurnCredits(rates);
-      recordAgentChatBudgetPreflight({ address, mode: budgetPreflightMode, remaining: budgetRemaining, minimum, tier: gatedTier, source: budgetSource, unpriced: rates.fallback });
+      recordAgentChatBudgetPreflight({ address, mode: budgetPreflightMode, remaining: budgetRemaining, minimum, tier: currentPlan ? "billing" : gatedTier, source: budgetSource, unpriced: rates.fallback });
       if (budgetRemaining !== null && budgetPreflightMode !== "off" && budgetRemaining < minimum) {
         console.info("[agent-chat] turn budget", { event: "preflight", mode: budgetPreflightMode, remaining: budgetRemaining, minimum });
         if (budgetPreflightMode === "enforce") {
-          res.status(402).json({ error: "credit_budget_exceeded", message: `You're out of credits on the ${TIERS[gatedTier].name} plan, so this message got no reply and nothing was charged.`, tier: gatedTier });
+          res.status(402).json({
+            ...CREDIT_LIMIT_DENIAL,
+            tier: currentPlan ? currentPlan.tier : gatedTier,
+            ...(currentPlan && { usage: planUsage(currentPlan.window), windowKind: currentPlan.window.kind }),
+          });
           return;
         }
       }
@@ -1724,14 +1741,14 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     // Settle before terminal metadata and stream end so follow-up requests
     // see the completed turn's charge during their budget preflight.
     // Never throws after bytes were served.
-    if (paywallEnabled() && address && allowance !== null) {
+    if (gated && address && (currentPlan || allowance !== null)) {
       const failure = orchestrateResult.errorCode ?? meetingTerminalErrorCode;
       const failureCause = orchestrateResult.errorCode ? orchestrateResult.errorCause : meetingTerminalErrorCause;
       const cancelledByClient = streamOwner.signal.aborted && !(streamOwner.signal.reason instanceof StreamFailure);
       const outcome: ReplyOutcome = failure === "budget_exhausted" ? "limit_stop"
         : failure === "turn_timeout" ? "timed_out"
           : cancelledByClient ? "cancelled" : failure ? "failed" : "success";
-      const settled = settleReply({ address, tier: TIERS[gatedTier], anchor, startedAt, allowance, model: resolvedModel, usage: orchestrateResult, rates, outcome, failureCause, deliveredOutput, executionId, flusher: config.flusher });
+      const settled = settleReply({ address, tier: TIERS[gatedTier], anchor, billingWindow: currentPlan?.window, startedAt, allowance: allowance ?? Number.POSITIVE_INFINITY, model: resolvedModel, usage: orchestrateResult, rates, outcome, failureCause, deliveredOutput, executionId, flusher: config.flusher });
       recordAgentTurnSettled({ rawCredits: settled.rawCredits, charged: settled.charged, windowKind: settled.windowKind, outcome });
       noteRequestRecord(res, { credits: settled.charged });
     }

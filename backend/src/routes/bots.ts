@@ -9,6 +9,7 @@ import { Router } from "express";
 import { feedPostCommand, feedPostsView, feedTaskAcceptV2, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
 import type { Request, RequestHandler, Response } from "express";
 import { botCaps, CAP_MODE, type CapMode, type PlanName } from "../bot-caps";
+import type { CurrentPlans } from "../billing/current-plans.js";
 import { isBotActivityRecord } from "../bot-history.js";
 import { BOT_KEY, MAIN_BOT_KEY, MAIN_BOT_NAME, orderedBots, publicBot, publicDeleted, type Bot, type BotsRegistry } from "../bots-registry";
 import { clientContextFrom } from "../client-context";
@@ -536,6 +537,7 @@ export function createBotsRouter(opts: {
   meetingsAvailable?: (address: string) => Promise<boolean>;
   /** The plan of an account, for the per-plan limit rule. */
   planOf?: (address: string) => Promise<PlanName | undefined>;
+  billingPlans?: CurrentPlans;
   /** Called once a bot is recorded as being deleted, to have the deletion carried out. It does not wait for it. */
   onDeleting?: (address: string, key: string) => void;
 }): Router {
@@ -580,7 +582,8 @@ export function createBotsRouter(opts: {
     if (!registry) { res.status(404).json({ error: "not_found" }); return; }
     try {
       const row = await registry.read(address);
-      res.json({ bots: orderedBots(row).map(publicBot), deleted: row.deleted.map(publicDeleted), ...botCaps(capMode, await accountPlan(address), row),
+      const [legacyPlan, billingPlan] = await Promise.all([accountPlan(address), opts.billingPlans?.get(address)]);
+      res.json({ bots: orderedBots(row).map(publicBot), deleted: row.deleted.map(publicDeleted), ...botCaps(capMode, legacyPlan, row, typeof billingPlan === "object" ? billingPlan.botLimits : undefined),
         ...(canArchiveHistory ? { canArchiveHistory: true } : {}) });
     } catch {
       res.status(503).json({ error: "bots_unavailable" });

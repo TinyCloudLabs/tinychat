@@ -17,7 +17,7 @@ export type StreamOutcome = "done" | "error" | "aborted";
 export type CreditsBucket = "0" | "1-9" | "10-99" | "100-999" | "1000+";
 export type AgentChatBudgetMode = "log" | "enforce" | "off";
 export type AgentChatBudgetBucket = "lt0" | "0-99" | "100-319" | "320-999" | "1000+" | "unknown";
-export type AgentChatBudgetTier = "free" | "plus" | "pro";
+export type AgentChatBudgetTier = "free" | "plus" | "pro" | "billing";
 /** Which path set the remaining budget: the ledger, the local counter, or the local counter standing in for an unreadable ledger. */
 export type AgentChatBudgetSource = "ledger" | "local" | "outage";
 
@@ -79,7 +79,7 @@ export type RequestEvent = {
   raw_credits: number;
   /** Credits actually charged after clamping to the budget. */
   charged: number;
-  window_kind: "day" | "week";
+  window_kind: "day" | "week" | "month";
   outcome: ReplyOutcome;
   /** Provider rounds started; only the Eliza task path knows it. */
   started_attempts?: number;
@@ -212,7 +212,7 @@ export function recordAgentChatBudgetPreflight(args: {
 export function recordAgentTurnSettled(args: {
   rawCredits: number;
   charged: number;
-  windowKind: "day" | "week";
+  windowKind: "day" | "week" | "month";
   outcome: ReplyOutcome;
   startedAttempts?: number;
 }): void {

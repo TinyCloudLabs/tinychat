@@ -1,5 +1,8 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { formatCredits, type BillingStatus } from "../lib/billingApi";
+import { billingStatusNote } from "../lib/billingPresentation";
+import { billingLinksAllowed } from "../lib/openManageStorage";
+import { PlatformContext } from "../lib/platform";
 
 // Compact, clickable usage chip in the composer's toolbar. Shows credit-budget
 // consumption and the tier, except the promotional Early Access Demo label.
@@ -18,10 +21,9 @@ export function UsageIndicator(props: {
   const { status, tierName, onClick, onOpenRates } = props;
   const [open, setOpen] = useState(false);
   const usage = status?.usage;
-  const pct =
-    usage && usage.limit > 0
-      ? Math.min(100, Math.round((usage.used / usage.limit) * 100))
-      : 0;
+  const billingLinks = billingLinksAllowed(useContext(PlatformContext));
+  const planNote = billingStatusNote(status, { billingLinks, compact: true });
+  const pct = usage ? usage.limit === 0 ? 100 : Math.min(100, Math.round((usage.used / usage.limit) * 100)) : 0;
   const fallbackLabel = onClick ? "Plans" : "Usage";
   const tierLabel = tierName === "Early Access Demo" ? null : tierName ?? fallbackLabel;
   const near = pct >= 90;
@@ -29,7 +31,7 @@ export function UsageIndicator(props: {
   // Compact "12K / 50K" rendered in the visible chip so touch users (who can't
   // hover) still see live usage at a glance (spec §5.5 transparency).
   const compactUsage =
-    usage && usage.limit > 0
+    usage
       ? `${formatCompact(usage.used)} / ${formatCompact(usage.limit)}`
       : null;
 
@@ -61,7 +63,7 @@ export function UsageIndicator(props: {
         {compactUsage && (
           <span className={`${tierLabel ? "hidden sm:inline " : ""}tabular-nums text-muted-foreground`}>{compactUsage}</span>
         )}
-        {usage && usage.limit > 0 && (
+        {usage && (
           <span
             className="hidden h-1.5 w-12 overflow-hidden rounded-full bg-muted sm:inline-flex"
             aria-hidden
@@ -80,7 +82,7 @@ export function UsageIndicator(props: {
           data-overlay-open="true"
           className="absolute bottom-full left-0 z-40 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-lg bg-popover p-3 text-xs text-popover-foreground shadow-float"
         >
-          {usage && usage.limit > 0 && (
+          {usage && (
             <>
               <div className="tabular-nums text-foreground">
                 {usage.used.toLocaleString()} / {formatCredits(usage.limit)}
@@ -92,6 +94,7 @@ export function UsageIndicator(props: {
               )}
             </>
           )}
+          {planNote && <p className="mt-1 text-muted-foreground">{planNote}</p>}
           <button
             type="button"
             aria-haspopup="dialog"
@@ -99,7 +102,7 @@ export function UsageIndicator(props: {
               setOpen(false);
               onOpenRates();
             }}
-            className={`${usage && usage.limit > 0 ? "mt-2" : ""} text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+            className={`${usage ? "mt-2" : ""} text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
           >
             How credits work →
           </button>

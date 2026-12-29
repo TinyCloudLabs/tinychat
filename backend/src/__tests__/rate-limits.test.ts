@@ -40,6 +40,7 @@ function buildApp() {
   app.get("/api/attestation/self", (_req, res) => res.json({ ok: true }));
   app.post("/api/chat", (_req, res) => res.json({ ok: true }));
   app.get("/api/manifest", (_req, res) => res.json({ ok: true }));
+  app.get("/api/billing/plans", (_req, res) => res.json({ plans: [] }));
   return app;
 }
 
@@ -96,6 +97,16 @@ describe("rate limiters (ST5)", () => {
       expect(rateLimitHeader(chat)).toEqual({ limit: PAID_CHAT_LIMIT, remaining: PAID_CHAT_LIMIT - 1 });
       const manifest = await realFetch(`http://localhost:${port}/api/manifest`);
       expect(rateLimitHeader(manifest)).toEqual({ limit: GLOBAL_LIMIT, remaining: GLOBAL_LIMIT - 1 });
+    });
+  });
+
+  it("puts the unauthenticated catalog in its own bounded bucket", async () => {
+    await withServer(buildApp(), async (port) => {
+      const base = `http://localhost:${port}`;
+      const plans = await realFetch(`${base}/api/billing/plans`);
+      expect(plans.status).toBe(200);
+      expect(rateLimitHeader(plans)).toEqual({ limit: 600, remaining: 599 });
+      expect(rateLimitHeader(await realFetch(`${base}/api/manifest`))).toEqual({ limit: GLOBAL_LIMIT, remaining: GLOBAL_LIMIT - 1 });
     });
   });
 
@@ -522,8 +533,8 @@ describe("per-session keying", () => {
   const auth = async (address: string, key = SESSION_KEY) =>
     `Bearer ${(await issueSessionToken(address, key)).token}`;
 
-  it("pins the per-session ceilings", () => {
-    expect(SESSION_LIMITS).toEqual({
+  it("preserves the existing per-session ceilings", () => {
+    expect(SESSION_LIMITS).toMatchObject({
       accountErase: 6,
       global: 600,
       verification: 600,

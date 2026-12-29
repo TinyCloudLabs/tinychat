@@ -1,4 +1,4 @@
-// ── Authoritative ledger gate ─────────────────────────────────────────────────
+// ── Ledger gate for caller-selected windows ───────────────────────────────────
 //
 // The ledger owns the credit limit and committed count, while TinyChat still
 // derives the producer window from its local tier. Until those tier sources are

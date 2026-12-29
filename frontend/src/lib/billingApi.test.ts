@@ -1,5 +1,6 @@
 import { stubSdkDomGlobals } from "../test/sdkDomGlobals";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import type { SessionStore } from "@tinyboilerplate/client";
 import type { BackgroundUsage, ModelRates } from "./billingApi";
 
 // billingApi transitively imports @tinyboilerplate/client, which evaluates the
@@ -9,10 +10,32 @@ import type { BackgroundUsage, ModelRates } from "./billingApi";
 // colocated test load standalone as well as inside the full `bun test` run.
 const restoreSdkGlobals = stubSdkDomGlobals();
 
-const { aggregateTurnCredits, creditsFor, splitCredits } = await import(
+const { aggregateTurnCredits, createBillingClient, creditsFor, splitCredits } = await import(
   "./billingApi"
 );
 restoreSdkGlobals();
+
+test("public catalog reads without a session and treats an unreachable response as empty", async () => {
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const store = { getToken: () => { throw new Error("Public request touched the session"); } } as unknown as SessionStore;
+  const client = createBillingClient("https://plans.test", store);
+  try {
+    expect(await client.getPlans()).toEqual([]);
+    expect(fetch).toHaveBeenCalledWith("https://plans.test/api/billing/plans", expect.objectContaining({ credentials: "omit" }));
+    const plan = {
+      tier_id: "a", name: "Plan a", price_cents: 725, currency: "usd", interval: "month", credit_limit: 99,
+      period_anchor: "utc_day", storage_limit_bytes: 4321, max_bots: 2, max_private_bots: 0, purchasable: true,
+    };
+    fetch.mockResolvedValueOnce(Response.json({ plans: [null, plan, { ...plan, currency: "?" }] }));
+    expect(await client.getPlans()).toEqual([plan]);
+    for (const [i, body] of [null, {}, { plans: {} }].entries()) {
+      fetch.mockResolvedValueOnce(Response.json(body));
+      expect(await createBillingClient(`https://plans-${i}.test`, store).getPlans()).toEqual([]);
+    }
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 // A representative rates row. Only creditsPerKInput/Output feed the math; the
 // id/multiplier ride along to match the on-the-wire ModelRates shape.
