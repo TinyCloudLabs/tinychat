@@ -150,6 +150,20 @@ describe("native renewal", () => {
     await expect(h.renewal.beforeInvocation(true)).rejects.toThrow("signed out");
   });
 
+  test("resuming after a terminal session end cannot restart renewal", async () => {
+    const h = harness(issue + 225_000);
+    h.openkey.renew = async () => { throw new OpenKeyNativeError("INVALID_GRANT", "Session ended"); };
+    await h.renewal.check();
+    expect(h.events).toEqual(["terminal"]);
+    await h.renewal.resume();
+    try {
+      await expect(h.renewal.renewNow()).rejects.toThrow("signed out");
+      expect(h.events).toEqual(["terminal"]);
+    } finally {
+      h.renewal.stop();
+    }
+  });
+
   test("waits for a save, and a forced swap retries after its guard settles", async () => {
     const deferred = harness(issue + 225_000);
     deferred.setBusy(true);

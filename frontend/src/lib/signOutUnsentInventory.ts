@@ -1,35 +1,25 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { readUntilCancelled } from "./abortTimeout";
 import { countStoredAnswers } from "@/feed/answerOutbox";
 import { settleHeldAnswersForSignOut, SIGN_OUT_FLUSH_MS } from "@/feed/feedStore";
 import { countPostDrafts } from "@/feed/postAnswers";
-import { countAccountLocalVoiceRecordings } from "./originMove";
+import { readAccountLocalRecordingInventory } from "./originMove";
 import { runStorageRecoveryWork } from "./storageStatus";
 import { captureEngineAvailable, captureEngineSettled } from "./voiceNotes/captureEngine";
 import { countHeldResultsForAccount, createHeldResultStore } from "./voiceNotes/heldResults";
 import { nativeVoiceNotesAvailable, VoiceNotes } from "./voiceNotes/nativeVoiceNotes";
+import { hasVerifiedSpaceCopy } from "./voiceNotes/audioPlaybackCache";
+import type { AppPlatform } from "./platform";
 import { savePendingRecordings } from "./voiceNotes/recorderSaves";
 import { drainHeldVoiceNote } from "./voiceNotes/voiceNoteTranscription";
 import type { IdbEnv } from "./voiceNotes/web/idb";
-
-export interface SignOutUnsentInventory {
-  feedAnswers: number;
-  sendableFeedAnswers?: number;
-  postDrafts: number;
-  voiceRecordings: number;
-  heldTranscripts: number;
-  total: number;
-  indeterminate?: boolean;
-}
-
-export function sendableSignOutWorkCount(inventory: SignOutUnsentInventory | null): number {
-  if (!inventory) return 0;
-  const sendableFeed = inventory.sendableFeedAnswers ?? inventory.feedAnswers;
-  return sendableFeed + inventory.voiceRecordings + inventory.heldTranscripts;
-}
+import type { SignOutUnsentInventory } from "./signOutInventorySummary";
 
 export async function collectSignOutUnsentInventory(input: {
   spaceId: string | null;
   did: string | null;
+  platform?: AppPlatform;
+  signal?: AbortSignal;
   env?: IdbEnv;
   storage?: Pick<Storage, "length" | "key" | "getItem"> | null;
 }): Promise<SignOutUnsentInventory> {
@@ -69,37 +59,60 @@ export async function collectSignOutUnsentInventory(input: {
     }
   }
 
+  if (input.signal?.aborted) throw input.signal.reason;
   let voiceRecordings = 0;
-  try {
-    if (nativeVoiceNotesAvailable()) {
+  let voiceRecordingIds: readonly string[] | undefined;
+  let listedIds: Set<string> | undefined;
+  const phone = input.platform === "ios" || input.platform === "android" || nativeVoiceNotesAvailable();
+  const engine = phone || Boolean(input.platform && captureEngineAvailable());
+  if (engine && input.did) {
+    try {
       const listed = await VoiceNotes.listPending();
-      const normDid = input.did ? input.did.toLowerCase() : null;
-      voiceRecordings = listed.recordings.filter(
-        (rec) => !rec.owner || (normDid !== null && rec.owner.toLowerCase() === normDid),
-      ).length;
-    } else {
-      const count = await countAccountLocalVoiceRecordings({
+      const normDid = input.did.toLowerCase();
+      if (!phone && listed.recordings.some((rec) => !rec.owner && !hasVerifiedSpaceCopy(rec))) indeterminate = true;
+      voiceRecordingIds = listed.recordings.filter((rec) =>
+        (rec.owner?.toLowerCase() === normDid || phone && !rec.owner) &&
+        (phone ? rec.ledger?.audio.state !== "saved" : !hasVerifiedSpaceCopy(rec)),
+      ).map(({ id }) => id);
+      voiceRecordings = voiceRecordingIds.length;
+      listedIds = new Set(voiceRecordingIds);
+      if (voiceRecordingIds.some((id) => !id) || listedIds.size !== voiceRecordings) {
+        voiceRecordingIds = undefined;
+        indeterminate = true;
+      }
+    } catch {
+      indeterminate = true;
+    }
+  }
+  if (!phone) {
+    // The engine supplies audio IDs, not the Markdown, transcript or in-flight work.
+    // These can belong to the same recording: never add the two counts together.
+    try {
+      const local = await readAccountLocalRecordingInventory({
         did: input.did,
         ...(input.env ? { factory: input.env.factory } : {}),
         storage,
       });
-      if (Number.isFinite(count)) {
-        voiceRecordings = count;
-      } else {
+      if (!engine) {
+        voiceRecordingIds = local.recordingIds;
+        voiceRecordings = local.recordingIds.length;
+      }
+      if (local.uncheckedWork || (engine && local.recordingIds.some((id) => !listedIds?.has(id)))) {
         indeterminate = true;
       }
+    } catch {
+      indeterminate = true;
     }
-  } catch {
-    voiceRecordings = 0;
-    indeterminate = true;
   }
 
+  if (input.signal?.aborted) throw input.signal.reason;
   const total = feedAnswers + postDrafts + voiceRecordings + heldTranscripts;
   return {
     feedAnswers,
     sendableFeedAnswers,
     postDrafts,
     voiceRecordings,
+    voiceRecordingIds,
     heldTranscripts,
     total,
     ...(indeterminate ? { indeterminate: true } : {}),
@@ -114,60 +127,60 @@ export async function drainSendableWorkForSignOut(input: {
   tcw: TinyCloudWeb | null;
   did: string | null;
   spaceId: string | null;
+  inventory: SignOutUnsentInventory;
+  keepRecordings?: boolean;
+  signal: AbortSignal;
+  onSending: () => void;
 }): Promise<{ hadError: boolean }> {
+  const { tcw, did, spaceId, inventory, signal } = input;
+  if (!tcw) return { hadError: true };
+  const full = !inventory.indeterminate;
   let hadError = false;
-  try {
-    await runStorageRecoveryWork();
-  } catch {
-    hadError = true;
-  }
-  if (input.tcw && input.spaceId) {
+  // A partial check only sends from queues it found. In particular a known transcript
+  // or answer need not wait for an unrelated recording store to become readable.
+  const held = did && (full || inventory.heldTranscripts > 0) ? createHeldResultStore(did) : null;
+  const [items, canSaveRecordings] = await readUntilCancelled(signal, () => Promise.all([
+    held?.listHeld().catch(() => { hadError = true; return []; }) ?? [],
+    !input.keepRecordings && (full || inventory.voiceRecordings > 0)
+      ? captureEngineSettled().then(captureEngineAvailable, () => { hadError = true; return false; })
+      : false,
+  ]));
+  if (signal.aborted) throw signal.reason;
+  // The actual writes must settle; only the preparation above is cancellable.
+  input.onSending();
+  if (spaceId && (full || (inventory.sendableFeedAnswers ?? inventory.feedAnswers) > 0)) {
     try {
-      await settleHeldAnswersForSignOut(input.tcw, SIGN_OUT_FLUSH_MS, { keepUnsent: true });
+      await settleHeldAnswersForSignOut(tcw, SIGN_OUT_FLUSH_MS, { keepUnsent: true });
     } catch {
       hadError = true;
     }
   }
-  if (input.tcw) {
-    try {
-      await captureEngineSettled();
-      if (captureEngineAvailable()) {
-        await savePendingRecordings(input.tcw);
+  if (held) {
+    for (const item of items) {
+      if (signal.aborted) throw signal.reason;
+      try {
+        const outcome = await drainHeldVoiceNote(tcw, held, item.sourceId, () => !signal.aborted);
+        if (outcome === "conflict" || outcome === "lock_busy") hadError = true;
+      } catch {
+        hadError = true;
       }
+    }
+  }
+  if (signal.aborted) throw signal.reason;
+  if (canSaveRecordings) {
+    try {
+      const result = await savePendingRecordings(tcw);
+      hadError ||= result.lastError !== null;
     } catch {
       hadError = true;
     }
   }
-  if (input.tcw && input.did) {
+  if (full && !signal.aborted) {
     try {
-      const held = createHeldResultStore(input.did);
-      const items = await held.listHeld();
-      for (const item of items) {
-        try {
-          const outcome = await drainHeldVoiceNote(input.tcw, held, item.sourceId, () => true);
-          if (outcome === "conflict" || outcome === "lock_busy") hadError = true;
-        } catch {
-          hadError = true;
-        }
-      }
+      await runStorageRecoveryWork();
     } catch {
       hadError = true;
     }
   }
   return { hadError };
-}
-
-function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : pluralForm}`;
-}
-
-export function formatUnsentSummary(inventory: SignOutUnsentInventory): string {
-  const parts: string[] = [];
-  if (inventory.feedAnswers > 0) parts.push(plural(inventory.feedAnswers, "unsent Feed answer"));
-  if (inventory.postDrafts > 0) parts.push(plural(inventory.postDrafts, "post draft"));
-  if (inventory.voiceRecordings > 0) parts.push(plural(inventory.voiceRecordings, "voice recording"));
-  if (inventory.heldTranscripts > 0) parts.push(plural(inventory.heldTranscripts, "unsaved transcript"));
-  if (parts.length === 0) return "No unsent items on this device.";
-  if (parts.length === 1) return parts[0]!;
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }

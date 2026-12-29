@@ -182,14 +182,14 @@ export async function countLocalOnlyRecordingWork(env: OriginMoveEnv = {}): Prom
   return countLocalOnlyRecordingWorkLegacy(env);
 }
 
-export async function countAccountLocalVoiceRecordings(input: {
+export async function readAccountLocalRecordingInventory(input: {
   did: string | null;
   factory?: IDBFactory | null;
   storage?: Pick<Storage, "length" | "key" | "getItem"> | null;
-}): Promise<number> {
-  if (!input.did) return 0;
-  const { countAccountLocalVoiceRecordingsLegacy } = await import("./originMoveLegacy");
-  return countAccountLocalVoiceRecordingsLegacy(input);
+}): Promise<{ count: number; ids?: readonly string[]; recordingIds: readonly string[]; uploads: number; uncheckedWork: boolean }> {
+  if (!input.did) return { count: 0, ids: [], recordingIds: [], uploads: 0, uncheckedWork: false };
+  const { readAccountLocalRecordingInventoryLegacy } = await import("./originMoveLegacy");
+  return readAccountLocalRecordingInventoryLegacy(input);
 }
 
 export interface OriginMoveOptions {
