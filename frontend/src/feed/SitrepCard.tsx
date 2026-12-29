@@ -118,6 +118,7 @@ interface Props {
   now: number;
   /** Expanded in place: context, links, details and history show. */
   expanded?: boolean;
+  earlierConversation?: HomeFeedEntry["earlierConversation"];
   /** A newer issuance replaced this card: drafts stay, but nothing more is sent for it. */
   stale?: boolean;
   /** The card has expired: details and conversation stay readable, but actions are disabled. */
@@ -448,7 +449,7 @@ export function SitrepCard(props: Props) {
     const saved = await perform(() => messageAgent(value, (message) => { notice = message; }));
     return saved ? notice ?? true : false;
   }));
-  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
+  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} earlier={props.earlierConversation} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
     draft={prepareDone ? commentDraft : undefined} draftKey={props.commentDraftKey} onSend={sendComment} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
   // A non-option action counting down, with "Undo · N"; it stands where the card's controls were. An option's own
   // countdown (`chosen`) shows in its row instead.

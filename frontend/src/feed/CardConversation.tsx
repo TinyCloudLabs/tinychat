@@ -8,7 +8,7 @@
 // the box. A comment, and a "Send again", waits out the answers' undo window (usePendingSend, so a view change or
 // pagehide sends it at once): it shows at once as your bubble with "Sending in 5s · Undo" under it, and Undo takes it
 // back into the box.
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { ArrowUpIcon } from "lucide-react";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import type { HomeFeedEntry } from "./feedStoreTypes";
@@ -51,7 +51,16 @@ export interface ConversationLine {
   /** Yours: "Send again" cannot reach anyone (no routed recipient). */
   noResend?: boolean;
   /** Yours: delivery detail under the bubble (typed per-recipient receipts, a held route). */
-  note?: ReactNode;
+  delivery?: string[];
+}
+
+/** Stable chronological order; malformed timestamps sort after dated lines without changing their text. */
+export function compareConversationTime(a: ConversationLine, b: ConversationLine): number {
+  if (a.at === b.at) return 0;
+  const left = Date.parse(a.at);
+  const right = Date.parse(b.at);
+  if (Number.isNaN(left)) return Number.isNaN(right) ? a.at.localeCompare(b.at) : 1;
+  return Number.isNaN(right) ? -1 : left - right;
 }
 
 function canonicalValue(value: unknown): string {
@@ -68,7 +77,7 @@ function canonicalValue(value: unknown): string {
  * ({ id?, text, at?, replyTo?, revisedCard?, revision? }), deduplicated by `id` or canonical value across revisions
  * so card-changing revisions that omit prior replies never drop new replies.
  */
-export function plainConversation(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[] = []): ConversationLine[] {
+export function plainConversation(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[] = [], stableReplyKeys = false): ConversationLine[] {
   const agent = entry.source?.label ?? "";
   const byRevision = new Map<string, HomeFeedEntry>();
   for (const candidate of [...revisions, entry]) {
@@ -110,6 +119,7 @@ export function plainConversation(entry: HomeFeedEntry, revisions: readonly Home
       const item = reply as Record<string, unknown>;
       if (typeof item.text !== "string") continue;
       const explicitId = typeof item.id === "string" && item.id.trim() ? item.id.trim() : undefined;
+      let legacyKey: string | undefined;
       if (explicitId) {
         if (seenReplyIds.has(explicitId)) continue;
         seenReplyIds.add(explicitId);
@@ -119,9 +129,10 @@ export function plainConversation(entry: HomeFeedEntry, revisions: readonly Home
         revCounts.set(canon, occ);
         if (occ <= (seenCanonicalCounts.get(canon) ?? 0)) continue;
         seenCanonicalCounts.set(canon, occ);
+        if (stableReplyKeys) legacyKey = `legacy:${occ}:${canon}`;
       }
 
-      const key = explicitId ? `agent:${explicitId}` : `agent:${agentSeq++}`;
+      const key = explicitId ? `agent:${explicitId}` : legacyKey ?? `agent:${agentSeq++}`;
       const at = typeof item.at === "string" ? item.at : revision.state.card.createdAt;
       const replyTo = typeof item.replyTo === "string" && item.replyTo.trim() ? `me:${item.replyTo.trim()}` : undefined;
       if (replyTo) revHasLinkedReply = true;
@@ -150,7 +161,32 @@ export function plainConversation(entry: HomeFeedEntry, revisions: readonly Home
       });
     }
   }
-  return lines.sort((a, b) => a.at.localeCompare(b.at));
+  return lines.sort(compareConversationTime);
+}
+
+function mergeConversation(earlier: readonly ConversationLine[], own: readonly ConversationLine[]) {
+  if (!earlier.length) return own;
+  const keys = new Set(earlier.map((line) => line.key));
+  return [...earlier, ...own.filter((line) => !keys.has(line.key) && keys.add(line.key))].sort(compareConversationTime);
+}
+
+/** This issuance's messages, minus inline replies already published on a previous issuance. */
+export function currentConversation(entry: HomeFeedEntry) {
+  const lines = plainConversation(entry, [], true);
+  const copies = entry.copiedInlineReplyKeys;
+  if (!copies) return lines;
+  const keys = new Set(copies);
+  return lines.filter((line) => !keys.has(line.key));
+}
+
+/** Keep the existing dividers and revision cues when the same messages were already visible in the same order. */
+export function livePlainConversation(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[], carry: boolean) {
+  const baseline = plainConversation(entry, revisions);
+  if (!carry || !entry.earlierConversation) return baseline;
+  const lines = mergeConversation(entry.earlierConversation, currentConversation(entry));
+  const messages = baseline.filter((line) => !line.divider);
+  return messages.length === lines.length && messages.every((line, i) => line.mine === lines[i]!.mine && line.who === lines[i]!.who
+    && (line.key === lines[i]!.key || lines[i]!.key.startsWith("legacy:")) && line.text === lines[i]!.text && line.at === lines[i]!.at) ? baseline : lines;
 }
 
 /** How long a comment may go unconfirmed before it says so and offers "Send again". Agents acknowledge 8–56 s after
@@ -425,7 +461,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
                 {word && below > 0 && <span aria-hidden>·</span>}
                 {below > 0 && <button type="button" onClick={() => setThread(line.key)} className="min-h-6 font-medium text-foreground underline decoration-border underline-offset-2">{belowLabel(below)}</button>}
               </p>}
-            {line.note && <p className="mt-1 text-right text-xs text-muted-foreground">{line.note}</p>}
+            {line.delivery && <p className="mt-1 text-right text-xs text-muted-foreground">{line.delivery.map((detail) => <span key={detail} className="block">{detail}</span>)}</p>}
             {canResend && <button type="button" onClick={() => resend(line)} disabled={disabled}
               className="mt-1 inline-flex min-h-11 items-center gap-2 rounded-full border border-border px-3.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:min-h-10 fine:hover:bg-muted">Send again</button>}
           </li>;

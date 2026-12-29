@@ -15,6 +15,7 @@ import type { PreparedRecipient, SamState, SitrepMessageDelivery, SitrepOwnerDat
 import type { OwnerAction } from "./ownerActions";
 import type { FeedRuleRecord } from "./feedRules";
 import type { FeedCardRatingPayloadData } from "./cardRating";
+import type { ConversationLine } from "./CardConversation";
 
 export interface HomeFeedViewEvent {
   sequence: number;
@@ -66,6 +67,10 @@ export interface HomeFeedEntry {
    * revision to the one it follows, including revisions that never loaded as entries.
    */
   earlierRevisions?: FeedCard[];
+  /** Display only, on the newest live issuance; an empty array starts a new conversation. */
+  earlierConversation?: ConversationLine[];
+  /** Inline replies on the live issuance that first appeared on an earlier publication. */
+  copiedInlineReplyKeys?: string[];
 }
 
 export interface HomeFeedSnapshot {
