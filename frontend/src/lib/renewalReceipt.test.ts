@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { clearPersistedSession, saveRenewalReceipt } from "@tinyboilerplate/client";
 import type { PersistedSessionData } from "@tinycloud/web-sdk";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { installLocalStorage } from "@/test/localStorage";
 import { renewalRestoreFor, verifiedRenewalLease } from "./renewalReceipt";
 import { OTHER_RENEWER, fixture, iso, originalEnd } from "./renewalReceipt.fixture";
 
@@ -55,17 +56,20 @@ describe("a stored renewal receipt", () => {
 });
 
 describe("restoring through the lease", () => {
+  let restoreStorage: () => void;
+
   beforeEach(() => {
     const values = new Map<string, string>();
-    globalThis.localStorage = {
+    restoreStorage = installLocalStorage({
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => void values.set(key, value),
       removeItem: (key: string) => void values.delete(key),
       clear: () => values.clear(),
       key: () => null,
       get length() { return values.size; },
-    } as Storage;
+    } as Storage);
   });
+  afterEach(() => restoreStorage());
 
   function storage(status: "loaded" | "renewal-candidate" | "missing", record: PersistedSessionData, active?: string) {
     return {

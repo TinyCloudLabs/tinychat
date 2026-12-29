@@ -26,6 +26,7 @@ import {
   onDeviceSttStore,
 } from "@/lib/voiceNotes/onDeviceSttStore";
 import { installDom } from "@/test/dom";
+import { installLocalStorage } from "@/test/localStorage";
 import { setCaptureSettingsOpen } from "./final/desktop/openCaptureSettings";
 import { __resetLocalModelOfferDismissedForTests } from "./localModelOffer";
 import { LocalModelOfferPill } from "./LocalModelOfferPill";
@@ -74,7 +75,7 @@ const WEB_LOCAL_CAPS: CaptureCapabilities = {
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 let restoreDom: (() => void) | null = null;
-let previousStorage: PropertyDescriptor | undefined;
+let restoreStorage: (() => void) | undefined;
 
 const settle = (ms = 25) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
 
@@ -98,8 +99,7 @@ async function mount(
 
 beforeEach(() => {
   restoreDom = installDom();
-  previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: window.localStorage });
+  restoreStorage = installLocalStorage(window.localStorage);
   window.localStorage.clear();
   __resetLocalModelOfferDismissedForTests();
   __resetOnDeviceSttStoreForTests();
@@ -117,20 +117,27 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (root) await act(async () => root!.unmount());
-  root = null;
-  host?.remove();
-  host = null;
-  registerDesktopCaptureExtras(null);
-  setCaptureSettingsOpen(false);
-  __resetOnDeviceSttStoreForTests();
-  __resetCaptureEngineForTests();
-  __resetDesktopUpdateForTests();
-  __resetPwaForTests();
-  __resetLocalModelOfferDismissedForTests();
-  if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
-  restoreDom?.();
-  restoreDom = null;
+  try {
+    if (root) await act(async () => root!.unmount());
+    host?.remove();
+    registerDesktopCaptureExtras(null);
+    setCaptureSettingsOpen(false);
+    __resetOnDeviceSttStoreForTests();
+    __resetCaptureEngineForTests();
+    __resetDesktopUpdateForTests();
+    __resetPwaForTests();
+    __resetLocalModelOfferDismissedForTests();
+  } finally {
+    root = null;
+    host = null;
+    try {
+      restoreStorage?.();
+    } finally {
+      restoreStorage = undefined;
+      restoreDom?.();
+      restoreDom = null;
+    }
+  }
 });
 
 describe("LocalModelOfferPill on desktop (tauri)", () => {
