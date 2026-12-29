@@ -1,6 +1,7 @@
 // TrustBot's read grants (TC-3792): only a grant the owner signed to TrustBot's own read identity, read-only and
 // short-lived, turns reading on, and every read checks it again.
 import { describe, expect, test } from "bun:test";
+import { createCipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { APP_ID } from "@tinyboilerplate/core";
 import { makePkhSpaceId } from "@tinycloud/sdk-core";
@@ -95,7 +96,7 @@ describe("turning meetings on", () => {
     const { grants, store } = setup();
     expect(await invalid(grants.enable(address, "meetings", await grant({ audience: OTHER_DID })))).toBe("wrong_delegatee");
     expect(store.values.size).toBe(0);
-    expect(await refusal(grants.access(address, "meetings"))).toBe("none");
+    expect(await refusal(grants.access(address, "meetings"))).toBe("off");
   });
 
   test("refuses a grant with a write, a decrypt, a wider path or a missing resource", async () => {
@@ -126,6 +127,22 @@ describe("turning meetings on", () => {
 });
 
 describe("each read", () => {
+  test("reads an enabled area stored without optional settings fields", async () => {
+    const { grants, store, activated } = setup();
+    const envelope = await grant();
+    const status = await grants.enable(address, "meetings", envelope);
+    const key = grants.recordKey(address);
+    const nonce = randomBytes(12);
+    const seal = new Uint8Array(32).fill(7);
+    const cipher = createCipheriv("aes-256-gcm", Buffer.from(hkdfSync("sha256", seal, Buffer.alloc(0), "tinychat.trustbot-reads.grants/v1", 32)), nonce);
+    cipher.setAAD(Buffer.from(key));
+    const record = JSON.stringify({ v: 1, areas: ["meetings"], cid: status.grantCid, expiresAt: status.expiresAt, ...envelope });
+    store.values.set(key, Buffer.concat([nonce, cipher.update(record), cipher.final(), cipher.getAuthTag()]).toString("base64"));
+
+    expect((await grants.status(address)).areas.meetings).toBe("on");
+    expect(await grants.access(address, "meetings")).toEqual({ access: activated[0]!.cid });
+  });
+
   test("is refused once the grant has expired, and the area shows as ended", async () => {
     const { grants, advance } = setup();
     await grants.enable(address, "meetings", await grant({ days: 2 }));

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { clearPersistedSession, loadRenewalReceipt, saveRenewalReceipt, verifyRenewedSession } from "@tinyboilerplate/client";
+import { installLocalStorage } from "@/test/localStorage";
 import { restorePersistedSession } from "./sessionRestore";
 
 // TC-4416: `/api/auth/verify-renewal` answers 401 `account_erased` for a grant signed at or prior to an erase and 401
@@ -47,21 +48,27 @@ function appDeps(calls: string[]) {
 }
 
 describe("a renewal the backend refuses because of the account erase", () => {
+  let restoreStorage: () => void;
+
   beforeEach(() => {
     const values = new Map<string, string>();
-    globalThis.localStorage = {
+    restoreStorage = installLocalStorage({
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => void values.set(key, value),
       removeItem: (key: string) => void values.delete(key),
       clear: () => values.clear(),
       key: () => null,
       get length() { return values.size; },
-    } as Storage;
+    } as Storage);
     saveRenewalReceipt(address, { receipt: "saved" });
   });
   afterEach(() => {
     globalThis.fetch = realFetch;
-    clearPersistedSession(address);
+    try {
+      clearPersistedSession(address);
+    } finally {
+      restoreStorage();
+    }
   });
 
   for (const code of ["account_erased", "lease_too_long"]) {

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
-import { awaitingConfirmation, CardConversation, chatItems, COMMENT_MAX_LENGTH, plainConversation, type ConversationLine } from "./CardConversation";
+import { awaitingConfirmation, CardConversation, chatItems, COMMENT_MAX_LENGTH, livePlainConversation, plainConversation, type ConversationLine } from "./CardConversation";
 import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 
@@ -87,6 +87,25 @@ const makeRev = (
   ...(extra.acks ? { responseHandling: extra.acks } : {}),
   view: { sourceId: "helper", cardId: "card-1", revision, issuanceId: `iss-${revision}` },
 } as unknown as HomeFeedEntry);
+
+test("conversation orders offsets by instant, keeping ties, undated fallback and raw timestamps", () => {
+  const utc = { text: "UTC reply", at: "2026-11-01T10:01:00Z" };
+  const undated = { text: "Undated reply" };
+  const negative = { text: "Same instant with a negative offset", at: "2026-11-01T05:01:00-05:00" };
+  const positive = { text: "Earlier reply with milliseconds", at: "2026-11-01T19:00:30.200+09:00" };
+  const invalid = { text: "Reply with a malformed date", at: "2026-11-01T15:not-a-time" };
+  const entry = makeRev(1, "Original body", [utc, invalid, undated, negative, positive]);
+  expect(plainConversation(entry).map(({ text, at }) => ({ text, at }))).toEqual([
+    positive, utc, { ...undated, at: entry.state.card.createdAt }, negative, invalid,
+  ]);
+});
+
+test("a plain rewrite interleaves an offset reply with earlier conversation by instant", () => {
+  const entry = makeRev(2, "Rewritten body", [{ id: "offset", text: "An earlier reply included on the rewrite", at: "2026-11-01T19:00:30+09:00" }]);
+  entry.earlierConversation = [mine("A carried comment", "2026-11-01T10:01:00.000Z")];
+  expect(livePlainConversation(entry, [], true).map((line) => line.text))
+    .toEqual(["An earlier reply included on the rewrite", "A carried comment"]);
+});
 
 test("plainConversation deduplicates across content-changing revisions omitting prior replies and preserves revisedCard + dividers", () => {
   const rev1 = makeRev(

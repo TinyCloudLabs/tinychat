@@ -17,7 +17,10 @@ const APPROVAL_URL = "https://openkey.so/a/req_abc12345#frag-token-xyz";
 const SECRET_VALUE = "cmk-super-secret-value-!@#$%^&*()-_+=\\\"'\\n\tXYZ987654321";
 const SECRET_SHA256 = createHash("sha256").update(SECRET_VALUE, "utf8").digest("hex");
 const SECRET_PREFIX_8 = SECRET_SHA256.slice(0, 8);
-const SECRET_PREFIX_9 = SECRET_SHA256.slice(0, 9);
+const CHECK_TOKEN = "synthetic-run-token";
+const CHECK_SHA = "1".repeat(40);
+const ARMOR = /-----BEGIN AGE ENCRYPTED FILE-----\n[\s\S]+?\n-----END AGE ENCRYPTED FILE-----\n/g;
+const statuses = (text: string) => text.replace(ARMOR, "");
 
 const tempDirs: string[] = [];
 
@@ -35,13 +38,14 @@ afterEach(() => {
 
 interface FakeCliConfig {
   approvalUrl?: string;
-  loginMode?: "ok" | "pending_then_ok" | "ok_with_decrypt" | "declined" | "expired" | "refused" | "bad_url" | "hang";
+  loginMode?: "ok" | "pending_then_ok" | "wide_scope" | "missing_decrypt" | "declined" | "expired" | "refused" | "bad_url" | "hang" | "no_link";
   whoamiMode?: "ok" | "exit_nonzero" | "garbage_json" | "missing_owner";
   whoamiOwnerDid?: string;
   whoamiAuthenticated?: boolean;
   exists?: boolean;
   storedValue?: string;
   putFails?: boolean;
+  readFails?: boolean;
   hangPidFile?: string;
 }
 
@@ -52,6 +56,7 @@ interface RecordedCall {
   tcHome: string | undefined;
   hasPrivateKey: boolean;
   hasSecretEnv: boolean;
+  hasCheckToken: boolean;
   manifest?: Record<string, unknown>;
 }
 
@@ -77,6 +82,7 @@ function createFakeNpx(dir: string, config: FakeCliConfig = {}): { binDir: strin
       exists: config.exists ?? false,
       storedValue: config.storedValue ?? SECRET_VALUE,
       putFails: config.putFails ?? false,
+      readFails: config.readFails ?? false,
       hangPidFile: config.hangPidFile ?? null,
       stateDir,
     }),
@@ -122,6 +128,7 @@ fs.appendFileSync(
     tcHome: process.env.TC_HOME,
     hasPrivateKey: Object.prototype.hasOwnProperty.call(process.env, "TC_PRIVATE_KEY"),
     hasSecretEnv: Object.prototype.hasOwnProperty.call(process.env, "CONNECTOR_CREDENTIAL_MASTER"),
+    hasCheckToken: Object.values(process.env).includes(${JSON.stringify(CHECK_TOKEN)}),
     manifest,
   }) + "\\n",
 );
@@ -154,7 +161,9 @@ if (cmd[0] === "auth" && cmd[1] === "login") {
     return;
   }
 
-  process.stderr.write(\`Approve this request in OpenKey (open the complete link):\\n\${cfg.approvalUrl}\\nThe link is valid until 2099-01-01T00:00:00.000Z.\\n\`);
+  if (cfg.loginMode !== "no_link") {
+    process.stderr.write(\`Approve this request in OpenKey (open the complete link):\\n\${cfg.approvalUrl}\\nThe link is valid until 2099-01-01T00:00:00.000Z.\\n\`);
+  }
 
   if (cfg.loginMode === "hang") {
     // Spawn a grandchild process in the same process group to prove process-group kill reaches descendants.
@@ -188,18 +197,19 @@ if (cmd[0] === "auth" && cmd[1] === "login") {
     process.exit(0);
   }
 
+  const owner = argv[argv.indexOf("--owner") + 1];
+  const space = \`tinycloud:\${owner.slice(4).toLowerCase()}:secrets\`;
   const permissions = [
-    { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/CONNECTOR_CREDENTIAL_MASTER", actions: ["tinycloud.kv/get", "tinycloud.kv/put"] },
-    { service: "tinycloud.capabilities", space: "secrets", path: "", actions: ["tinycloud.capabilities/read"] },
+    { service: "tinycloud.kv", space, path: "vault/secrets/CONNECTOR_CREDENTIAL_MASTER", actions: ["tinycloud.kv/get"] },
+    { service: "tinycloud.kv", space, path: "vault/secrets/CONNECTOR_CREDENTIAL_MASTER", actions: ["tinycloud.kv/put"] },
+    { service: "tinycloud.capabilities", space, path: "", actions: ["tinycloud.capabilities/read"] },
   ];
-  if (cfg.loginMode === "ok_with_decrypt") {
-    permissions.push({
-      service: "tinycloud.encryption",
-      space: "encryption",
-      path: \`urn:tinycloud:encryption:\${cfg.whoamiOwnerDid}:default\`,
-      actions: ["tinycloud.encryption/decrypt"],
-    });
-  }
+  permissions.push({
+    service: "tinycloud.encryption",
+    space: "encryption",
+    path: \`urn:tinycloud:encryption:\${owner}:default\${cfg.loginMode === "wide_scope" ? "" : "/secrets/connector_credential_master"}\`,
+    actions: ["tinycloud.encryption/key.create", ...(cfg.loginMode === "missing_decrypt" ? [] : ["tinycloud.encryption/decrypt"])],
+  });
   process.stdout.write(JSON.stringify({
     authenticated: true,
     ownerDid: cfg.whoamiOwnerDid,
@@ -264,6 +274,7 @@ if (cmd[0] === "secrets" && cmd[1] === "put") {
 }
 
 if (cmd[0] === "secrets" && cmd[1] === "get") {
+  if (cfg.readFails) process.exit(5);
   const storedPath = path.join(cfg.stateDir, "stored-secret");
   const val = fs.existsSync(storedPath) ? fs.readFileSync(storedPath, "utf8") : cfg.storedValue;
   process.stdout.write(val);
@@ -277,6 +288,41 @@ process.exit(2);
   );
   chmodSync(fakeNpx, 0o755);
   return { binDir, logFile, rogueFlagFile };
+}
+
+interface CheckCall {
+  argv: string[];
+  authorized: boolean;
+  hasCheckToken: boolean;
+  body: string;
+}
+
+function recordCheckCalls(sandbox: string, binDir: string, httpStatus: number): string {
+  const path = join(sandbox, "checks.jsonl");
+  const curl = join(binDir, "curl");
+  writeFileSync(curl, `#!/usr/bin/env node
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+const data = argv[argv.indexOf("--data-binary") + 1];
+const body = fs.readFileSync(data.slice(1), "utf8");
+const { output } = JSON.parse(body);
+const invalidOutput = ["title", "summary", "text"].some((key) =>
+  typeof output?.[key] !== "string" || !output[key].trim());
+const status = invalidOutput ? 422 : ${httpStatus};
+fs.appendFileSync(${JSON.stringify(path)}, JSON.stringify({
+  argv,
+  authorized: argv[argv.indexOf("--header") + 1] === "@-" &&
+    fs.readFileSync(0, "utf8") === ${JSON.stringify(`Authorization: Bearer ${CHECK_TOKEN}\n`)},
+  hasCheckToken: Object.values(process.env).includes(${JSON.stringify(CHECK_TOKEN)}),
+  body,
+}) + "\\n");
+process.stdout.write(String(status));
+if (status >= 400) {
+  process.stderr.write("synthetic API failure body\\n");
+  process.exitCode = 22;
+}
+`, { mode: 0o755 });
+  return path;
 }
 
 function readCalls(logFile: string): RecordedCall[] {
@@ -318,9 +364,19 @@ async function waitUntilDead(pid: number, timeoutMs = 2000): Promise<boolean> {
   return !isPidAlive(pid);
 }
 
+function makeRecipient(dir: string): { identity: string; recipient: string } {
+  const identity = join(dir, "recipient.key");
+  const keygen = Bun.spawnSync(["age-keygen", "-o", identity]);
+  if (keygen.exitCode !== 0) throw new Error("could not create fixture recipient");
+  const publicKey = Bun.spawnSync(["age-keygen", "-y", identity]);
+  if (publicKey.exitCode !== 0) throw new Error("could not read fixture public key");
+  return { identity, recipient: publicKey.stdout.toString().trim() };
+}
+
 async function runScript(
   envOverrides: Record<string, string | undefined>,
   fakeConfig?: FakeCliConfig,
+  checkStatus = 201,
 ): Promise<{
   stdout: string;
   stderr: string;
@@ -328,16 +384,26 @@ async function runScript(
   calls: RecordedCall[];
   tmpRoot: string;
   rogueCalled: boolean;
+  identity: string;
+  checkCalls: CheckCall[];
 }> {
   const sandbox = makeTempDir("tc3895-test-");
   const tmpRoot = join(sandbox, "tmp");
   mkdirSync(tmpRoot, { recursive: true });
   const { binDir, logFile, rogueFlagFile } = createFakeNpx(sandbox, fakeConfig);
+  const checkLog = recordCheckCalls(sandbox, binDir, checkStatus);
+  const { identity, recipient } = makeRecipient(sandbox);
 
   const env: Record<string, string> = {
+    HOME: sandbox,
+    AGE_RECIPIENT: recipient,
     PATH: `${binDir}:${process.env.PATH ?? ""}`,
     TMPDIR: tmpRoot,
     GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: CHECK_SHA,
+    GITHUB_RUN_ID: "12345",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_TOKEN: CHECK_TOKEN,
     OWNER_DID,
     CONNECTOR_CREDENTIAL_MASTER: SECRET_VALUE,
     TC_BACKUP_APPROVAL_TIMEOUT_SECONDS: "10",
@@ -366,40 +432,106 @@ async function runScript(
     calls: readCalls(logFile),
     tmpRoot,
     rogueCalled: existsSync(rogueFlagFile),
+    identity,
+    checkCalls: existsSync(checkLog)
+      ? readFileSync(checkLog, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line) as CheckCall)
+      : [],
   };
 }
 
 describe("backup-connector-master.sh", () => {
-  test("writes via stdin only through pinned npx, unsets secret env for children, logs fixed lines + 8-hex prefix, logs out and removes temp dir", async () => {
+  test("files exactly one check with the same ciphertext as the log and no plaintext", async () => {
+    const result = await runScript({}, { loginMode: "pending_then_ok" });
+    expect(result.code).toBe(0);
+    expect(result.checkCalls).toHaveLength(1);
+    const call = result.checkCalls[0]!;
+    expect(call.argv).toContain("https://api.github.com/repos/TinyCloudLabs/tinychat/check-runs");
+    expect(call.body).not.toContain(APPROVAL_URL);
+    expect(call.body).not.toContain(SECRET_VALUE);
+    expect(call.body).not.toContain(CHECK_TOKEN);
+    const armor = result.stdout.match(ARMOR);
+    expect(armor).toHaveLength(1);
+    expect(JSON.parse(call.body)).toEqual({
+      name: "Run data",
+      head_sha: CHECK_SHA,
+      external_id: "12345:1",
+      conclusion: "neutral",
+      output: { title: "Run data", summary: "Run data", text: armor![0] },
+    });
+  });
+
+  test("stops before checking or writing the secret if GitHub does not create the check", async () => {
+    for (const status of [403, 302]) {
+      const result = await runScript({}, {}, status);
+      expect(result.code).toBe(1);
+      expect(result.checkCalls).toHaveLength(1);
+      expect(statuses(result.stdout)).toBe("status=link_delivery_failed\nmatch=no\n");
+      expect(result.stderr).toBe("");
+      expect(result.calls.some((c) => c.argv.includes("secrets"))).toBe(false);
+      expect(result.calls.some((c) => c.argv.includes("logout"))).toBe(true);
+    }
+    const withoutLink = await runScript({}, { loginMode: "no_link" });
+    expect(withoutLink.code).toBe(1);
+    expect(withoutLink.stdout).toBe("status=link_delivery_failed\nmatch=no\n");
+    expect(withoutLink.checkCalls).toEqual([]);
+    expect(withoutLink.calls.some((c) => c.argv.includes("secrets"))).toBe(false);
+  });
+
+  test("sends the check token only through curl's header stdin, not through child environments or argv", async () => {
+    const result = await runScript({});
+    expect(result.code).toBe(0);
+    expect(result.calls.length).toBeGreaterThanOrEqual(6);
+    expect(result.calls.every((call) => !call.hasCheckToken)).toBe(true);
+    expect(result.checkCalls).toHaveLength(1);
+    const call = result.checkCalls[0]!;
+    expect(call.authorized).toBe(true);
+    expect(call.hasCheckToken).toBe(false);
+    expect(call.argv.join(" ")).not.toContain(CHECK_TOKEN);
+    expect(result.stdout + result.stderr).not.toContain(CHECK_TOKEN);
+  });
+
+  test("does not print an approval URL or digest, and never succeeds without readback", async () => {
+    const result = await runScript({});
+    expect(result.stdout + result.stderr).not.toContain(APPROVAL_URL);
+    expect(result.stdout + result.stderr).not.toContain(SECRET_PREFIX_8);
+    expect(result.code).toBe(0);
+    expect(statuses(result.stdout)).toBe("match=yes\n");
+  });
+
+  test("writes exact bytes on stdin through the pinned CLI, then reads them back and cleans up", async () => {
     const result = await runScript({ TC_PRIVATE_KEY: "0xdeadbeef" });
 
     expect(result.code).toBe(0);
     expect(result.stderr).toBe("");
     expect(result.rogueCalled).toBe(false);
-    expect(result.stdout).toBe(
-      `status=approval_required\n${APPROVAL_URL}\nsecret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${SECRET_PREFIX_8} match=unverified\n`,
-    );
+    expect(statuses(result.stdout)).toBe("match=yes\n");
+    const envelopes = result.stdout.match(ARMOR) ?? [];
+    expect(envelopes).toHaveLength(1);
+    const opened = Bun.spawnSync(["age", "--decrypt", "--identity", result.identity], { stdin: Buffer.from(envelopes[0]!) });
+    expect(opened.exitCode).toBe(0);
+    expect(opened.stdout.toString()).toBe(`${APPROVAL_URL}\n`);
 
-    // Value and 9+ hex prefix must never appear in stdout or stderr.
+    // No readable URL, value or digest in either output stream.
     const combined = result.stdout + result.stderr;
     expect(combined).not.toContain(SECRET_VALUE);
-    expect(combined).not.toContain(SECRET_PREFIX_9);
+    expect(combined).not.toContain(SECRET_PREFIX_8);
+    expect(combined).not.toContain(APPROVAL_URL);
     expect(combined).not.toContain(SECRET_SHA256);
 
     // Temp dir created by the script must be removed by the trap.
     expect(readdirSync(result.tmpRoot)).toEqual([]);
 
-    // Always uses pinned @tinycloud/cli@1.8.0 via npx; never forwards TC_PRIVATE_KEY or CONNECTOR_CREDENTIAL_MASTER.
+    // Never forwards TC_PRIVATE_KEY or CONNECTOR_CREDENTIAL_MASTER to the pinned CLI.
     expect(result.calls.length).toBeGreaterThanOrEqual(6);
     for (const call of result.calls) {
-      expect(call.npxPrefix).toEqual(["-y", "-p", "@tinycloud/cli@1.8.0", "tinycloud"]);
+      expect(call.npxPrefix).toEqual(["-y", "-p", "@tinycloud/cli@1.33.6", "tinycloud"]);
       expect(call.hasPrivateKey).toBe(false);
       expect(call.hasSecretEnv).toBe(false);
       expect(call.argv.join(" ")).not.toContain(SECRET_VALUE);
       expect(call.tcHome).toMatch(/tc-backup-cmk\.[^/]+\/tc-home$/);
     }
 
-    // Check auth login flags and exact manifest (no decrypt, no list, single secret name).
+    // Exact KV name and exact encryption key; no list or network-wide decrypt.
     const loginCall = result.calls.find((c) => c.argv.includes("login"));
     expect(loginCall).toBeDefined();
     expect(loginCall!.argv).toContain("--no-popup");
@@ -408,6 +540,7 @@ describe("backup-connector-master.sh", () => {
     expect(loginCall!.argv).toContain("--owner");
     expect(loginCall!.argv[loginCall!.argv.indexOf("--owner") + 1]).toBe(OWNER_DID);
     expect(loginCall!.argv).not.toContain("--paste");
+    expect(loginCall!.argv).toContain("--no-renew");
     expect(loginCall!.manifest).toEqual({
       manifest_version: 1,
       app_id: "xyz.tinycloud.tinychat-connector-master-backup",
@@ -426,6 +559,13 @@ describe("backup-connector-master.sh", () => {
           actions: ["read"],
           skipPrefix: true,
         },
+        {
+          service: "tinycloud.encryption",
+          space: "encryption",
+          path: `urn:tinycloud:encryption:${OWNER_DID}:default/secrets/connector_credential_master`,
+          actions: ["key.create", "decrypt"],
+          skipPrefix: true,
+        },
       ],
     });
 
@@ -435,6 +575,9 @@ describe("backup-connector-master.sh", () => {
     expect(putCall!.argv).toContain("--stdin");
     expect(putCall!.argv).toContain("CONNECTOR_CREDENTIAL_MASTER");
     expect(putCall!.stdin).toBe(SECRET_VALUE);
+    const putIndex = result.calls.indexOf(putCall!);
+    expect(result.calls[putIndex - 1]!.argv).toContain("wait");
+    expect(result.calls[putIndex + 1]!.argv).toContain("--raw");
 
     // Must finish with auth logout.
     const lastCall = result.calls[result.calls.length - 1]!;
@@ -442,63 +585,59 @@ describe("backup-connector-master.sh", () => {
     expect(lastCall.argv).toContain("logout");
   });
 
-  test("masks single-line and multi-line values via ::add-mask:: when GITHUB_ACTIONS=true and preserves exact bytes on stdin", async () => {
-    const single = await runScript({ GITHUB_ACTIONS: "true" });
-    expect(single.code).toBe(0);
-    const singleLines = single.stdout.split("\n");
-    expect(singleLines[0]).toBe(`::add-mask::${SECRET_VALUE}`);
-    expect(singleLines[1]).toBe("status=approval_required");
-    expect(singleLines[2]).toBe(APPROVAL_URL);
-    expect(singleLines[3]).toBe(`secret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${SECRET_PREFIX_8} match=unverified`);
-    expect(readdirSync(single.tmpRoot)).toEqual([]);
-
-    const multiValue = "first-secret-line\n\nsecond-secret-line\nthird-secret-line";
-    const multiSha = createHash("sha256").update(multiValue, "utf8").digest("hex");
-    const multi = await runScript({ GITHUB_ACTIONS: "true", CONNECTOR_CREDENTIAL_MASTER: multiValue });
-    expect(multi.code).toBe(0);
-    const multiLines = multi.stdout.split("\n");
-    expect(multiLines.slice(0, 3)).toEqual([
-      "::add-mask::first-secret-line",
-      "::add-mask::second-secret-line",
-      "::add-mask::third-secret-line",
-    ]);
-    expect(multiLines[3]).toBe("status=approval_required");
-    expect(multiLines[4]).toBe(APPROVAL_URL);
-    expect(multiLines[5]).toBe(`secret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${multiSha.slice(0, 8)} match=unverified`);
-    const putCall = multi.calls.find((c) => c.argv.includes("put"));
-    expect(putCall?.stdin).toBe(multiValue);
-    expect(readdirSync(multi.tmpRoot)).toEqual([]);
+  test("preserves multiline bytes and emits no value, including in workflow commands", async () => {
+    const value = "first-secret-line\n\nsecond-secret-line\nthird-secret-line\n";
+    const result = await runScript({ GITHUB_ACTIONS: "true", CONNECTOR_CREDENTIAL_MASTER: value });
+    expect(result.code).toBe(0);
+    expect(statuses(result.stdout)).toBe("match=yes\n");
+    for (const line of value.split("\n").filter(Boolean)) {
+      expect(result.stdout + result.stderr).not.toContain(line);
+    }
+    expect(result.calls.find((c) => c.argv.includes("put"))?.stdin).toBe(value);
+    expect(readdirSync(result.tmpRoot)).toEqual([]);
   });
 
   test("resumes when auth login exits 8 while pending without duplicating the approval link", async () => {
     const result = await runScript({}, { loginMode: "pending_then_ok" });
     expect(result.code).toBe(0);
-    expect(result.stdout).toBe(
-      `status=approval_required\n${APPROVAL_URL}\nsecret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${SECRET_PREFIX_8} match=unverified\n`,
-    );
+    expect(statuses(result.stdout)).toBe("match=yes\n");
+    expect(result.stdout.match(ARMOR)).toHaveLength(1);
     const loginCalls = result.calls.filter((c) => c.argv.includes("login"));
     expect(loginCalls.length).toBe(2);
     expect(readdirSync(result.tmpRoot)).toEqual([]);
   });
 
-  test("verifies read-back via secrets get --raw when decrypt permission is granted", async () => {
-    const ok = await runScript({}, { loginMode: "ok_with_decrypt" });
-    expect(ok.code).toBe(0);
-    expect(ok.stdout).toContain(`secret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${SECRET_PREFIX_8} match=yes\n`);
-    expect(ok.stdout + ok.stderr).not.toContain(SECRET_VALUE);
-    expect(ok.stdout + ok.stderr).not.toContain(SECRET_PREFIX_9);
+  test("rejects broader or insufficient authority before writing", async () => {
+    for (const loginMode of ["wide_scope", "missing_decrypt"] as const) {
+      const result = await runScript({}, { loginMode });
+      expect(result.code).toBe(1);
+      expect(statuses(result.stdout)).toBe("status=permission_scope_refused\nmatch=no\n");
+      expect(result.calls.some((c) => c.argv.includes("put"))).toBe(false);
+    }
+  });
 
-    const mismatch = await runScript({}, { loginMode: "ok_with_decrypt", exists: true, storedValue: "different-secret" });
-    expect(mismatch.code).toBe(1);
-    expect(mismatch.stdout).toContain(`secret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${SECRET_PREFIX_8} match=no\n`);
-    expect(mismatch.calls.some((c) => c.argv.includes("put"))).toBe(false);
+  test("an unreadable copy cannot report a match, even after a successful write", async () => {
+    const result = await runScript({}, { readFails: true });
+    expect(result.code).toBe(1);
+    expect(statuses(result.stdout)).toBe("match=no\n");
+    expect(result.calls.some((c) => c.argv.includes("put"))).toBe(true);
+    expect(result.calls.some((c) => c.argv.includes("--raw"))).toBe(true);
+  });
+
+  test("rejects a missing or invalid recipient before requesting approval", async () => {
+    for (const recipient of ["", "not-an-age-key", `age1${"a".repeat(58)}`]) {
+      const result = await runScript({ AGE_RECIPIENT: recipient });
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("status=recipient_invalid\nmatch=no\n");
+      expect(result.calls).toEqual([]);
+    }
   });
 
   test("refuses a non-main ref before invoking tinycloud", async () => {
     for (const ref of ["refs/heads/feat/other", "refs/pull/123/merge", ""]) {
       const result = await runScript({ GITHUB_REF: ref });
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe("ref=refused\n");
+      expect(result.stdout).toBe("ref=refused\nmatch=no\n");
       expect(result.stderr).toBe("");
       expect(result.calls).toEqual([]);
       expect(readdirSync(result.tmpRoot)).toEqual([]);
@@ -509,20 +648,20 @@ describe("backup-connector-master.sh", () => {
     for (const badOwner of ["", "did:key:z123", "0xabcdef0123456789abcdef0123456789abcdef01", "did:pkh:eip155:1:0x1234"]) {
       const result = await runScript({ OWNER_DID: badOwner });
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe("owner_did=invalid\n");
+      expect(result.stdout).toBe("owner_did=invalid\nmatch=no\n");
       expect(result.calls).toEqual([]);
     }
 
     const missingSecret = await runScript({ CONNECTOR_CREDENTIAL_MASTER: "" });
     expect(missingSecret.code).toBe(1);
-    expect(missingSecret.stdout).toBe("secret=CONNECTOR_CREDENTIAL_MASTER value=missing\n");
+    expect(missingSecret.stdout).toBe("secret=CONNECTOR_CREDENTIAL_MASTER value=missing\nmatch=no\n");
     expect(missingSecret.calls).toEqual([]);
   });
 
   test("refuses wrong owner, same address on a different chain id, missing ownerDid, garbage JSON and non-zero whoami", async () => {
     const wrongOwner = await runScript({}, { whoamiOwnerDid: WRONG_OWNER_DID });
     expect(wrongOwner.code).toBe(1);
-    expect(wrongOwner.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=owner_mismatch\n`);
+    expect(statuses(wrongOwner.stdout)).toBe("status=owner_mismatch\nmatch=no\n");
     expect(wrongOwner.stdout + wrongOwner.stderr).not.toContain(SECRET_VALUE);
     expect(wrongOwner.stdout + wrongOwner.stderr).not.toContain(WRONG_OWNER_DID);
     expect(wrongOwner.calls.some((c) => c.argv.includes("put"))).toBe(false);
@@ -531,53 +670,49 @@ describe("backup-connector-master.sh", () => {
 
     const wrongChain = await runScript({}, { whoamiOwnerDid: OWNER_DID_OTHER_CHAIN });
     expect(wrongChain.code).toBe(1);
-    expect(wrongChain.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=owner_mismatch\n`);
+    expect(statuses(wrongChain.stdout)).toBe("status=owner_mismatch\nmatch=no\n");
     expect(wrongChain.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(wrongChain.calls.some((c) => c.argv.includes("logout"))).toBe(true);
     expect(readdirSync(wrongChain.tmpRoot)).toEqual([]);
 
     const missingOwner = await runScript({}, { whoamiMode: "missing_owner" });
     expect(missingOwner.code).toBe(1);
-    expect(missingOwner.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=owner_mismatch\n`);
+    expect(statuses(missingOwner.stdout)).toBe("status=owner_mismatch\nmatch=no\n");
     expect(missingOwner.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(missingOwner.calls.some((c) => c.argv.includes("logout"))).toBe(true);
     expect(readdirSync(missingOwner.tmpRoot)).toEqual([]);
 
     const garbage = await runScript({}, { whoamiMode: "garbage_json" });
     expect(garbage.code).toBe(1);
-    expect(garbage.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=owner_mismatch\n`);
+    expect(statuses(garbage.stdout)).toBe("status=owner_mismatch\nmatch=no\n");
     expect(garbage.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(garbage.calls.some((c) => c.argv.includes("logout"))).toBe(true);
     expect(readdirSync(garbage.tmpRoot)).toEqual([]);
 
     const nonZero = await runScript({}, { whoamiMode: "exit_nonzero" });
     expect(nonZero.code).toBe(1);
-    expect(nonZero.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=owner_check_failed\n`);
+    expect(statuses(nonZero.stdout)).toBe("status=owner_check_failed\nmatch=no\n");
     expect(nonZero.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(nonZero.calls.some((c) => c.argv.includes("logout"))).toBe(true);
     expect(readdirSync(nonZero.tmpRoot)).toEqual([]);
   });
 
   test("refuses to overwrite an existing secret (add-only) and never calls secrets put", async () => {
-    const result = await runScript({}, { exists: true });
+    const result = await runScript({}, { exists: true, storedValue: "different-fixture" });
     expect(result.code).toBe(1);
-    expect(result.stdout).toBe(
-      `status=approval_required\n${APPROVAL_URL}\nstatus=already_present\nsecret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${SECRET_PREFIX_8} match=unverified\n`,
-    );
+    expect(statuses(result.stdout)).toBe("status=already_present\nmatch=no\n");
     expect(result.stderr).toBe("");
     expect(result.stdout + result.stderr).not.toContain(SECRET_VALUE);
-    expect(result.stdout + result.stderr).not.toContain(SECRET_PREFIX_9);
+    expect(result.stdout + result.stderr).not.toContain(SECRET_PREFIX_8);
     expect(result.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(result.calls.some((c) => c.argv.includes("logout"))).toBe(true);
     expect(readdirSync(result.tmpRoot)).toEqual([]);
   });
 
   test("exits 0 when existing secret is already present and matches under decrypt-enabled read-back", async () => {
-    const result = await runScript({}, { loginMode: "ok_with_decrypt", exists: true, storedValue: SECRET_VALUE });
+    const result = await runScript({}, { exists: true, storedValue: SECRET_VALUE });
     expect(result.code).toBe(0);
-    expect(result.stdout).toBe(
-      `status=approval_required\n${APPROVAL_URL}\nstatus=already_present\nsecret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=${SECRET_PREFIX_8} match=yes\n`,
-    );
+    expect(statuses(result.stdout)).toBe("status=already_present\nmatch=yes\n");
     expect(result.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(readdirSync(result.tmpRoot)).toEqual([]);
   });
@@ -585,7 +720,7 @@ describe("backup-connector-master.sh", () => {
   test("refuses non-OpenKey approval links, runs auth logout unconditionally and removes temp dir on failure", async () => {
     const result = await runScript({}, { loginMode: "bad_url" });
     expect(result.code).toBe(1);
-    expect(result.stdout).toBe("status=approval_link_refused\n");
+    expect(result.stdout).toBe("status=approval_link_refused\nmatch=no\n");
     expect(result.stdout).not.toContain("evil.example");
     expect(result.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(result.calls.some((c) => c.argv.includes("logout"))).toBe(true);
@@ -595,7 +730,7 @@ describe("backup-connector-master.sh", () => {
   test("refuses when any requested permission is declined and never calls secrets put", async () => {
     const result = await runScript({}, { loginMode: "declined" });
     expect(result.code).toBe(1);
-    expect(result.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=permission_declined\n`);
+    expect(statuses(result.stdout)).toBe("status=permission_declined\nmatch=no\n");
     expect(result.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(result.calls.some((c) => c.argv.includes("logout"))).toBe(true);
     expect(readdirSync(result.tmpRoot)).toEqual([]);
@@ -609,7 +744,7 @@ describe("backup-connector-master.sh", () => {
       { loginMode: "hang", hangPidFile },
     );
     expect(result.code).toBe(1);
-    expect(result.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=approval_timeout\n`);
+    expect(statuses(result.stdout)).toBe("status=approval_timeout\nmatch=no\n");
     expect(result.stderr).toBe("");
     expect(result.calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(result.calls.some((c) => c.argv.includes("logout"))).toBe(true);
@@ -631,8 +766,9 @@ describe("backup-connector-master.sh", () => {
     mkdirSync(restrictedBin, { recursive: true });
     mkdirSync(tmpRoot, { recursive: true });
     const { binDir, logFile } = createFakeNpx(sandbox);
+    const { recipient } = makeRecipient(sandbox);
 
-    for (const tool of ["bash", "node", "sha256sum", "awk", "mktemp", "chmod", "mkdir", "rm", "date", "sleep", "tr", "timeout", "env"]) {
+    for (const tool of ["age", "bash", "node", "sha256sum", "awk", "mktemp", "chmod", "mkdir", "rm", "date", "sleep", "tr", "timeout", "env"]) {
       const resolved = Bun.which(tool);
       if (resolved) symlinkSync(resolved, join(restrictedBin, tool));
     }
@@ -640,6 +776,8 @@ describe("backup-connector-master.sh", () => {
     const proc = Bun.spawn(["bash", SCRIPT], {
       env: {
         PATH: `${binDir}:${restrictedBin}`,
+        HOME: sandbox,
+        AGE_RECIPIENT: recipient,
         TMPDIR: tmpRoot,
         GITHUB_REF: "refs/heads/main",
         OWNER_DID,
@@ -655,7 +793,7 @@ describe("backup-connector-master.sh", () => {
     ]);
     const calls = readCalls(logFile);
     expect(code).toBe(1);
-    expect(stdout).toBe("status=setsid_missing\n");
+    expect(stdout).toBe("status=setsid_missing\nmatch=no\n");
     expect(stderr).toBe("");
     expect(calls.some((c) => c.argv.includes("put"))).toBe(false);
     expect(calls.some((c) => c.argv.includes("logout"))).toBe(true);
@@ -665,7 +803,7 @@ describe("backup-connector-master.sh", () => {
   test("logs fixed error, logs out and removes temp dir when secrets put fails", async () => {
     const result = await runScript({}, { putFails: true });
     expect(result.code).toBe(1);
-    expect(result.stdout).toBe(`status=approval_required\n${APPROVAL_URL}\nstatus=write_failed\n`);
+    expect(statuses(result.stdout)).toBe("status=write_failed\nmatch=no\n");
     expect(result.stderr).toBe("");
     expect(result.stdout + result.stderr).not.toContain(SECRET_VALUE);
     expect(result.calls.some((c) => c.argv.includes("logout"))).toBe(true);
@@ -687,6 +825,7 @@ describe("backup-connector-master.yml workflow structure", () => {
 
     // workflow_dispatch only.
     expect(Object.keys(doc.on)).toEqual(["workflow_dispatch"]);
+    expect(doc.on.workflow_dispatch.inputs.age_recipient).toMatchObject({ type: "string", required: true });
 
     // Minimal permissions and concurrency group.
     expect(doc.permissions).toEqual({ contents: "read" });
@@ -699,8 +838,8 @@ describe("backup-connector-master.yml workflow structure", () => {
     const job = doc.jobs.backup;
     expect(job.if).toBe("github.ref == 'refs/heads/main'");
     expect(job.environment).toEqual({ name: "production-api" });
-    expect(job["timeout-minutes"]).toBeGreaterThanOrEqual(15);
-    expect(job["timeout-minutes"]).toBeLessThanOrEqual(30);
+    expect(job["timeout-minutes"]).toBe(210);
+    expect(job.permissions).toEqual({ contents: "read", checks: "write" });
 
     // Main-ref guard step runs BEFORE checkout.
     const steps = job.steps as Array<Record<string, any>>;
@@ -736,6 +875,9 @@ describe("backup-connector-master.yml workflow structure", () => {
       "${{ secrets.CONNECTOR_CREDENTIAL_MASTER }}",
     );
     expect(stepsReferencingSecret[0]!.env?.OWNER_DID).toBe("${{ vars.TC_BACKUP_OWNER_DID }}");
+    expect(stepsReferencingSecret[0]!.env?.AGE_RECIPIENT).toBe("${{ inputs.age_recipient }}");
+    expect(steps.filter((s) => s.env?.GITHUB_TOKEN)).toEqual(stepsReferencingSecret);
+    expect(stepsReferencingSecret[0]!.env?.GITHUB_TOKEN).toBe("${{ github.token }}");
 
     // No artifact uploads and no shell tracing (ignoring comments).
     expect(raw).not.toMatch(/upload-artifact/i);

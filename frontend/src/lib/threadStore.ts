@@ -86,8 +86,8 @@ const SCHEMA: string[] = [
   )`,
   // Compaction checkpoints (spec §C.7): append-only per-thread LLM summaries.
   // The latest row per thread (by created_at, tie-break id) is the active
-  // checkpoint. APPEND-ONLY — never UPSERT/UPDATE/DELETE (the memory-loss
-  // incident lesson). No CREATE INDEX (authorizer denies it); the reader
+  // checkpoint. Append-only until the user deletes its thread.
+  // No CREATE INDEX (authorizer denies it); the reader
   // selects by thread_id and picks the latest in JS.
   `CREATE TABLE IF NOT EXISTS compactions (
     id TEXT PRIMARY KEY,
@@ -994,7 +994,7 @@ export async function clearMemory(tcw: TinyCloudWeb): Promise<void> {
 // Writes are INSERT-only (§F.2). The reader selects every row for a thread and
 // picks the latest by created_at (tie-break id) in JS — never relying on SQL
 // ORDER BY semantics. A tiny per-thread in-memory cache short-circuits the
-// extra SELECT on the hot request path; it is invalidated on append. No
+// extra SELECT on the hot request path; it is updated on append. No
 // localStorage tier this milestone (§H.4).
 
 const compactionCache = new Map<string, CompactionCheckpoint | null>();
@@ -1015,7 +1015,7 @@ export function latestCompaction(rows: CompactionCheckpoint[]): CompactionCheckp
   return best;
 }
 
-/** Append a compaction checkpoint (INSERT-only). Invalidates the per-thread cache. */
+/** Return the checkpoint for this turn; save it only if the thread still exists. */
 export async function appendCompaction(
   tcw: TinyCloudWeb,
   threadId: string,
@@ -1026,7 +1026,7 @@ export async function appendCompaction(
   const local = localStores.get(tcw);
   if (local) {
     const cp = { id: crypto.randomUUID(), threadId, coversThroughMessageId, summary, createdAt: new Date().toISOString() };
-    local.compactions.set(threadId, cp);
+    if (local.threads.has(threadId)) local.compactions.set(threadId, cp);
     return cp;
   }
   await ensureSchema(tcw, { forWrite: true }, scope);
@@ -1034,12 +1034,12 @@ export async function appendCompaction(
   const createdAt = new Date().toISOString();
   const res = await store(tcw, scope).execute(
     `INSERT INTO compactions (id, thread_id, covers_through_message_id, summary, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-    [id, threadId, coversThroughMessageId, summary, createdAt],
+     SELECT ?, id, ?, ?, ? FROM threads WHERE id = ?`,
+    [id, coversThroughMessageId, summary, createdAt, threadId],
   );
   if (!res.ok) throw new SqlOpError(res.error, "appendCompaction", scope);
   const cp: CompactionCheckpoint = { id, threadId, coversThroughMessageId, summary, createdAt };
-  compactionCache.set(threadId, cp);
+  if (res.data.changes > 0) compactionCache.set(threadId, cp);
   return cp;
 }
 
@@ -1951,7 +1951,7 @@ export async function setThreadModel(
   });
 }
 
-/** Delete a thread and its messages. */
+/** Delete a thread and its saved chat data. */
 export async function deleteThread(tcw: TinyCloudWeb, id: string): Promise<void> {
   const scope = storageScopeFor(tcw);
   const local = localStores.get(tcw);
@@ -1966,12 +1966,16 @@ export async function deleteThread(tcw: TinyCloudWeb, id: string): Promise<void>
   // a different mutationGen on completion and will not clobber the cache.
   mutationGen++;
   await ensureSchema(tcw, { forWrite: true }, scope);
+  // The node stops at the first failed statement without rollback. Keep the
+  // thread listed until every dependent delete has succeeded.
   const res = await store(tcw, scope).batch([
+    { sql: "DELETE FROM compactions WHERE thread_id = ?", params: [id] },
     { sql: "DELETE FROM messages WHERE thread_id = ?", params: [id] },
-    { sql: "DELETE FROM threads WHERE id = ?", params: [id] },
     { sql: "DELETE FROM settings WHERE key = ?", params: [titleUserKey(id)] },
+    { sql: "DELETE FROM threads WHERE id = ?", params: [id] },
   ]);
   if (!res.ok) throw new SqlOpError(res.error, "deleteThread", scope);
+  compactionCache.delete(id);
   // Share records exist only once sharing is enabled; while paused, a delete makes no share call.
   if (!CHAT_SHARING_PAUSED) cleanupShareRecordsAfterDelete(tcw, id);
   removeCacheEntry(tcw, id);

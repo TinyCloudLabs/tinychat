@@ -8,9 +8,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { OPENKEY_ONE_TAP_VALID_RECORD } from "../frontend/src/feed/sitrep.conformance";
 import { FROZEN_SITREP_RECORDS } from "../frontend/src/feed/sitrep.fixtures";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import {
-  feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload,
+  appendFeedMessage, feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload,
   type FeedCard, type FeedDatabase, type FeedResponse,
 } from "@tinycloud/sdk-services/feed";
 import type { OutboxPageApi } from "../frontend/src/harness/homeFeedOutboxHarness";
@@ -78,13 +78,14 @@ beforeAll(async () => {
   });
   if (!built.success) throw new Error(built.logs.join("\n"));
   bundle = await built.outputs[0]!.text();
+  const baselineBundle = baseline ? await Bun.file(baseline).text() : undefined;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/bundle.js") return new Response(bundle, { headers: { "content-type": "text/javascript" } });
-      if (url.pathname === "/baseline.js" && baseline) return new Response(Bun.file(baseline), { headers: { "content-type": "text/javascript" } });
+      if (url.pathname === "/baseline.js" && baselineBundle) return new Response(baselineBundle, { headers: { "content-type": "text/javascript" } });
       if (url.pathname === "/feed.css" && css) return new Response(Bun.file(css), { headers: { "content-type": "text/css" } });
       if (url.pathname !== "/sql") return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Feed</title>${css ? '<link rel="stylesheet" href="/feed.css"><script>document.documentElement.classList.toggle("dark",matchMedia("(prefers-color-scheme: dark)").matches)</script>' : '<style>.hidden{display:none}.pointer-events-none{pointer-events:none}</style>'}<script type="module" src="${url.searchParams.has("baseline") ? "/baseline.js" : "/bundle.js"}"></script>`, { headers: { "content-type": "text/html" } });
       const body = await request.json() as { space: string; resource: string; op: string; sql?: string; params?: Params; statements?: Statement[] };
@@ -128,8 +129,8 @@ const CARD: FeedCard = { cardId: "flight", revision: 1, issuanceId: "flight-1", 
   choices: [{ id: "go", label: "Go" }, { id: "hold", label: "Hold" }] };
 
 /** A space with one connected agent and its card, seeded as the agent would publish it. */
-async function seed(space: string, card = CARD) {
-  const names = value(feedResourceNames("xyz.tinycloud.tinychat/feed", "browseragent"));
+async function seed(space: string, card = CARD, publisher = { id: "browseragent", did: "did:key:browser-agent", label: "Travel agent" }) {
+  const names = value(feedResourceNames("xyz.tinycloud.tinychat/feed", publisher.id));
   const output = handle(space, names.outputResource);
   const responses = handle(space, names.responseResource);
   value(await initializeFeedDatabases({ output, responses }));
@@ -137,7 +138,7 @@ async function seed(space: string, card = CARD) {
   // The page's own Home store creates the registry schema; the agent row goes in once it exists.
   return { output, responses, register() {
     database(space, HOME_FEED_RESOURCE).query("INSERT INTO feed_agents (agent_id,agent_did,label,output_resource,response_resource,authorization_json) VALUES (?,?,?,?,?,?)")
-      .run("browseragent", "did:key:browser-agent", "Travel agent", names.outputResource, names.responseResource, "{}");
+      .run(publisher.id, publisher.did, publisher.label, names.outputResource, names.responseResource, "{}");
   } };
 }
 
@@ -156,7 +157,7 @@ async function until(page: Page, check: () => boolean, what: string) {
 async function open(context: BrowserContext, space: string, mount = true, useBaseline = false): Promise<Page> {
   const page = await context.newPage();
   page.on("pageerror", (error) => console.log(`[pageerror] ${error.message}`));
-  await page.goto(`${server.url}?space=${encodeURIComponent(space)}${useBaseline ? "&baseline" : ""}`);
+  await page.goto(`${server.url}?space=${encodeURIComponent(space)}${useBaseline ? "&baseline" : ""}`, { waitUntil: "domcontentloaded" });
   await until(page, () => "harness" in window, "the harness");
   if (mount) await page.evaluate(() => window.harness.mount());
   return page;
@@ -276,13 +277,481 @@ function request(codeExpected = true, expiresIn = 90_000, status: "open" | "expi
     body: record.body, createdAt: new Date(now - 60_000).toISOString(), payload: { sitrep: { version: 1, record } } };
 }
 
-async function shot(page: Page, mode: string, state: string) {
-  if (!shots) return;
-  await mkdir(shots, { recursive: true });
-  await page.screenshot({ path: join(shots, `${mode}-${state}.png`), animations: "disabled", timeout: 20_000 });
+async function shot(page: Page, mode: string, state: string, directory = shots) {
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: join(directory, `${mode}-${state}.png`), animations: "disabled", timeout: 20_000 });
 }
 
 const layouts = shots ? ["desktop-light", "desktop-dark", "phone-light", "phone-dark"] : ["desktop-light", "phone-light"];
+
+async function showApproval(page: Page, control: Locator) {
+  // On phones the first card can already be open when the registry read arrives.
+  const row = page.locator("[data-card-row]").filter({ hasText: APPROVAL });
+  await row.or(control).filter({ visible: true }).first().waitFor();
+  if (await row.isVisible() && !(await control.isVisible())) await row.press("Enter");
+  await control.waitFor();
+}
+
+function cardRow(page: Page, title: string, agent = "Travel agent") {
+  return page.getByRole("button", { name: `${agent}. ${title}` });
+}
+
+function commentField(page: Page) {
+  return page.getByRole("textbox", { name: /^Leave a comment for/ });
+}
+
+async function editComment(page: Page) {
+  const field = commentField(page);
+  if (!(await field.isVisible())) await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
+  await field.waitFor();
+  return field;
+}
+
+async function openQuestion(page: Page, title = CARD.title, agent = "Travel agent") {
+  const row = cardRow(page, title, agent);
+  const expanded = page.locator("article").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  await row.or(expanded).filter({ visible: true }).first().waitFor();
+  if (await row.isVisible()) await row.press("Enter");
+  return editComment(page);
+}
+
+async function closeQuestion(page: Page, title = CARD.title) {
+  const dialog = page.getByRole("dialog", { name: title, exact: true });
+  if (await dialog.isVisible()) await dialog.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  else await page.locator("[data-card-fold]").press("Enter");
+  await commentField(page).waitFor({ state: "hidden" });
+  await page.locator("[data-desktop-card-dim]").first().waitFor({ state: "detached" });
+}
+
+function draftBrowser(phone = false) {
+  return chrome.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1360, height: 950 },
+    isMobile: phone, hasTouch: phone, reducedMotion: "reduce" });
+}
+
+for (const phone of [false, true]) test(`Feed comment drafts survive folding, Decide and Chat (${phone ? "phone" : "wide"})`, async () => {
+  for (const useBaseline of baseline ? [true, false] : [false]) {
+    const context = await draftBrowser(phone);
+    try {
+      const space = `draft-journey-${crypto.randomUUID()}`;
+      const agent = await seed(space);
+      value(await publishFeedCard(agent.output, { ...CARD, title: NEXT, cardId: "train", issuanceId: "train-1" }));
+      await registerAgent(context, space, agent);
+      const page = await open(context, space, true, useBaseline);
+      page.setDefaultTimeout(7500);
+      const note = "Please check whether the fare includes a bag.";
+      await (await openQuestion(page)).fill(note);
+      await closeQuestion(page);
+      expect(await (await openQuestion(page, NEXT)).inputValue()).toBe("");
+      await closeQuestion(page, NEXT);
+      expect(await (await openQuestion(page)).inputValue()).toBe(useBaseline ? "" : note);
+      await closeQuestion(page);
+      const decide = page.getByRole("button", { name: /^Decide view:/ });
+      await decide.press("Enter");
+      expect(await (await openQuestion(page)).inputValue()).toBe(useBaseline ? "" : note);
+      await closeQuestion(page);
+      await decide.press("Enter");
+      expect(await decide.getAttribute("aria-pressed")).toBe("false");
+      await page.evaluate(() => window.harness.showChat());
+      await page.getByRole("main").getByText("Chat", { exact: true }).waitFor();
+      await page.evaluate(() => window.harness.mount());
+      const field = await openQuestion(page);
+      await shot(page, `${useBaseline ? "main" : "draft"}-${phone ? "phone" : "wide"}`, "after-chat", process.env.FEED_DRAFT_SHOTS);
+      expect(await field.inputValue()).toBe(useBaseline ? "" : note);
+      expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(note);
+      await field.fill("");
+      await closeQuestion(page);
+      expect(await (await openQuestion(page)).inputValue()).toBe("");
+      expect(await stored(agent.responses)).toEqual([]);
+    } finally { await context.close(); }
+  }
+});
+
+test("Feed comment drafts clear on account switch, sign-out, reload and tab close", async () => {
+  const context = await draftBrowser();
+  try {
+    const a = `draft-a-${crypto.randomUUID()}`;
+    const b = `draft-b-${crypto.randomUUID()}`;
+    for (const space of [a, b]) await registerAgent(context, space, await seed(space));
+    const page = await open(context, a);
+    page.setDefaultTimeout(7500);
+    await (await openQuestion(page)).fill("For the first account only.");
+    await page.evaluate(() => window.harness.showChat());
+    await page.evaluate(() => window.harness.mount());
+    expect(await (await openQuestion(page)).inputValue()).toBe("For the first account only.");
+    const signIn = (space: string) => page.evaluate((next) => window.harness.signIn(next), space);
+    await signIn(b);
+    expect(await (await openQuestion(page)).inputValue()).toBe("");
+    await (await editComment(page)).fill("For the second account only.");
+    await signIn(a);
+    expect(await (await openQuestion(page)).inputValue()).toBe("");
+    await (await editComment(page)).fill("Draft before sign-out.");
+    await page.evaluate(() => window.harness.signOut());
+    await page.getByText("Signed out", { exact: true }).waitFor();
+    await signIn(a);
+    expect(await (await openQuestion(page)).inputValue()).toBe("");
+    await (await editComment(page)).fill("Draft before reload.");
+    await page.reload();
+    await until(page, () => "harness" in window, "the harness");
+    await page.evaluate(() => window.harness.mount());
+    expect(await (await openQuestion(page)).inputValue()).toBe("");
+    await (await editComment(page)).fill("Draft before closing the tab.");
+    await page.close();
+    expect(await (await openQuestion(await open(context, a))).inputValue()).toBe("");
+  } finally { await context.close(); }
+});
+
+test("Feed comment drafts distinguish agents with identical card identities", async () => {
+  const context = await draftBrowser();
+  try {
+    const space = `draft-agents-${crypto.randomUUID()}`;
+    const travel = await seed(space);
+    const rail = await seed(space, CARD, { id: "railagent", did: "did:key:rail-agent", label: "Rail agent" });
+    await registerAgent(context, space, { register() { travel.register(); rail.register(); } });
+    const page = await open(context, space);
+    page.setDefaultTimeout(7500);
+    await (await openQuestion(page)).fill("Only for the travel agent.");
+    await closeQuestion(page);
+    const other = await openQuestion(page, CARD.title, "Rail agent");
+    expect(await other.inputValue()).toBe("");
+    await other.fill("Only for the rail agent.");
+    await closeQuestion(page);
+    expect(await (await openQuestion(page)).inputValue()).toBe("Only for the travel agent.");
+  } finally { await context.close(); }
+});
+
+test("Feed comment drafts follow a reply-only revision, not a new question or its History row", async () => {
+  const context = await draftBrowser();
+  try {
+    const space = `draft-question-${crypto.randomUUID()}`;
+    const agent = await seed(space);
+    const page = await firstVisit(context, space, agent);
+    page.setDefaultTimeout(7500);
+    const note = "Only hold a Thursday seat.";
+    await (await editComment(page)).fill(note);
+    await closeQuestion(page);
+    const publish = async (card: FeedCard) => {
+      value(await publishFeedCard(agent.output, card));
+      await page.evaluate(() => window.harness.notify());
+    };
+    const reply = { ...CARD, revision: 2, issuanceId: "flight-2", payload: { replies: [{ text: "The fare includes a bag." }] } };
+    await publish(reply);
+    await page.locator('[data-card-key*="flight-2"]').first().waitFor({ state: "attached" });
+    expect(await (await openQuestion(page)).inputValue()).toBe(note);
+    await closeQuestion(page);
+    const newQuestion = { ...CARD, revision: 3, issuanceId: "flight-3", title: "Book the Friday flight?" };
+    await publish(newQuestion);
+    const newer = page.getByRole("button", { name: "Show the newer version", exact: true });
+    const newRow = cardRow(page, newQuestion.title);
+    await newer.or(newRow).filter({ visible: true }).first().waitFor();
+    if (await newer.isVisible()) await newer.press("Enter");
+    expect(await (await openQuestion(page, newQuestion.title)).inputValue()).toBe("");
+    await closeQuestion(page, newQuestion.title);
+    await publish({ ...newQuestion, revision: 4, issuanceId: "flight-4", needsResponse: false,
+      payload: { resolution: { state: "superseded", reason: "This trip is cancelled." } } });
+    const history = page.getByRole("region", { name: "History" });
+    const toggle = history.locator("[data-history-toggle]");
+    await toggle.waitFor();
+    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+    await history.locator('[data-card-key*="flight-4"]').waitFor();
+    expect(await history.getByText("Unsent comment", { exact: true }).count()).toBe(0);
+    expect(await history.getByText(note, { exact: true }).count()).toBe(0);
+    expect(await stored(agent.responses)).toEqual([]);
+  } finally { await context.close(); }
+});
+
+for (const phone of [true, false]) test(`Feed draft and sent conversation stay separate through rewrite and expiry (${phone ? "phone" : "wide"})`, async () => {
+  const context = await draftBrowser(phone);
+  try {
+    const space = `draft-and-conversation-${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + 120_000).toISOString();
+    const first = { ...CARD, payload: { expiresAt } };
+    const agent = await seed(space, first);
+    const sent = "The fare includes a checked bag.";
+    const reply = "The second bag costs extra.";
+    const draft = "Check the allowance for a stroller.";
+    value(await appendFeedMessage(agent.output, agent.responses, { cardId: first.cardId, revision: first.revision, issuanceId: first.issuanceId,
+      responseId: "bag-note", kind: "message", text: sent, createdAt: new Date().toISOString() }));
+    await registerAgent(context, space, agent);
+    const page = await open(context, space, false);
+    page.setDefaultTimeout(7500);
+    await page.clock.install();
+    await page.evaluate(() => window.harness.mount());
+    await (await openQuestion(page)).fill(draft);
+    await page.evaluate(() => window.harness.showChat());
+    await page.getByRole("main").getByText("Chat", { exact: true }).waitFor();
+    await page.evaluate(() => window.harness.mount());
+    expect(await (await openQuestion(page)).inputValue()).toBe(draft);
+
+    value(await publishFeedCard(agent.output, { ...first, revision: 2, issuanceId: "flight-2", createdAt: new Date().toISOString(),
+      payload: { expiresAt, replies: [{ id: "bag-reply", text: reply }] } }));
+    await page.evaluate(() => window.harness.notify());
+    await page.getByText(reply, { exact: true }).waitFor();
+    expect(await (await editComment(page)).inputValue()).toBe(draft);
+    const thread = page.getByRole("region", { name: "Comments", exact: true }).locator("ol > li");
+    expect(await thread.getByText(sent, { exact: true }).count()).toBe(1);
+    expect(await thread.getByText(draft, { exact: true }).count()).toBe(0);
+    expect((await stored(agent.responses)).map(({ text, revision }) => [text, revision])).toEqual([[sent, 1]]);
+
+    await closeQuestion(page);
+    await page.clock.fastForward(121_000);
+    const history = page.getByRole("region", { name: "History" });
+    const toggle = history.locator("[data-history-toggle]");
+    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+    await history.locator("[data-card-row]").filter({ hasText: first.title }).press("Enter");
+    await page.getByText(/^This card is now expired/).waitFor();
+    expect(await (await editComment(page)).inputValue()).toBe("");
+    expect(await thread.getByText(sent, { exact: true }).count()).toBe(1);
+    await page.evaluate(() => window.harness.showChat());
+    await page.getByRole("main").getByText("Chat", { exact: true }).waitFor();
+
+    const next = { ...CARD, revision: 3, issuanceId: "flight-3", title: "Book the Friday flight?",
+      createdAt: new Date(Date.parse(expiresAt) + 1_000).toISOString() };
+    value(await publishFeedCard(agent.output, next));
+    await page.evaluate(() => { window.harness.mount(); window.harness.notify(); });
+    expect(await (await openQuestion(page, next.title)).inputValue()).toBe("");
+    expect(await thread.getByText(sent, { exact: true }).count()).toBe(0);
+    expect(await thread.getByText(reply, { exact: true }).count()).toBe(0);
+    expect((await stored(agent.responses)).map(({ text, revision }) => [text, revision])).toEqual([[sent, 1]]);
+  } finally { await context.close(); }
+});
+
+for (const state of ["open", "folded", "in Chat"]) test(`Feed discards a comment draft when its card expires ${state}`, async () => {
+  const context = await draftBrowser(true);
+  try {
+    const space = `draft-expiry-${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + 120_000).toISOString();
+    const agent = await seed(space, { ...CARD, payload: { expiresAt } });
+    await registerAgent(context, space, agent);
+    const page = await open(context, space, false);
+    page.setDefaultTimeout(7500);
+    await page.clock.install();
+    await page.evaluate(() => window.harness.mount());
+    await (await openQuestion(page)).fill("Check whether the fare includes a bag.");
+    if (state !== "open") await closeQuestion(page);
+    if (state === "in Chat") await page.evaluate(() => window.harness.showChat());
+    await page.clock.fastForward(121_000);
+    if (state === "in Chat") await page.evaluate(() => window.harness.mount());
+    const expired = page.getByText(/^This card is now expired/);
+    if (state === "open") {
+      await expired.waitFor();
+      await closeQuestion(page);
+    }
+    const history = page.getByRole("region", { name: "History" });
+    const toggle = history.locator("[data-history-toggle]");
+    await toggle.waitFor();
+    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+    await history.locator("[data-card-row]").filter({ hasText: CARD.title }).press("Enter");
+    await expired.waitFor();
+    const field = await editComment(page);
+    expect(await field.inputValue()).toBe("");
+    expect(await stored(agent.responses)).toEqual([]);
+    if (state === "open") {
+      const late = "Is the fare still available?";
+      await field.fill(late);
+      await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+      await page.clock.fastForward(5000);
+      await history.locator("[data-mine]:not([data-outgoing])").getByText(late, { exact: true }).waitFor();
+      expect((await stored(agent.responses)).map(({ text }) => text)).toEqual([late]);
+    }
+  } finally { await context.close(); }
+});
+
+for (const committed of [true, false]) test(`Feed comment ${committed ? "committed without a reply never becomes a draft" : "late failure after unmount never overwrites later typing"}`, async () => {
+  const context = await draftBrowser();
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<void>();
+  let dropReads = false;
+  try {
+    await context.route(new URL("/sql", server.url).href, async (route) => {
+      const { resource, op, statements } = route.request().postDataJSON() as { resource: string; op: string; statements?: Statement[] };
+      if (!resource.includes("/feed_responses_")) return route.continue();
+      const lost = () => route.fulfill({ json: { ok: false, error: { code: "NETWORK_ERROR", message: "Local test transport failed" } } });
+      if (statements?.some(({ sql }) => sql.startsWith("INSERT INTO feed_responses"))) {
+        started.resolve();
+        await release.promise;
+        if (committed) {
+          await route.fetch();
+          dropReads = true;
+        }
+        await lost();
+        failed.resolve();
+        return;
+      }
+      if (dropReads && op === "query") return lost();
+      return route.continue();
+    });
+    const space = `draft-send-${crypto.randomUUID()}`;
+    const agent = await seed(space);
+    const page = await firstVisit(context, space, agent);
+    page.setDefaultTimeout(7500);
+    const note = "Check the fare.";
+    const later = "Also check the baggage allowance.";
+    await (await editComment(page)).fill(note);
+    await page.clock.install();
+    await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+    expect(await commentField(page).inputValue()).toBe("");
+    await page.clock.fastForward(5000);
+    await started.promise;
+    if (!committed) await commentField(page).fill(later);
+    else {
+      release.resolve();
+      await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
+    }
+    await closeQuestion(page);
+    dropReads = false;
+    await page.evaluate(() => window.harness.notify());
+    const field = await openQuestion(page);
+    if (committed) await page.locator("[data-mine]").getByText(note, { exact: true }).waitFor();
+    else { release.resolve(); await failed.promise; }
+    expect(await field.inputValue()).toBe(committed ? "" : later);
+    expect((await stored(agent.responses)).map(({ text }) => text)).toEqual(committed ? [note] : []);
+    expect(await page.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+    await field.fill("");
+    await closeQuestion(page);
+    expect(await (await openQuestion(page)).inputValue()).toBe("");
+  } finally { release.resolve(); await context.close(); }
+});
+
+test("Feed OpenKey comment stays independent of an earlier arrow send", async () => {
+  const context = await draftBrowser();
+  const failArrow = Promise.withResolvers<void>();
+  const arrowStarted = Promise.withResolvers<void>();
+  const allowApprovalComment = Promise.withResolvers<void>();
+  const approvalCommentStarted = Promise.withResolvers<void>();
+  const arrow = "Check the fare.";
+  const approval = "Use the morning flight.";
+  try {
+    await context.route(new URL("/sql", server.url).href, async (route) => {
+      const { statements } = route.request().postDataJSON() as { statements?: Statement[] };
+      if (statements?.some(({ params }) => params?.some((part) => typeof part === "string" && part.includes(`"text":"${arrow}"`)))) {
+        arrowStarted.resolve();
+        await failArrow.promise;
+        return route.fulfill({ json: { ok: false, error: { code: "NETWORK_ERROR", message: "Local test transport failed" } } });
+      }
+      if (statements?.some(({ params }) => params?.some((part) => typeof part === "string" && part.includes(`"text":"${approval}"`)))) {
+        approvalCommentStarted.resolve();
+        await allowApprovalComment.promise;
+      }
+      return route.continue();
+    });
+    const space = `draft-overlap-${crypto.randomUUID()}`;
+    const agent = await seed(space, request(false));
+    await registerAgent(context, space, agent);
+    const page = await open(context, space);
+    page.setDefaultTimeout(7500);
+    await (await openQuestion(page, APPROVAL)).fill(arrow);
+    await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+    await closeQuestion(page, APPROVAL);
+    await arrowStarted.promise;
+    const cardField = await openQuestion(page, APPROVAL);
+    expect(await cardField.inputValue()).toBe("");
+    await cardField.fill(approval);
+    await page.getByRole("button", { name: "I approved in OpenKey", exact: true }).press("Enter");
+    await page.getByRole("button", { name: "Send now", exact: true }).press("Enter");
+    const done = page.locator("[data-openkey-done]");
+    const field = done.getByRole("textbox", { name: "Comment" });
+    expect(await field.inputValue()).toBe(approval);
+    await done.getByRole("button", { name: "OK", exact: true }).press("Enter");
+    await approvalCommentStarted.promise;
+    const failed = page.waitForResponse((response) => response.url().endsWith("/sql") && response.request().postData()?.includes(arrow) === true);
+    failArrow.resolve();
+    await failed;
+    expect(await field.inputValue()).toBe(approval);
+    expect(await done.getByText(arrow, { exact: true }).count()).toBe(0);
+    allowApprovalComment.resolve();
+    await done.waitFor({ state: "hidden" });
+    expect((await stored(agent.responses)).map(({ kind }) => kind)).toEqual(["answer", "message"]);
+  } finally { failArrow.resolve(); allowApprovalComment.resolve(); await context.close(); }
+});
+
+test("Feed sending an OpenKey comment leaves a different card's draft alone", async () => {
+  const context = await draftBrowser();
+  try {
+    const space = `draft-approval-${crypto.randomUUID()}`;
+    const agent = await seed(space, request(false));
+    value(await publishFeedCard(agent.output, CARD));
+    await registerAgent(context, space, agent);
+    const page = await open(context, space);
+    page.setDefaultTimeout(7500);
+    const other = "Check the baggage allowance separately.";
+    const note = "Please use the Thursday itinerary.";
+    await (await openQuestion(page)).fill(other);
+    await closeQuestion(page);
+    await (await openQuestion(page, APPROVAL)).fill(note);
+    await page.getByRole("button", { name: "I approved in OpenKey", exact: true }).press("Enter");
+    await page.getByRole("button", { name: "Send now", exact: true }).press("Enter");
+    const done = page.locator("[data-openkey-done]");
+    expect(await done.getByRole("textbox", { name: "Comment" }).inputValue()).toBe(note);
+    await done.getByRole("button", { name: "OK", exact: true }).press("Enter");
+    await done.waitFor({ state: "hidden" });
+    if (await page.getByRole("dialog", { name: CARD.title, exact: true }).isVisible()) await closeQuestion(page);
+    expect(await (await openQuestion(page)).inputValue()).toBe(other);
+    expect((await stored(agent.responses)).map(({ kind }) => kind)).toEqual(["answer", "message"]);
+  } finally { await context.close(); }
+});
+
+async function openPendingApprovalComment(page: Page) {
+  const pending = page.getByRole("region", { name: "Pending" });
+  const toggle = pending.getByRole("button", { name: /^Pending/ });
+  await toggle.waitFor();
+  if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+  await pending.locator("[data-card-row]").filter({ hasText: APPROVAL }).tap();
+  return editComment(page);
+}
+
+for (const exit of ["empty OK", "Discard", "OK with text", "empty X"]) test(`Feed transfers its draft to the OpenKey result window: ${exit}`, async () => {
+  const context = await draftBrowser(true);
+  try {
+    const space = `draft-transfer-${crypto.randomUUID()}`;
+    const agent = await seed(space, request(false));
+    await registerAgent(context, space, agent);
+    const page = await open(context, space);
+    page.setDefaultTimeout(7500);
+    const note = "Please use the Thursday itinerary.";
+    await (await openQuestion(page, APPROVAL)).fill(note);
+    await page.getByRole("button", { name: "I approved in OpenKey", exact: true }).press("Enter");
+    await page.getByRole("button", { name: "Send now", exact: true }).press("Enter");
+    const done = page.locator("[data-openkey-done]");
+    const comment = done.getByRole("textbox", { name: "Comment" });
+    await comment.waitFor();
+    expect(await comment.inputValue()).toBe(note);
+    const later = "Check the fare on a different flight.";
+    let peer: Page | undefined;
+    if (exit === "OK with text") {
+      // A second view of the same card shares the account's drafts, but not the modal.
+      const popup = page.waitForEvent("popup");
+      await page.evaluate(() => window.harness.showPeer(window.open("")!.document.body));
+      peer = await popup;
+      peer.setDefaultTimeout(7500);
+      if (css) await peer.addStyleTag({ url: new URL("/feed.css", server.url).href });
+      const field = await openPendingApprovalComment(peer);
+      expect(await field.inputValue()).toBe("");
+      await field.fill(later);
+      await page.bringToFront();
+      expect(await comment.inputValue()).toBe(note);
+    }
+    if (exit.startsWith("empty")) await comment.fill("");
+    if (exit === "Discard" || exit === "empty X") {
+      await done.getByRole("button", { name: "Close", exact: true }).press("Enter");
+      if (exit === "Discard") await done.getByRole("button", { name: "Discard", exact: true }).press("Enter");
+    } else await done.getByRole("button", { name: "OK", exact: true }).press("Enter");
+    await done.waitFor({ state: "hidden" });
+    if (peer) {
+      await page.evaluate(() => window.harness.showPeer());
+      await peer.close();
+    }
+    await page.evaluate(() => { window.harness.showChat(); window.harness.mount(); });
+    expect(await (await openPendingApprovalComment(page)).inputValue()).toBe(exit === "OK with text" ? later : "");
+    const rows = await stored(agent.responses);
+    expect(rows.map(({ kind }) => kind)).toEqual(exit === "OK with text" ? ["answer", "message"] : ["answer"]);
+    if (exit === "OK with text") {
+      expect(value(await readFeedResponsePayload(agent.responses, rows[1]!))).toMatchObject({ data: { text: note } });
+    }
+  } finally { await context.close(); }
+});
+
 for (const mode of layouts) test(`OpenKey code input Enter carries the draft and defers the next decision (${mode})`, async () => {
   const phone = mode.startsWith("phone");
   const context = await chrome.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1360, height: 950 },
@@ -295,7 +764,7 @@ for (const mode of layouts) test(`OpenKey code input Enter carries the draft and
     const page = await open(context, space);
     page.setDefaultTimeout(4500);
     const code = page.getByRole("textbox", { name: "Approval code" });
-    if (!(await code.isVisible())) await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+    await showApproval(page, code);
     await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
     const note = "Please use the Thursday itinerary.";
     await page.getByRole("textbox", { name: /^Leave a comment for/ }).fill(note);
@@ -346,7 +815,7 @@ for (const [expiry, status] of [["past date", "open"], ["expired status", "expir
         const agent = await seed(space, request(true, expiry === "during undo" || status === "expired" ? 90_000 : -60_000, status));
         await registerAgent(context, space, agent);
         const page = await open(context, space, true, useBaseline);
-        page.setDefaultTimeout(3500);
+        page.setDefaultTimeout(7500);
         const filters = page.locator('button[aria-controls="home-feed-filters"]');
         if (expiry !== "during undo") {
           await filters.press("Enter");
@@ -356,7 +825,7 @@ for (const [expiry, status] of [["past date", "open"], ["expired status", "expir
           await page.clock.install();
         }
         const decline = page.getByRole("button", { name: "Decline", exact: true });
-        if (!(await decline.isVisible())) await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+        await showApproval(page, decline);
         const sendNow = page.getByRole("button", { name: "Send now", exact: true });
         const sent = page.getByText("Sent to Travel agent", { exact: true }).first();
         if (expiry === "after fresh link") {
@@ -398,7 +867,7 @@ for (const mode of layouts) test(`OpenKey result counts an over-limit comment wi
     const page = await open(context, space);
     page.setDefaultTimeout(4500);
     const confirm = page.getByRole("button", { name: "I approved in OpenKey", exact: true });
-    if (!(await confirm.isVisible())) await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+    await showApproval(page, confirm);
     await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
     const note = "Please use the Thursday itinerary. ".repeat(80).slice(0, 2505);
     await page.getByRole("textbox", { name: /^Leave a comment for/ }).fill(note);
@@ -455,7 +924,7 @@ for (const mode of layouts) test(`OpenKey done window keeps the unsent draft and
     const page = await open(context, space);
     page.setDefaultTimeout(7500);
     const code = page.getByRole("textbox", { name: "Approval code" });
-    if (!(await code.isVisible())) await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+    await showApproval(page, code);
     await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
     await page.getByRole("textbox", { name: /^Leave a comment for/ }).fill(draft);
     await shot(page, mode, "request");
@@ -565,7 +1034,7 @@ for (const [scenario, initialMode] of scenarios) for (const mode of shots ? layo
       }
       const button = scenario === "fresh link" ? "Request fresh link" : scenario === "decline" ? "Decline" : scenario === "confirm" || scenario === "reload" ? "I approved in OpenKey" : "Send code";
       const choice = page.getByRole("button", { name: button, exact: true });
-      if (!(await choice.isVisible())) await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+      await showApproval(page, choice);
       if (button === "Send code" || scenario === "decline") await page.getByRole("textbox", { name: "Approval code" }).fill(CODE);
       if (scenario === "decline") {
         await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
@@ -691,7 +1160,6 @@ for (const [scenario, initialMode] of scenarios) for (const mode of shots ? layo
 
 for (const distraction of ["Agents", "another card", "background", "another field", "another dialog"] as const) {
   test.skipIf(!baseline)(`A comment draft after ${distraction} follows the regular card lifecycle`, async () => {
-    let baselineDraft: string | undefined;
     for (const useBaseline of [true, false]) {
       const context = await chrome.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       try {
@@ -710,7 +1178,7 @@ for (const distraction of ["Agents", "another card", "background", "another fiel
         const page = await open(context, space, true, useBaseline);
         page.setDefaultTimeout(7500);
         const confirm = page.getByRole("button", { name: "I approved in OpenKey", exact: true });
-        if (!(await confirm.isVisible())) await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+        await showApproval(page, confirm);
         await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
         await page.getByRole("textbox", { name: /^Leave a comment for/ }).fill("Only for the Thursday trip.");
         await page.clock.install();
@@ -737,8 +1205,12 @@ for (const distraction of ["Agents", "another card", "background", "another fiel
         if (!(await comment.isVisible())) await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
         const draft = await comment.inputValue();
         expect((await stored(agent.responses)).map(({ kind }) => kind)).toEqual(["answer"]);
-        if (useBaseline) baselineDraft = draft;
-        else expect(draft).toEqual(baselineDraft);
+        if (useBaseline) {
+          expect(["", "Only for the Thursday trip."]).toContain(draft);
+        } else {
+          // Draft retention is the only intentional difference after the same approval path.
+          expect(draft).toBe("Only for the Thursday trip.");
+        }
         console.log(`Draft after ${distraction} (${useBaseline ? "origin/main" : "candidate"}): ${draft ? "retained" : "empty"}`);
       } finally { await context.close(); }
     }
@@ -763,12 +1235,13 @@ for (const distraction of ["window blur", "hidden tab", "another field", "hidden
       await registerAgent(context, space, agent);
       const page = await open(context, space);
       page.setDefaultTimeout(4500);
-      await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+      const confirm = page.getByRole("button", { name: "I approved in OpenKey", exact: true });
+      await showApproval(page, confirm);
       const note = "Please use the Thursday itinerary.";
       await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
       await page.getByRole("textbox", { name: /^Leave a comment for/ }).fill(note);
       await page.clock.install();
-      await page.getByRole("button", { name: "I approved in OpenKey", exact: true }).press("Enter");
+      await confirm.press("Enter");
       await page.getByRole("button", { name: "Undo", exact: true }).waitFor();
       const shellNote = page.getByRole("textbox", { name: "Shell note" });
       if (distraction === "window blur") {
@@ -830,8 +1303,9 @@ test("OpenKey outbox recovery never opens the done window", async () => {
     const agent = await seed(space, request());
     await registerAgent(context, space, agent);
     const page = await open(context, space);
-    await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
-    await page.getByRole("textbox", { name: "Approval code" }).fill(CODE);
+    const code = page.getByRole("textbox", { name: "Approval code" });
+    await showApproval(page, code);
+    await code.fill(CODE);
     await page.getByRole("button", { name: "Send code", exact: true }).press("Enter");
     await page.getByRole("button", { name: "Undo", exact: true }).waitFor();
     await page.close({ runBeforeUnload: true });
@@ -907,7 +1381,7 @@ test.skipIf(!baseline)("Origin/main parity: card faces, undo, saving and stored 
             trace.push(await dialog.isVisible(), await row.isVisible(), await sending.innerText(), (await stored(agent.responses)).map(({ cardId, kind }) => [cardId, kind]));
             pause.resolve();
             pause = undefined;
-            if (kind === "openkey" && !useBaseline) {
+            if (kind === "openkey") {
               await page.locator("[data-openkey-done]").getByRole("button", { name: "OK", exact: true }).press("Enter");
               await page.locator("[data-openkey-done]").waitFor({ state: "hidden" });
             } else await page.locator("[data-send-pills]").getByText("Sending…", { exact: true }).waitFor({ state: "hidden" });
@@ -948,7 +1422,7 @@ test.skipIf(!baseline)("An arrow-send failure while the approval moves behaves a
       const page = await open(context, space, true, useBaseline);
       page.setDefaultTimeout(7500);
       const code = page.getByRole("textbox", { name: "Approval code" });
-      if (!(await code.isVisible())) await page.locator("[data-card-row]").filter({ hasText: APPROVAL }).press("Enter");
+      await showApproval(page, code);
       const draft = "A comment sent using the arrow.";
       await page.getByRole("button", { name: /^Leave a comment for/ }).press("Enter");
       await page.getByRole("textbox", { name: /^Leave a comment for/ }).fill(draft);
@@ -957,11 +1431,9 @@ test.skipIf(!baseline)("An arrow-send failure while the approval moves behaves a
       await code.fill(CODE);
       await page.getByRole("button", { name: "Send code", exact: true }).press("Enter");
       await page.getByRole("button", { name: "Send now", exact: true }).press("Enter");
-      if (!useBaseline) {
-        const done = page.locator("[data-openkey-done]");
-        expect(await done.getByRole("textbox", { name: "Comment" }).inputValue()).toBe("");
-        await done.getByRole("button", { name: "OK", exact: true }).press("Enter");
-      }
+      const done = page.locator("[data-openkey-done]");
+      expect(await done.getByRole("textbox", { name: "Comment" }).inputValue()).toBe("");
+      await done.getByRole("button", { name: "OK", exact: true }).press("Enter");
       await failed.promise;
       await page.clock.fastForward(5000);
       const trace = [await page.getByText(draft, { exact: true }).isVisible(), await page.getByText("Couldn't send", { exact: true }).isVisible(),

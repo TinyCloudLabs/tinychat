@@ -8,7 +8,9 @@ import { signerFromJwk, signerFromSeed, type OpenKeyApprovalRequestV1 } from "@t
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { standingReadAuthority, standingReadPermissions, verifyStandingReadApproval, type StandingReadHolder } from "../trustbot-reads/standing-grant.js";
 import { finishStandingReadStop, StandingReadRuntime } from "../trustbot-reads/standing.js";
-import type { ReadAccess } from "../trustbot-reads/grants.js";
+import { areaResources, type ReadArea } from "../trustbot-reads/areas.js";
+import { TrustBotReadGrants, type ReadAccess } from "../trustbot-reads/grants.js";
+import { computeDelegationCid, makeSignedTranscriptGrant } from "./helpers/transcript-grant.js";
 
 const wasm = new NodeWasmBindings();
 const sdkCorePath = createRequire(import.meta.path).resolve("@tinycloud/sdk-core");
@@ -33,7 +35,8 @@ function stampCbor(value: string | number | object): Buffer {
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 
 async function setup(options: { write?: boolean; wrongLease?: boolean } = {}) {
-  const account = privateKeyToAccount(generatePrivateKey());
+  const privateKey = generatePrivateKey();
+  const account = privateKeyToAccount(privateKey);
   const manager = wasm.createSessionManager();
   const jwk = JSON.parse(manager.jwk("default"));
   const target = signerFromJwk(jwk);
@@ -94,8 +97,96 @@ async function setup(options: { write?: boolean; wrongLease?: boolean } = {}) {
     },
   };
   const input = { opened, requestId, bodyCid, request, address: account.address, areas: ["meetings"] as const, config, now };
-  return { input, target, renewer, nodeIdentity, originalEnd, leaseEnd };
+  return { input, target, renewer, nodeIdentity, originalEnd, leaseEnd, privateKey };
 }
+
+async function areaSettings() {
+  const { input, target, nodeIdentity, privateKey } = await setup();
+  const approved = await verifyStandingReadApproval(input);
+  const standingAccess = { fixture: "standing" } as unknown as ReadAccess;
+  const finiteAccess = { fixture: "finite" } as unknown as ReadAccess;
+  const finiteDid = `did:pkh:eip155:1:0x${"77".repeat(20)}`;
+  let now = input.now * 1000;
+  const standing = new StandingReadRuntime({
+    config: input.config, now: () => now / 1000,
+    fetch: (async (url: string) => url.endsWith("/node-keys") ? Response.json(nodeIdentity) : Response.json({
+      cid: approved.originalCid, exists: true, active: true, effective_expiry: approved.originalEnd - 30, renewal_history: [],
+    })) as typeof fetch,
+    store: {
+      current: async () => ({
+        grant: approved, holder: { did: target.did, signStatus: target.sign, leaseState: async () => "active" },
+        activate: async () => standingAccess,
+      }),
+      drop: async () => {},
+    },
+  });
+  let stored: string | undefined;
+  let unavailable = false;
+  const grants = new TrustBotReadGrants({
+    reader: { did: finiteDid, computeDelegationCid, useDelegation: async () => finiteAccess },
+    store: {
+      get: async () => { if (unavailable) throw new Error("storage unavailable"); return stored; },
+      put: async (_key, value) => { stored = value; },
+      delete: async () => { stored = undefined; },
+    },
+    host: "http://127.0.0.1:9137", now: () => now, sealSecret: new Uint8Array(32).fill(7),
+    standing, activate: async () => finiteAccess,
+  });
+  const signFinite = async (area: ReadArea) => {
+    const { serialized, siwe, signature } = await makeSignedTranscriptGrant({
+      privateKey, now, audience: finiteDid, expiresAt: now / 1000 + 120,
+      att: Object.fromEntries(areaResources([area]).map(({ service, path, actions }) => [
+        `${input.opened.delegation.spaceId}/${service}/${path}`, Object.fromEntries(actions.map(action => [action, [{}]])),
+      ])),
+    });
+    return { serialized, siwe, signature };
+  };
+  const address = input.address;
+  return { address, grants, standingAccess, finiteAccess, signFinite,
+    expireFinite: () => { now += 120_000; },
+    loseSettings: (kind: string) => { if (kind === "corrupt") stored = "invalid"; else unavailable = true; },
+  };
+}
+
+test("turning meetings off refuses reads with an active standing approval", async () => {
+  const { address, grants, signFinite, standingAccess } = await areaSettings();
+  await grants.enable(address, "meetings", await signFinite("meetings"));
+  expect(await grants.access(address, "meetings")).toBe(standingAccess);
+
+  expect((await grants.disable(address, "meetings")).areas.meetings).toBe("off");
+  await expect(grants.access(address, "meetings")).rejects.toMatchObject({ code: "off" });
+});
+
+test("standing approval alone follows the saved area selection", async () => {
+  const { address, grants } = await areaSettings();
+  expect((await grants.status(address)).areas.meetings).toBe("off");
+  await expect(grants.access(address, "meetings")).rejects.toMatchObject({ code: "off" });
+});
+
+test("standing reads continue for an ended area until its setting is off", async () => {
+  const { address, grants, signFinite, expireFinite, standingAccess, finiteAccess } = await areaSettings();
+  const first = await grants.enable(address, "meetings", await signFinite("meetings"));
+  expireFinite();
+  expect((await grants.status(address)).areas.meetings).toBe("ended");
+  expect(await grants.access(address, "meetings")).toBe(standingAccess);
+
+  expect((await grants.renew(address, first.grantCid!, await signFinite("meetings"))).areas.meetings).toBe("on");
+  expect(await grants.access(address, "meetings")).toBe(standingAccess);
+  expireFinite();
+
+  const files = await grants.enable(address, "files", await signFinite("files"));
+  expect(files).toMatchObject({ areas: { meetings: "off", files: "on" } });
+  expect(files.disabledAreas).toBeUndefined();
+  expect(await grants.access(address, "files")).toBe(finiteAccess);
+  await expect(grants.access(address, "meetings")).rejects.toMatchObject({ code: "off" });
+});
+
+test.each(["unreachable", "corrupt"])("refuses standing reads when settings are %s", async kind => {
+  const { address, grants, signFinite, loseSettings } = await areaSettings();
+  await grants.enable(address, "meetings", await signFinite("meetings"));
+  loseSettings(kind);
+  await expect(grants.access(address, "meetings")).rejects.toMatchObject({ code: "unavailable" });
+});
 
 describe("standing read approval", () => {
   test("binds the exact signed read resources, owner, holder and lease", async () => {

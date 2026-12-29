@@ -32,6 +32,7 @@ import { OWNER_IMPORT_SCHEMA, OwnerArchiveCache } from "./sitrepArchiveStore";
 import { enrichTypedEntry } from "./loadTypedFeed";
 import { redactedCard, redactedState } from "./redactedCard";
 import { keptEarlierRevisions } from "./earlierRevisions";
+import { projectConversation } from "./earlierConversation";
 import { courierMessage, isCourierPublisher } from "./feedData";
 import { AgentHistoryReader, MissingFeedRegistrySchema, OUTPUT_TALLY, readRegistry, readTally, REGISTRY_TALLY, RESPONSES_TALLY, type AgentCursorCheckpoint, type AgentRead, type RegistryRead } from "./feedRead";
 import { initialFeedStreamState, transitionFeedStream, type FeedStreamEvent, type FeedStreamState } from "./feedStreamMachine";
@@ -193,6 +194,8 @@ interface LocalFeed {
   snapshot: HomeFeedSnapshot;
   sources: FeedSource[];
   fingerprint?: string;
+  /** A complete conversation projection, including entries without any prior messages. */
+  conversationProjected?: true;
   agentCursors?: Record<string, AgentCursorCheckpoint>;
 }
 
@@ -247,7 +250,6 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
   /** The device copy's read, which names the agents the first load reads beside the registry. */
   let localRead: Promise<HomeFeedSnapshot | null> | undefined;
   let localMeta: LocalFeed | null = null;
-  let lastPersistedFingerprint: string | undefined;
   let warm: HomeFeedSnapshot | null = null;
   let historyQueued = false;
   const agentReaders = new Map<string, AgentHistoryReader>();
@@ -706,8 +708,9 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       let reader = agentReaders.get(key);
       if (!reader) {
         reader = new AgentHistoryReader(db(source.output.database), db(source.responses.database));
-        const warmCp = localMeta?.agentCursors?.[key];
-        if (warmCp) reader.setWarmCursor(warmCp);
+        // An older device copy can paint immediately, but the first read needs
+        // publication rows to derive its conversations, even if nothing changed.
+        if (localMeta?.conversationProjected) reader.setWarmCursor(localMeta.agentCursors?.[key]);
         agentReaders.set(key, reader);
       }
       return { key, reader };
@@ -794,7 +797,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       && localMeta.sources.length === registeredSources.length
       && localMeta.sources.every((s, i) => keyOfSource(s) === keyOfSource(registeredSources[i]!)),
     );
-    if (!focused && !historyPending && localMeta?.fingerprint !== undefined && localMeta.fingerprint === fingerprint && sourcesMatchMeta) {
+    if (!focused && !historyPending && localMeta?.conversationProjected && localMeta.fingerprint === fingerprint && sourcesMatchMeta) {
       loadedOnce = true;
       return {
         snapshot: { ...localMeta.snapshot, ...(connectionError ? { connectionError } : {}) },
@@ -917,6 +920,18 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       for (const parent of retainedParents.values()) {
         if (!latestKeys.has(ownerCardKey(source.sourceId, parent.state.card)) && !historicalEntries.some((entry) => sameIdentity(entry.state.card, parent.state.card))) historicalEntries.push(parent);
       }
+      if (read.complete) {
+        const now = Date.now();
+        for (const entry of entries) {
+          if (!entry.currentIssuance) continue;
+          const versions = revisionsByCard.get(entry.state.card.cardId);
+          if (!versions || versions.length < 2) continue;
+          projectConversation(entry, versions, read.publicationSequence, (card) => {
+            const key = historyKey(card);
+            return byIdentity.get(key) ?? retainedParents.get(key);
+          }, now);
+        }
+      }
       let focusedEntry: HomeFeedEntry | undefined;
       if (focused?.source.sourceId === source.sourceId) {
         const identity = focused.state.card;
@@ -951,7 +966,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     // the user happens to have open or a transient connection error.
     assertAccount();
     const base = { entries, historicalEntries, settings: { defaultSelector }, sitrep };
-    if (!historyPending && fingerprint !== lastPersistedFingerprint) {
+    if (!historyPending && (!localMeta?.conversationProjected || fingerprint !== localMeta.fingerprint)) {
       const agentCursors: Record<string, AgentCursorCheckpoint> = {};
       for (const source of registeredSources) {
         const key = keyOfSource(source);
@@ -962,10 +977,10 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         snapshot: base,
         sources: registeredSources,
         fingerprint,
+        conversationProjected: true,
         ...(Object.keys(agentCursors).length ? { agentCursors } : {}),
       };
       localMeta = nextLocal;
-      lastPersistedFingerprint = fingerprint;
       void writeLocalProjection<LocalFeed>(tcw, "home-feed", localKey, nextLocal);
     }
     return {
@@ -989,7 +1004,6 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       localRead = readLocalProjection<LocalFeed>(tcw, "home-feed", localKey).then((local) => {
         if (local) {
           localMeta = local.value;
-          lastPersistedFingerprint = local.value.fingerprint;
           sourcesKnown = true;
           if (!loadedOnce && !sources.length) sources = local.value.sources;
         }

@@ -20,6 +20,7 @@ const owner = `did:pkh:eip155:1:${address}`;
 let mode: "ok" | "activation_failed" | "node_failed" = "ok";
 let forgotten = 0;
 const grants = {
+  async assertAreaSelected() {},
   async access() {
     if (mode === "activation_failed") {
       throw new ReadGrantRefused("unavailable", undefined, { cause: new DelegationActivationError(502, { cause: new Error("bad gateway") }) });

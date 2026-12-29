@@ -22,7 +22,8 @@ import { DROP_LABEL, SitrepCard } from "./SitrepCard";
 import { NextDecisionSwitch, OpenKeyDone, type OpenKeyDoneData } from "./OpenKeyDone";
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
-import { CardConversation, plainConversation } from "./CardConversation";
+import { CardConversation, livePlainConversation, plainConversation } from "./CardConversation";
+import { commentDraftKey, useCommentDrafts } from "./commentDrafts";
 import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, PyramidBody, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
@@ -460,7 +461,7 @@ const reasonSent = (entry: HomeFeedEntry) => entry.responses?.find((response) =>
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, ratingResponses, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, onRated, foot }: {
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, carry, seenAt, ratingResponses, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, onRated, foot }: {
   entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean; seenAt?: string;
   ratingResponses?: readonly FeedResponse[];
   /**
@@ -476,6 +477,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
   answered?: HomeFeedEntry;
   /** The card's other revisions Home holds (for its conversation). */
   revisions: readonly HomeFeedEntry[];
+  carry?: boolean;
   /** Dropped or acknowledged already: no closing action. */
   closed: boolean;
   /** A newer issuance replaced this card: its draft stays, but it can no longer be answered. */
@@ -644,12 +646,13 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
   const quietFootBtn = adaptiveQuiet
     ? "inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)] disabled:opacity-50"
     : footActionClass;
-  const conversationLines = plainConversation(entry, revisions);
+  const conversationLines = livePlainConversation(entry, revisions, !!carry);
   const showRevisionStrip = !saved && !closed && !locked && !expired && card.revision > 1;
   const stripReply = showRevisionStrip ? (() => {
     const prior = revisions.filter((candidate) => candidate.state.card.revision < card.revision).sort((a, b) => a.state.card.revision - b.state.card.revision);
     const prev = prior.at(-1);
     const prevKeys = prev ? new Set(plainConversation(prev, prior).map((line) => line.key)) : new Set<string>();
+    if (carry) for (const line of entry.earlierConversation ?? []) prevKeys.add(line.key);
     return [...conversationLines].reverse().find((line) =>
       !line.mine
       && !line.divider
@@ -672,7 +675,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, rati
       highlightTimerRef.current = null;
     }, 1500);
   }
-  const thread = <CardConversation lines={conversationLines} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
+  const thread = <CardConversation lines={conversationLines} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked} draftKey={expired ? undefined : commentDraftKey(entry, draftKey)}
     {...(seenAt ? { seenAt } : {})} highlightedReplyKey={highlightedReplyKey}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
@@ -1646,6 +1649,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       return !peers || peers.length <= 1 || !peers.some((other) => replaces(other, entry));
     });
   }, [all, lineageKey, expired]);
+  const commentDrafts = useCommentDrafts();
+  useEffect(() => {
+    if (!commentDrafts?.size) return;
+    for (const entry of deduplicatedAll) if (lapsed(entry)) commentDrafts.take(commentDraftKey(entry, lineageKey(entry)));
+  }, [commentDrafts, deduplicatedAll, lapsed, lineageKey]);
   const entries = snoozedOnly || expiredOnly
     ? deduplicatedAll
     : snapshot?.entries ?? NO_ENTRIES;
@@ -2946,6 +2954,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     );
     const displayCard = hasSelfTitledBlock ? { ...shownCard, title: undefined } : shownCard;
     const entryKey = keyOf(entry);
+    const carry = !!entry.earlierConversation && !retained && !isExpired && !closed && !resolved && !answeredIn(entry) && !entry.state.response
+      && !pendingKeys.has(entryKey) && matching.some((candidate) => keyOf(candidate) === entryKey);
     const seenControl = adaptiveOn ? (
       <CardSeenIndicator cardKey={entryKey} unmarked={unmarkedSeen.has(entryKey)}
         seen={isCardSeen(entry)}
@@ -3022,8 +3032,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         );
       })()}
       {context
-        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
-          ratingResponses={lineageResponses} onRefused={onRefused} onSaved={onSaved} onRated={onRated} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
+        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference} commentDraftKey={isExpired ? undefined : commentDraftKey(entry, key)}
+          earlierConversation={carry ? entry.earlierConversation : undefined} ratingResponses={lineageResponses} onRefused={onRefused} onSaved={onSaved} onRated={onRated} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
           prepareOpenKeyDone={context.record.kind === "approval" && context.record.approvalType === "openkey" && !context.projection.foldedInto ? (draft, send) => {
             const attempt = { key, entryKey, defer: true, shown: false };
             approvalAttempt.current = attempt;
@@ -3050,7 +3060,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
               }
               attempt.shown = true;
               setApprovalDone({ source, entryKey, key, following, title: entry.state.card.title, from: author.name, via: author.via,
-                permissions: context.record.kind === "approval" ? context.record.permissions : undefined, declined, code, draft, send });
+                permissions: context.record.kind === "approval" ? context.record.permissions : undefined, declined, code,
+                draft: commentDrafts ? commentDrafts.take(commentDraftKey(entry, key)) : draft, send });
             };
           } : undefined}
           onNavigate={(next) => openCard(next)}
@@ -3062,7 +3073,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
               <CardFacts entry={entry} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} reference={plainReference} ratingResponses={lineageResponses} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
             </CardDetails>}</CardRatingController></div></>
           : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} {...((entry.view.seenAt ?? reads.at(entryKey)) ? { seenAt: entry.view.seenAt ?? reads.at(entryKey) } : {})} ratingResponses={lineageResponses} source={source} now={clock}
-            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
+            carry={carry} attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
               below: (leadBelow || brief || entry.state.card.payload?.report)
@@ -4422,7 +4433,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
           {pageExpired && <p role="status" className="text-[13px] text-muted-foreground">{pageExpiresAt ? `This card is now expired · ${shortTime(pageExpiresAt, clock)}` : "This card is now expired."}</p>}
           {(answeredIn(pageEntry) ?? pageEntry).state.response && <ResponseStatus entry={answeredIn(pageEntry) ?? pageEntry} focusOnMount={false} />}
         </>}
-        footer={<CardConversation lines={plainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)))} to={source.sendMessage && !pageLocked ? pageEntry.source.label : undefined} stale={pageLocked} disabled={pageLocked}
+        footer={<CardConversation lines={livePlainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)), !!pageEntry.earlierConversation && !pageExpired && !pageLocked && !pendingKeys.has(keyOf(pageEntry)) && matching.some((candidate) => keyOf(candidate) === keyOf(pageEntry)))} to={source.sendMessage && !pageLocked ? pageEntry.source.label : undefined} stale={pageLocked} disabled={pageLocked} draftKey={pageExpired ? undefined : commentDraftKey(pageEntry, lineageKey(pageEntry))}
           {...((pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry))) ? { seenAt: pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry)) } : {})}
           onSend={async (text) => {
             if (!source.sendMessage) return false;

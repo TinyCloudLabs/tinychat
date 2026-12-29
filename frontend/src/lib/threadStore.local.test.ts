@@ -38,6 +38,10 @@ test("local validation keeps every chat store operation off production SQL and K
   await store.deleteThread(tcw, "t1");
   expect(await store.getThread(tcw, "t1")).toBeNull();
   expect(await store.getThreadModel(tcw, "t1")).toEqual({ status: "missing" });
+  expect(await store.appendCompaction(tcw, "t1", "m1", "Late summary")).toMatchObject({
+    threadId: "t1", coversThroughMessageId: "m1", summary: "Late summary",
+  });
+  expect(await store.getLatestCompaction(tcw, "t1")).toBeNull();
   expect(touched).toEqual([]);
 
   const other = { ...tcw } as TinyCloudWeb;

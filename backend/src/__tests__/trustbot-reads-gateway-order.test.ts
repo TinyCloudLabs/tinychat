@@ -26,6 +26,7 @@ let state: "on" | "off" = "on";
 const reached: string[] = [];
 const grants = {
   deniedChatIds: async () => new Set<string>(),
+  async assertAreaSelected() { if (state === "off") throw new ReadGrantRefused("off"); },
   async access(who: string, area: string) {
     reached.push(`${who}:${area}`);
     if (state !== "on") throw new ReadGrantRefused("off");
