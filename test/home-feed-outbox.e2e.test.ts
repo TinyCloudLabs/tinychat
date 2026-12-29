@@ -10,7 +10,7 @@ import { OPENKEY_ONE_TAP_VALID_RECORD } from "../frontend/src/feed/sitrep.confor
 import { FROZEN_SITREP_RECORDS } from "../frontend/src/feed/sitrep.fixtures";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import {
-  feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload,
+  appendFeedMessage, feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload,
   type FeedCard, type FeedDatabase, type FeedResponse,
 } from "@tinycloud/sdk-services/feed";
 import type { OutboxPageApi } from "../frontend/src/harness/homeFeedOutboxHarness";
@@ -457,6 +457,62 @@ test("Feed comment drafts follow a reply-only revision, not a new question or it
     expect(await history.getByText("Unsent comment", { exact: true }).count()).toBe(0);
     expect(await history.getByText(note, { exact: true }).count()).toBe(0);
     expect(await stored(agent.responses)).toEqual([]);
+  } finally { await context.close(); }
+});
+
+for (const phone of [true, false]) test(`Feed draft and sent conversation stay separate through rewrite and expiry (${phone ? "phone" : "wide"})`, async () => {
+  const context = await draftBrowser(phone);
+  try {
+    const space = `draft-and-conversation-${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + 120_000).toISOString();
+    const first = { ...CARD, payload: { expiresAt } };
+    const agent = await seed(space, first);
+    const sent = "The fare includes a checked bag.";
+    const reply = "The second bag costs extra.";
+    const draft = "Check the allowance for a stroller.";
+    value(await appendFeedMessage(agent.output, agent.responses, { cardId: first.cardId, revision: first.revision, issuanceId: first.issuanceId,
+      responseId: "bag-note", kind: "message", text: sent, createdAt: new Date().toISOString() }));
+    await registerAgent(context, space, agent);
+    const page = await open(context, space, false);
+    page.setDefaultTimeout(7500);
+    await page.clock.install();
+    await page.evaluate(() => window.harness.mount());
+    await (await openQuestion(page)).fill(draft);
+    await page.evaluate(() => window.harness.showChat());
+    await page.getByRole("main").getByText("Chat", { exact: true }).waitFor();
+    await page.evaluate(() => window.harness.mount());
+    expect(await (await openQuestion(page)).inputValue()).toBe(draft);
+
+    value(await publishFeedCard(agent.output, { ...first, revision: 2, issuanceId: "flight-2", createdAt: new Date().toISOString(),
+      payload: { expiresAt, replies: [{ id: "bag-reply", text: reply }] } }));
+    await page.evaluate(() => window.harness.notify());
+    await page.getByText(reply, { exact: true }).waitFor();
+    expect(await (await editComment(page)).inputValue()).toBe(draft);
+    const thread = page.getByRole("region", { name: "Comments", exact: true }).locator("ol > li");
+    expect(await thread.getByText(sent, { exact: true }).count()).toBe(1);
+    expect(await thread.getByText(draft, { exact: true }).count()).toBe(0);
+    expect((await stored(agent.responses)).map(({ text, revision }) => [text, revision])).toEqual([[sent, 1]]);
+
+    await closeQuestion(page);
+    await page.clock.fastForward(121_000);
+    const history = page.getByRole("region", { name: "History" });
+    const toggle = history.locator("[data-history-toggle]");
+    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+    await history.locator("[data-card-row]").filter({ hasText: first.title }).press("Enter");
+    await page.getByText(/^This card is now expired/).waitFor();
+    expect(await (await editComment(page)).inputValue()).toBe("");
+    expect(await thread.getByText(sent, { exact: true }).count()).toBe(1);
+    await page.evaluate(() => window.harness.showChat());
+    await page.getByRole("main").getByText("Chat", { exact: true }).waitFor();
+
+    const next = { ...CARD, revision: 3, issuanceId: "flight-3", title: "Book the Friday flight?",
+      createdAt: new Date(Date.parse(expiresAt) + 1_000).toISOString() };
+    value(await publishFeedCard(agent.output, next));
+    await page.evaluate(() => { window.harness.mount(); window.harness.notify(); });
+    expect(await (await openQuestion(page, next.title)).inputValue()).toBe("");
+    expect(await thread.getByText(sent, { exact: true }).count()).toBe(0);
+    expect(await thread.getByText(reply, { exact: true }).count()).toBe(0);
+    expect((await stored(agent.responses)).map(({ text, revision }) => [text, revision])).toEqual([[sent, 1]]);
   } finally { await context.close(); }
 });
 

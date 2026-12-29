@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { IDBFactory } from "fake-indexeddb";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
+  appendFeedMessage,
   feedCardSchema,
   feedResourceNames,
   initializeFeedDatabases,
@@ -17,6 +18,7 @@ import { resetLocalCacheForTests } from "../lib/localFirst/localCache";
 import { resetLanesForTests } from "../lib/localFirst/requestLanes";
 import { setSetting } from "../lib/threadStore";
 import { createHomeFeedSource, HOME_FEED_DEFAULT_KEY, HOME_FEED_RESOURCE } from "./feedStore";
+import type { HomeFeedSnapshot } from "./feedStoreTypes";
 import { syntheticRecord } from "./sitrep.fixtures";
 
 type SqlValue = string | number | null | Uint8Array;
@@ -189,6 +191,61 @@ test("warm reload unchanged transfers zero card/response rows, skips Zod parsing
     parseSpy.mockRestore();
     writeSpy.mockRestore();
   }
+});
+
+test("an older device snapshot stays usable and the next hydrated conversation survives a warm reload", async () => {
+  const node = new SpyNode();
+  nodes.push(node);
+  const { names, output, responses } = await seedAndPrime(node);
+  const before = createHomeFeedSource(makeClient(node));
+  expect((await before.cached?.())?.entries.map((entry) => entry.state.card.cardId)).toEqual(["card-2", "card-1"]);
+  unwrap(await appendFeedMessage(output, responses, { cardId: "card-1", revision: 1, issuanceId: "card-1-r1",
+    responseId: "old-comment", kind: "message", text: "Leave enough room.", createdAt: "2026-12-01T12:01:00.000Z" }));
+  unwrap(await publishFeedCard(output, makeCard("card-1", 2)));
+  const next = await before.load(undefined, { feed: true });
+  const conversation = (snapshot: typeof next | null | undefined) => snapshot?.entries.find((entry) => entry.state.card.issuanceId === "card-1-r2")?.earlierConversation;
+  expect(conversation(next)?.map(({ id, text }) => [id, text])).toEqual([["old-comment", "Leave enough room."]]);
+  const reopened = createHomeFeedSource(makeClient(node));
+  expect(conversation(await reopened.cached?.())).toEqual(conversation(next));
+  node.queries.length = 0;
+  expect(conversation(await reopened.load(undefined, { feed: true }))).toEqual(conversation(next));
+  expect(node.queries.filter(({ resource }) => resource === names.outputResource).map(({ rowCount }) => rowCount)).toEqual([1]);
+});
+
+test("a device copy refreshes its conversation without a publication change", async () => {
+  const node = new SpyNode();
+  nodes.push(node);
+  const { names, output, responses } = await seedAndPrime(node);
+  unwrap(await appendFeedMessage(output, responses, { cardId: "card-1", revision: 1, issuanceId: "card-1-r1",
+    responseId: "old-comment", kind: "message", text: "Leave enough room.", createdAt: "2026-12-01T12:01:00.000Z" }));
+  unwrap(await publishFeedCard(output, makeCard("card-1", 2)));
+  const client = makeClient(node);
+  await createHomeFeedSource(client).load(undefined, { feed: true });
+  const key = localCache.accountCacheKey(OWNER_DID, "home-feed");
+  const copy = await localCache.readLocalProjection<{ snapshot: HomeFeedSnapshot; sources: unknown; fingerprint: unknown; agentCursors: unknown }>(client, "home-feed", key);
+  const { snapshot, sources, fingerprint, agentCursors } = copy!.value;
+  const entries = snapshot.entries.map((entry) => {
+    const old = { ...entry };
+    delete old.earlierConversation;
+    return old;
+  });
+  await localCache.writeLocalProjection(client, "home-feed", key, { snapshot: { ...snapshot, entries }, sources, fingerprint, agentCursors });
+
+  const conversation = (value: HomeFeedSnapshot | null | undefined) => value?.entries
+    .find((entry) => entry.state.card.issuanceId === "card-1-r2")?.earlierConversation?.map(({ text }) => text);
+  const upgraded = createHomeFeedSource(makeClient(node));
+  const cached = await upgraded.cached?.();
+  expect(cached?.entries.map((entry) => entry.state.card.issuanceId)).toEqual(["card-1-r2", "card-2-r1"]);
+  expect(conversation(cached)).toBeUndefined();
+  node.queries.length = 0;
+  expect(conversation(await upgraded.load(undefined, { feed: true }))).toEqual(["Leave enough room."]);
+  expect(node.queries.filter(({ resource }) => resource === names.outputResource).map(({ rowCount }) => rowCount)).toEqual([4]);
+
+  const reopened = createHomeFeedSource(makeClient(node));
+  expect(conversation(await reopened.cached?.())).toEqual(["Leave enough room."]);
+  node.queries.length = 0;
+  expect(conversation(await reopened.load(undefined, { feed: true }))).toEqual(["Leave enough room."]);
+  expect(node.queries.filter(({ resource }) => resource === names.outputResource).map(({ rowCount }) => rowCount)).toEqual([1]);
 });
 
 test("warm reload with a new card published while closed detects delta, hydrates, and returns it", async () => {

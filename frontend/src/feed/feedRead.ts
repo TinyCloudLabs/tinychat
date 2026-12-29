@@ -215,6 +215,7 @@ export interface AgentRead {
   cards: FeedCard[];
   /** Every stored revision, by card ID, revision and issuance (`listFeedCardHistory`). */
   history: FeedCard[];
+  publicationSequence: ReadonlyMap<FeedCard, number>;
   /** Every response and message, by sequence (`listFeedResponses`). */
   responses: FeedResponse[];
   /** `readFeedResponseHandling`; undefined where it answers NOT_FOUND. */
@@ -340,6 +341,7 @@ export class AgentHistoryReader {
         const sentinel: AgentRead = {
           cards: [],
           history: [],
+          publicationSequence: new Map(),
           responses: [],
           handling: () => undefined,
           payload: () => undefined,
@@ -378,6 +380,7 @@ const parsedResponses = new WeakMap<unknown[], FeedResponse>();
 
 function indexOutput(outputRead: HistoryRows) {
   const history: FeedCard[] = [];
+  const publicationSequence = new Map<FeedCard, number>();
   const newest = new Map<string, { sequence: number; card: FeedCard }>();
   const handlingRows = new Map<string, unknown[]>();
   try {
@@ -392,8 +395,10 @@ function indexOutput(outputRead: HistoryRows) {
           if (row[2] !== card.cardId || row[3] !== card.revision || row[4] !== card.issuanceId) throw new Error("Stored card identity does not match its key");
           parsedCards.set(row, card);
         }
+        const sequence = Number(row[1]);
         history.push(card);
-        newest.set(card.cardId, { sequence: Number(row[1]), card });
+        publicationSequence.set(card, sequence);
+        newest.set(card.cardId, { sequence, card });
       } else {
         const key = identityKey({ responseId: String(row[2]), cardId: String(row[3]), revision: Number(row[4]), issuanceId: String(row[5]) });
         const rows = handlingRows.get(key) ?? [];
@@ -408,7 +413,7 @@ function indexOutput(outputRead: HistoryRows) {
   const cards = [...newest.values()].sort((a, b) => b.sequence - a.sequence).map(({ card }) => card);
 
   const cardsByIdentity = new Map(history.map((card) => [cardKey(card), card]));
-  return { cards, history, cardsByIdentity, handlingRows };
+  return { cards, history, publicationSequence, cardsByIdentity, handlingRows };
 }
 
 function indexResponses(responsesRead: HistoryRows) {
@@ -439,7 +444,7 @@ function indexResponses(responsesRead: HistoryRows) {
 }
 
 function projectAgent(
-  { cards, history, cardsByIdentity, handlingRows }: ReturnType<typeof indexOutput>,
+  { cards, history, publicationSequence, cardsByIdentity, handlingRows }: ReturnType<typeof indexOutput>,
   { responses, latestAnswers, payloads }: ReturnType<typeof indexResponses>,
   tally: unknown[],
   complete: boolean,
@@ -463,6 +468,7 @@ function projectAgent(
   return {
     cards,
     history,
+    publicationSequence,
     responses,
     handling,
     payload(identity) {

@@ -6,7 +6,7 @@ import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
-  appendFeedResponse, feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload, recordFeedHandling,
+  appendFeedMessage, appendFeedResponse, feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload, recordFeedHandling,
   type FeedCard, type FeedDatabase, type FeedResponse, type FeedResponsePayload, type FeedSource, type NewFeedResponse,
 } from "@tinycloud/sdk-services/feed";
 import { prepareSitrepImport, type PrepareSitrepImportInput } from "@tinyboilerplate/core/feed/sitrep";
@@ -384,6 +384,151 @@ test("a comment on a typed card without an owner route is a sitrep thread messag
   const payload = value(await readFeedResponsePayload(agent.responses, rows[0]!));
   expect(payload).toMatchObject({ type: "sitrep.thread", version: 1, data: { side: "sam", kind: "ask", id: "ask-synthetic", text: "Which one is cheaper?" } });
   expect((payload?.data as Record<string, unknown>).delivery).toBeUndefined();
+});
+
+async function openRewrittenCard(transport: Parameters<typeof mount>[0], issuance: string) {
+  window.localStorage.setItem("tinychat:feed-view-mode:v1", "expanded");
+  const { host } = await mount(transport, { open: false });
+  const face = host.querySelector(`section:not([aria-label="History"]) li[data-card-key*='"${issuance}"'] article`);
+  expect(face).not.toBeNull();
+  return [...face!.querySelectorAll('section[aria-label="Comments"] li p')].map((line) => line.textContent);
+}
+
+test("a typed rewrite shows the prior comment and reply once, including a copy inside the next card", async () => {
+  const owner = await ownerFixture(); const agent = await owner.agent("garden");
+  const other = await owner.agent("other-garden");
+  const record = syntheticRecord("ask");
+  const first = typedCard({ ...record, title: "Where should the pot go?" });
+  value(await publishFeedCard(agent.output, first));
+  const transport = owner.fresh(); const original = await mount(transport);
+  await click(transport, button(original.host, "Leave a comment for SyntheticOfficer"));
+  await enter(original.host, "Leave a comment for SyntheticOfficer", "Is there shade?");
+  await click(transport, button(original.host, "Send"));
+  await countdown(transport);
+  const [comment] = await stored(agent);
+  expect(comment).toMatchObject({ kind: "message", revision: 1, issuanceId: first.issuanceId });
+  const { messageId } = value(await readFeedResponsePayload(agent.responses, comment!))!.data as { messageId: string };
+  await original.unmount();
+  const replyId = `20261029T120006000Z-${"a".repeat(32)}`;
+  const reply = { id: replyId, text: "The north wall has shade.", at: "2026-10-29T12:00:06.000Z", replyTo: messageId };
+  value(await publishFeedCard(agent.output, { ...first, cardId: "garden-reply", issuanceId: "garden-reply-1", kind: "reply", needsResponse: false,
+    payload: { sitrepThread: { version: 1, parent: { cardId: first.cardId, revision: 1, issuanceId: first.issuanceId },
+      message: { ...reply, id: record.id, messageId: replyId, kind: "ask", side: "officer", from: "SyntheticOfficer" } } } }));
+  value(await publishFeedCard(other.output, first));
+  value(await appendFeedMessage(other.output, other.responses, { cardId: first.cardId, revision: 1, issuanceId: first.issuanceId,
+    responseId: "other-garden-comment", kind: "message", text: "Use the south wall.", createdAt: T1 }));
+  for (const [revision, title] of [[2, "Try the side path?"], [3, "Try the north wall?"]] as const) {
+    value(await publishFeedCard(agent.output, { ...first, revision, issuanceId: `garden-${revision}`, title,
+      payload: { sitrep: { version: 1, record: { ...record, title } }, replies: [reply] } }));
+  }
+  expect((await openRewrittenCard(owner.fresh(), "garden-3")).filter((line) => [reply.text, "Is there shade?", "Use the south wall."].includes(line!)))
+    .toEqual(["Is there shade?", reply.text]);
+});
+
+test("inline replies on a typed rewrite read in time order around sent comments", async () => {
+  const owner = await ownerFixture(); const agent = await owner.agent("typed-order");
+  const record = syntheticRecord("ask");
+  const first = typedCard(record);
+  const title = "Try another spot?";
+  const next = { ...first, revision: 2, issuanceId: "typed-order-2", title, createdAt: T3,
+    payload: { sitrep: { version: 1, record: { ...record, title } }, replies: [
+      { id: "equal", text: "A reply at the send time.", at: "2026-10-29T07:00:05-05:00" },
+      { id: "undated", text: "A reply dated by the rewrite." },
+      { id: "backdated", text: "A reply before the first comment.", at: "2026-10-29T19:00:00+09:00" },
+      { id: "same-time", text: "Another reply dated by the rewrite.", at: T3 },
+    ] } };
+  value(await publishFeedCard(agent.output, first));
+  const earlier = "Will it get enough light?";
+  value(await appendFeedMessage(agent.output, agent.responses, { cardId: first.cardId, revision: 1, issuanceId: first.issuanceId,
+    responseId: "first-comment", kind: "message", text: earlier, createdAt: T2 }));
+  value(await publishFeedCard(agent.output, next));
+
+  window.localStorage.setItem("tinychat:feed-view-mode:v1", "expanded");
+  const transport = owner.fresh(); const { host } = await mount(transport, { open: false });
+  const face = host.querySelector(`li[data-card-key*='"${next.issuanceId}"'] article`)!;
+  const later = "I can move it this afternoon.";
+  await click(transport, button(face, "Leave a comment for SyntheticOfficer"));
+  await enter(face, "Leave a comment for SyntheticOfficer", later);
+  await click(transport, button(face, "Send"));
+  await countdown(transport);
+  const [, saved] = await stored(agent);
+  expect(saved).toMatchObject({ revision: 2, issuanceId: next.issuanceId, payloadType: "sitrep.thread", createdAt: COMMITTED });
+  expect(value(await readFeedResponsePayload(agent.responses, saved!))).toMatchObject({ data: { text: later } });
+  const showEarlier = [...face.querySelectorAll("button")].find((item) => /^Show \d+ earlier message/.test(item.textContent ?? ""));
+  if (showEarlier) await click(transport, showEarlier);
+  expect([...face.querySelectorAll('li[data-mine] > p:first-child, [data-reply-key]')].map((line) => line.textContent))
+    .toEqual(["A reply before the first comment.", earlier, "A reply dated by the rewrite.", "Another reply dated by the rewrite.", later, "A reply at the send time."]);
+});
+
+for (const end of ["open", "answered", "dropped", "superseded", "resolved", "expired", "deadline"] as const) {
+  test(`open conversation stops at ${end}, by publication even with backwards revision numbers`, async () => {
+    const owner = await ownerFixture(); const agent = await owner.agent("garden");
+    const first = plainCard({ revision: 7, issuanceId: "garden-7",
+      ...(end === "deadline" ? { payload: { expiresAt: T2 } } : {}) });
+    value(await publishFeedCard(agent.output, first));
+    const text = "The clay pot is heavy.";
+    value(await appendFeedMessage(agent.output, agent.responses, { cardId: first.cardId, revision: first.revision, issuanceId: first.issuanceId,
+      responseId: "garden-comment", kind: "message", text, createdAt: T1 }));
+    if (end === "answered") value(await appendFeedResponse(agent.output, agent.responses, { cardId: first.cardId, revision: first.revision,
+      issuanceId: first.issuanceId, responseId: "garden-answer", kind: "answer", choiceId: "go", createdAt: T2 }));
+    if (end === "dropped") {
+      const { source } = owner.fresh();
+      await source.sendOwnerAction!((await source.load()).entries[0]!, { type: "feed.drop" });
+    }
+    if (end === "superseded" || end === "resolved" || end === "expired") {
+      value(await publishFeedCard(agent.output, plainCard({ revision: 9, issuanceId: "garden-9", needsResponse: false, createdAt: T2, payload: { resolution: { state: end } } })));
+    }
+    value(await publishFeedCard(agent.output, plainCard({ revision: end === "open" ? 3 : 10, issuanceId: "garden-new", title: "Move the other pot?", createdAt: T3 })));
+    expect((await openRewrittenCard(owner.fresh(), "garden-new")).filter((line) => line === text)).toEqual(end === "open" ? [text] : []);
+  });
+}
+
+test("a re-ask does not repeat an inline reply appended after the previous question was answered", async () => {
+  const owner = await ownerFixture(); const agent = await owner.agent("garden");
+  const first = plainCard();
+  value(await publishFeedCard(agent.output, first));
+  value(await appendFeedResponse(agent.output, agent.responses, { cardId: first.cardId, revision: first.revision,
+    issuanceId: first.issuanceId, responseId: "garden-answer", kind: "answer", choiceId: "go", createdAt: T1 }));
+  const old = { id: "old-reply", text: "The clay pot is heavy." };
+  const fresh = { id: "new-reply", text: "Use the blue planter." };
+  value(await publishFeedCard(agent.output, plainCard({ revision: 2, issuanceId: "garden-2", createdAt: T2, payload: { replies: [old] } })));
+  value(await publishFeedCard(agent.output, plainCard({ revision: 3, issuanceId: "garden-3", title: "Where should the other pot go?",
+    createdAt: T3, payload: { replies: [old, fresh] } })));
+  expect((await openRewrittenCard(owner.fresh(), "garden-3")).filter((line) => [old.text, fresh.text].includes(line!))).toEqual([fresh.text]);
+});
+
+test("a typed re-ask shows only replies first published in its own conversation", async () => {
+  const owner = await ownerFixture(); const agent = await owner.agent("typed-withdrawal");
+  const record = syntheticRecord("ask");
+  const first = typedCard(record);
+  const text = "The clay pot is heavy.";
+  const old = { id: "garden-old-reply", text: "Use the blue planter.", at: T1 };
+  const legacy = { text: "Avoid the shelf.", at: T1 };
+  const separate = { id: `20261029T100000000Z-${"d".repeat(32)}`, text: "Leave room on the porch.", at: T1 };
+  value(await publishFeedCard(agent.output, { ...first, payload: { ...first.payload, replies: [old, legacy] } }));
+  value(await publishFeedCard(agent.output, { ...first, cardId: "separate-reply", issuanceId: "separate-reply-1", kind: "reply", needsResponse: false,
+    payload: { sitrepThread: { version: 1, parent: { cardId: first.cardId, revision: 1, issuanceId: first.issuanceId },
+      message: { ...separate, id: record.id, messageId: separate.id, kind: "ask", side: "officer", from: "SyntheticOfficer" } } } }));
+  value(await appendFeedMessage(agent.output, agent.responses, { cardId: first.cardId, revision: 1, issuanceId: first.issuanceId,
+    responseId: "garden-comment", kind: "message", text, createdAt: T1 }));
+  value(await publishFeedCard(agent.output, { ...first, revision: 2, issuanceId: "garden-2", needsResponse: false, createdAt: T2,
+    payload: { sitrep: { version: 1, record: { ...record, status: "superseded" } } } }));
+  const reask = { ...first, revision: 3, issuanceId: "garden-3", createdAt: T3, title: "Where should the other pot go?",
+    payload: { sitrep: { version: 1, record: { ...record, title: "Where should the other pot go?" } }, replies: [old, legacy, separate] } };
+  value(await publishFeedCard(agent.output, reask));
+  const conversation = (issuance: string) => openRewrittenCard(owner.fresh(), issuance)
+    .then((lines) => lines.filter((line) => [text, old.text, legacy.text, separate.text].includes(line!)));
+  expect(await conversation("garden-3")).toEqual([]);
+  const history = (await owner.fresh().source.load()).historicalEntries?.find((entry) => entry.state.card.issuanceId === first.issuanceId);
+  expect(history?.owner?.threads).toContainEqual(expect.objectContaining({ messageId: separate.id, text: separate.text }));
+
+  const fresh = { ...separate, id: "garden-new-reply" };
+  for (const revision of [4, 5]) {
+    const title = `Planter question ${revision}`;
+    value(await publishFeedCard(agent.output, { ...reask, revision, issuanceId: `garden-${revision}`, title,
+      payload: { sitrep: { version: 1, record: { ...record, title } }, replies: [old, legacy, separate, fresh] } }));
+    expect(await conversation(`garden-${revision}`)).toEqual([fresh.text]);
+  }
 });
 
 test("a comment on an owner-routed card goes only to its approved, connected recipients", async () => {

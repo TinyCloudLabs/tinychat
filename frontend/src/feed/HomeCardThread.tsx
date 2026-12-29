@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { ownerThreadResponseKey, parseThreadKey, publisherThreadReceipts, recentThread, type BoardRecord, type SitrepOwnerData, type ThreadMessage } from "@tinyboilerplate/core/feed/sitrep";
 import type { HomeFeedEntry } from "./feedStoreTypes";
-import { CardConversation, type ConversationLine } from "./CardConversation";
+import { CardConversation, compareConversationTime, currentConversation, type ConversationLine } from "./CardConversation";
 import { isOwnerAction } from "./ownerActions";
 import { isCardRating } from "./cardRatingNames";
 
@@ -16,6 +16,7 @@ interface Props {
   now: number;
   /** The card is open: its comments show. */
   open: boolean;
+  earlier?: readonly ConversationLine[];
   /** Who a comment goes to ("Leave a comment for {to}"); none, no comment control (`reason` says why). */
   to?: string;
   reason?: string;
@@ -48,22 +49,16 @@ export function threadSize(entry: HomeFeedEntry, record: BoardRecord, owner: Sit
  * stay: per-recipient states show under the comment, an unconfirmed or claim-expired receipt marks it
  * unconfirmed at once, and "Send again" resends with `resendOf` only to a routed message.
  */
-export function HomeCardThread({ entry, record, owner, busy, closed, stale = false, now, open, to, reason, composer, draft, draftKey, onSend, onResend }: Props) {
-  const [localClock, setLocalClock] = useState(now);
-  const clock = Math.max(now, localClock);
+export function typedConversation(entry: HomeFeedEntry, record: BoardRecord, owner: SitrepOwnerData, clock: number, to: string | undefined, closed: boolean, carrying = false) {
   const agent = entry.source.label;
-  const messages = recentThread(owner.threads.filter((message) => message.kind === record.kind && message.id === record.id));
+  const matching = owner.threads.filter((message) => message.kind === record.kind && message.id === record.id
+    && (!carrying || entry.threadRoutes?.[ownerThreadResponseKey(message)]?.kind !== "held"));
+  const messages = carrying ? matching : recentThread(matching);
   const legacyClaims = owner.deliveries.flatMap((delivery) => { const deadline = claimDeadline(delivery.originalReceipt); return deadline && deadline > clock ? [deadline] : []; });
   const liveClaims = messages.flatMap((message) => receiptsFor(message).reported.flatMap((receipt) => { const deadline = Date.parse(receipt.at) + 120_000; return receipt.state === "claimed" && deadline > clock ? [deadline] : []; }));
   const nextClaim = Math.min(...legacyClaims, ...liveClaims);
   const linked = new Set([...Object.values(owner.threadResponses ?? {}), ...(owner.outboundNotes ?? []).map((note) => note.responseId)]);
   const plainMessages = entry.responses?.filter((response) => response.kind === "message" && !!response.text && !isOwnerAction(response) && !isCardRating(response) && !linked.has(response.responseId)) ?? [];
-  useEffect(() => {
-    if (!Number.isFinite(nextClaim)) return;
-    const timer = window.setTimeout(() => setLocalClock(Date.now()), Math.min(Math.max(0, nextClaim - Date.now() + 1), 2_147_483_647));
-    return () => window.clearTimeout(timer);
-  }, [nextClaim, clock]);
-
   function receiptsFor(message: ThreadMessage) {
     const responseId = message.side === "sam" ? owner.threadResponses?.[ownerThreadResponseKey(message)] : undefined;
     const header = responseId ? entry.responses?.find((response) => response.responseId === responseId) : undefined;
@@ -88,12 +83,10 @@ export function HomeCardThread({ entry, record, owner, busy, closed, stale = fal
       ...reported.map((receipt) => `${receipt.recipient}: ${receipt.state === "claimed" && Date.parse(receipt.at) + 120_000 <= clock ? "Unconfirmed" : receipt.state}`),
     ];
     const heldRoute = uncertain && !waitingClaim && (route?.kind === "held" || !routed);
-    const note: ReactNode = states.length || heldRoute ? <>
-      {!!states.length && <span className="block">{states.join(" · ")}</span>}
-      {heldRoute && <span className="block">Kept private, not sent: {route?.kind === "held" ? route.unresolved.join(" / ") : "the first recipient"} isn't connected.</span>}
-    </> : undefined;
+    const delivery = states.length ? [states.join(" · ")] : [];
+    if (heldRoute) delivery.push(`Kept private, not sent: ${route?.kind === "held" ? route.unresolved.join(" / ") : "the first recipient"} isn't connected.`);
     return { key: `me:${message.messageId}`, id: message.messageId, mine: true, text: message.text, at: message.at, who: to ?? agent,
-      received: !!handling?.acknowledgement, ...(uncertain && !waitingClaim ? { uncertain: true } : {}), ...(!routed || closed ? { noResend: true } : {}), ...(note ? { note } : {}) };
+      received: !!handling?.acknowledgement, ...(uncertain && !waitingClaim ? { uncertain: true } : {}), ...(!routed || closed ? { noResend: true } : {}), ...(delivery.length ? { delivery } : {}) };
   }
 
   const lines: ConversationLine[] = [
@@ -107,8 +100,37 @@ export function HomeCardThread({ entry, record, owner, busy, closed, stale = fal
     }),
     ...plainMessages.map((message) => ({ key: `me:${message.responseId}`, id: message.responseId, mine: true, text: message.text ?? "", at: message.createdAt, who: agent, noResend: true,
       received: !!entry.responseHandling?.[message.responseId]?.acknowledgement })),
-    ...(owner.heldNotes ?? []).map((note) => ({ key: `held:${note.eventId}`, mine: true, text: note.text, at: note.at, who: note.intendedRecipient, held: true })),
-  ].sort((a, b) => a.at.localeCompare(b.at));
-  return <CardConversation lines={lines} to={closed ? undefined : to} reason={reason} disabled={busy || closed} stale={stale} visible={open} composer={composer} draft={draft} draftKey={draftKey}
+    ...(!carrying ? owner.heldNotes ?? [] : []).map((note) => ({ key: `held:${note.eventId}`, mine: true, text: note.text, at: note.at, who: note.intendedRecipient, held: true })),
+  ].sort(compareConversationTime);
+  return { lines, nextClaim };
+}
+
+export function HomeCardThread({ entry, record, owner, busy, closed, stale = false, now, open, earlier, to, reason, composer, draft, draftKey, onSend, onResend }: Props) {
+  const [localClock, setLocalClock] = useState(now);
+  const clock = Math.max(now, localClock);
+  const { lines, nextClaim } = typedConversation(entry, record, owner, clock, to, closed);
+  useEffect(() => {
+    if (!Number.isFinite(nextClaim)) return;
+    const timer = window.setTimeout(() => setLocalClock(Date.now()), Math.min(Math.max(0, nextClaim - Date.now() + 1), 2_147_483_647));
+    return () => window.clearTimeout(timer);
+  }, [nextClaim, clock]);
+  let transcript = lines;
+  if (earlier) {
+    const inline = Array.isArray(entry.state.card.payload?.replies) ? currentConversation(entry).filter((line) => !line.mine) : [];
+    if (earlier.length || inline.length) {
+      transcript = [];
+      const seen = new Set<string>();
+      for (const group of [earlier, lines, inline]) {
+        for (const line of group) {
+          if (seen.has(line.key)) continue;
+          seen.add(line.key);
+          transcript.push(line);
+        }
+      }
+      // Stable sort keeps transcript order on ties; undated inline replies already use the issuance time.
+      transcript.sort(compareConversationTime);
+    }
+  }
+  return <CardConversation lines={transcript} to={closed ? undefined : to} reason={reason} disabled={busy || closed} stale={stale} visible={open} composer={composer} draft={draft} draftKey={draftKey}
     onSend={onSend} onResend={(line) => line.id ? onResend(line.text, line.id) : Promise.resolve(false)} />;
 }
