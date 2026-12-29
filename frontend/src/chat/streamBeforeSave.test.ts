@@ -12,7 +12,7 @@ import { OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
 import { createChatModelAdapter } from "./chatModelAdapter";
 import { ModelSelectionCoordinator } from "./modelSelection";
 import { createMeetingMessageRegistry } from "./pendingHandoff";
-import { appendMessage, getThread } from "../lib/threadStore";
+import { appendCompaction, appendMessage, deleteThread, getLatestCompaction, getThread } from "../lib/threadStore";
 import { setPrefetchFetcher } from "../lib/historyPrefetch";
 import { clearGatewayReceipt, getGatewayReceiptVerified } from "../lib/gatewayReceiptStore";
 
@@ -39,10 +39,14 @@ const chunk = (text: string) =>
 const delta = (text: string) =>
   encoder.encode(`data: ${JSON.stringify({ id: "c1", choices: [{ delta: { content: text } }] })}\n\n`);
 const CHOSEN = OFFERED_CHAT_MODELS[1].id;
+const CHECKPOINT = "A saved checkpoint";
 const isMessageInsert = (statements: Array<{ sql: string }>) =>
   statements.some((statement) => /INSERT INTO messages/.test(statement.sql));
 
-async function harness(kind: "new" | "existing") {
+async function harness(kind: "new" | "existing", opts: {
+  summarize?: () => Promise<string>;
+  requireCheckpoint?: () => boolean;
+} = {}) {
   globalThis.HTMLElement ??= class {} as never;
   globalThis.customElements ??= { define: () => {}, get: () => undefined } as never;
   const { createHistoryAdapter } = await import("./runtime");
@@ -55,8 +59,8 @@ async function harness(kind: "new" | "existing") {
   const db = {
     query: async (sql: string, params: never[] = []) => ({ ok: true, data: { rows: sqlite.query(sql).values(...params) } }),
     execute: async (sql: string, params: never[] = []) => {
-      sqlite.query(sql).run(...params);
-      return { ok: true, data: { changes: 1 } };
+      const { changes } = sqlite.query(sql).run(...params);
+      return { ok: true, data: { changes } };
     },
     batch: async (statements: Array<{ sql: string; params?: never[] }>) => {
       if (beforeInsert && isMessageInsert(statements)) {
@@ -72,7 +76,7 @@ async function harness(kind: "new" | "existing") {
     },
   };
   const tcw = { did: `did:test:stream-before-save:${crypto.randomUUID()}`, sql: { db: () => db } } as unknown as TinyCloudWeb;
-  const threadId = `thread-${kind}`;
+  const threadId = `thread-${kind}-${crypto.randomUUID()}`;
   if (kind === "existing") {
     await appendMessage(tcw, threadId, { message: { id: "old", role: "user", content: [{ type: "text", text: "old" }] } } as never, CHOSEN);
   }
@@ -82,6 +86,12 @@ async function harness(kind: "new" | "existing") {
     const url = String(input);
     if (url.endsWith("/api/chat/model-selection")) return Response.json({ model: CHOSEN, reason: "healthy" });
     expect(url).toBe("https://synthetic.invalid/api/chat");
+    if (opts.requireCheckpoint?.()) {
+      const { messages } = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
+      if (!messages.some(({ role, content }) => role === "system" && content.includes(CHECKPOINT))) {
+        return Response.json({ error: { code: "context_overflow", message: "too long" } }, { status: 413 });
+      }
+    }
     return new Response(new ReadableStream({
       start(controller) {
         streams.push(controller);
@@ -103,10 +113,16 @@ async function harness(kind: "new" | "existing") {
   selection.activate(threadId, kind);
   const registry = createMeetingMessageRegistry();
   const history = createHistoryAdapter(tcw, threadId, selection, () => {}, undefined, registry);
+  const getCheckpoint = () => getLatestCompaction(tcw, threadId);
   const chatModel = createChatModelAdapter({
     backendUrl: "https://synthetic.invalid", sessionStore, selection,
     agentEnabledRef: { current: false }, meetingMessageRegistry: registry,
     privateAccessRef: { current: { active: false, revision: "off", generation: 0 } },
+    contextTokensFor: () => 128,
+    getCheckpoint,
+    summarize: opts.summarize ?? (async () => CHECKPOINT),
+    appendCompaction: (id: string, through: string, summary: string) =>
+      appendCompaction(tcw, id, through, summary),
   } as never);
   // assistant-ui fires a user message's history.append without awaiting it
   // (so a failed save is an unhandled rejection in the app, unchanged here).
@@ -158,7 +174,9 @@ async function harness(kind: "new" | "existing") {
     setPrefetchFetcher((id) => getThread(tcw, id), null);
     return history.load();
   };
-  return { payloads, reload, runtime, selection, streams, rows, last, lastText, holdInsert, send, model, appendErrors, close: () => sqlite.close() };
+  const checkpoints = () => sqlite.query("SELECT summary FROM compactions WHERE thread_id = ?").values(threadId);
+  const deleteElsewhere = () => deleteThread({ ...tcw }, threadId);
+  return { payloads, reload, runtime, selection, streams, rows, last, lastText, holdInsert, send, model, checkpoints, getCheckpoint, deleteElsewhere, appendErrors, close: () => sqlite.close() };
 }
 
 test("a new chat streams before its first message is saved; the reply persists after it with the chosen model", async () => {
@@ -190,6 +208,99 @@ test("a new chat streams before its first message is saved; the reply persists a
     expect(h.model()).toBe(CHOSEN);
     await until(() => h.selection.getView().canSend);
     expect(h.selection.getView()).toMatchObject({ model: CHOSEN, saving: false, saveFailed: false });
+  } finally {
+    h.selection.dispose();
+    h.close();
+  }
+});
+
+test("the first checkpoint has a saved thread even when prompt writes are slow", async () => {
+  const h = await harness("new");
+  try {
+    const first = h.holdInsert();
+    h.send("long first prompt ".repeat(100));
+    await first.entered;
+    try {
+      await until(() => h.streams.length === 1);
+      expect(h.model()).toBeUndefined();
+      expect(h.checkpoints()).toEqual([]);
+      expect(h.selection.getView().canSend).toBe(false);
+      h.streams[0]!.enqueue(chunk("First answer"));
+      h.streams[0]!.close();
+    } finally {
+      first.release();
+    }
+
+    await until(() => h.rows().length === 2);
+    h.send("second prompt");
+    await until(() => h.streams.length === 2);
+    h.streams[1]!.enqueue(chunk("Second answer"));
+    h.streams[1]!.close();
+    await until(() => h.rows().length === 4);
+
+    const third = h.holdInsert();
+    h.send("third prompt");
+    await third.entered;
+    try {
+      await until(() => h.streams.length === 3);
+      expect(h.rows()).toHaveLength(4);
+      expect(h.model()).toBe(CHOSEN);
+      expect(h.checkpoints()).toEqual([[CHECKPOINT]]);
+      h.streams[2]!.enqueue(chunk("Third answer"));
+      h.streams[2]!.close();
+    } finally {
+      third.release();
+    }
+    await until(() => h.rows().length === 6);
+  } finally {
+    h.selection.dispose();
+    h.close();
+  }
+});
+
+test("deletion during summarization still answers with one summary and leaves no checkpoint", async () => {
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let summaries = 0;
+  let requireCheckpoint = false;
+  const h = await harness("new", {
+    requireCheckpoint: () => requireCheckpoint,
+    summarize: async () => {
+      summaries++;
+      started.resolve();
+      await resume.promise;
+      return CHECKPOINT;
+    },
+  });
+  try {
+    for (const [index, prompt] of ["long first prompt ".repeat(100), "second prompt"].entries()) {
+      h.send(prompt);
+      await until(() => h.streams.length === index + 1);
+      h.streams[index]!.enqueue(chunk("Earlier answer"));
+      h.streams[index]!.close();
+      await until(() => h.rows().length === (index + 1) * 2);
+    }
+
+    requireCheckpoint = true;
+    h.send("third prompt");
+    try {
+      await started.promise;
+      await until(() => h.rows().length === 5);
+      await h.deleteElsewhere();
+      expect(h.model()).toBeUndefined();
+    } finally {
+      resume.resolve();
+    }
+
+    await until(() => h.streams.length === 3 || h.last().status.type === "incomplete");
+    expect(summaries).toBe(1);
+    expect(h.streams).toHaveLength(3);
+    h.streams[2]!.enqueue(chunk("Answer after deletion"));
+    h.streams[2]!.close();
+    await until(() => h.rows().some(({ text }) => text === "Answer after deletion"));
+    expect(h.last().status.type).toBe("complete");
+    expect(h.checkpoints()).toEqual([]);
+    expect(await h.getCheckpoint()).toBeNull();
   } finally {
     h.selection.dispose();
     h.close();
