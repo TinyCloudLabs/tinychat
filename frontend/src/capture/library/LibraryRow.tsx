@@ -129,7 +129,7 @@ function LibraryRowContent(props: LibraryRowProps & { activityStatus: string | n
   }
   return (
     <ListRow
-      trailing={edit ? <RenameRecordingButton edit={edit} /> : undefined}
+      trailing={edit ? <RenameRecordingButton edit={edit} className="size-[44px]" /> : undefined}
       href={notePath(item.id)}
       leading={<Icon />}
       title={title}
@@ -144,9 +144,10 @@ function LibraryRowContent(props: LibraryRowProps & { activityStatus: string | n
           {!status && transcriptStatus && ` · ${transcriptStatus}`}
         </>
       }
-      aside={status || !edit || (item.durationSecs !== null && !isVoiceNote(item)) ? (
+      subMeta={status && <span className={status.startsWith("Needs attention") ? "text-amber-700 dark:text-amber-300" : undefined} data-testid="library-note-status">{status}</span>}
+      wrapSubMeta
+      aside={!edit || (item.durationSecs !== null && !isVoiceNote(item)) ? (
         <span className="flex shrink-0 items-center gap-1 text-meta text-muted-foreground">
-          {status && <span className={status.startsWith("Needs attention") ? "max-w-40 text-right text-amber-700 [overflow-wrap:anywhere] dark:text-amber-300" : "max-w-40 text-right [overflow-wrap:anywhere]"} data-testid="library-note-status">{status}</span>}
           {item.durationSecs !== null && !isVoiceNote(item) && <span className="tnum">{formatClockDuration(item.durationSecs)}</span>}
           {!edit && <ChevronRightIcon aria-hidden="true" className="size-4" />}
         </span>

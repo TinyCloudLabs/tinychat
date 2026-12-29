@@ -15,8 +15,10 @@ export interface ListRowProps {
   leading?: React.ReactNode;
   title: React.ReactNode;
   meta?: React.ReactNode;
-  /** A second muted line under the meta, cut at one line like it. */
+  /** Secondary text below the meta. */
   subMeta?: React.ReactNode;
+  /** Keep the full secondary text visible instead of cutting it at one line. */
+  wrapSubMeta?: boolean;
   /** Inside the tap target, after the text: not interactive. */
   aside?: React.ReactNode;
   /** Beside the tap target: buttons and links of its own. */
@@ -32,7 +34,7 @@ export interface ListRowProps {
   [data: `data-${string}`]: string | undefined;
 }
 
-export function ListRow({ leading, title, meta, subMeta, aside, trailing, href, onClick, selected = false, titleLines, metaLines = 1, className, ...data }: ListRowProps) {
+export function ListRow({ leading, title, meta, subMeta, wrapSubMeta = false, aside, trailing, href, onClick, selected = false, titleLines, metaLines = 1, className, ...data }: ListRowProps) {
   const main = cn(
     "tap-transparent flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors fine:min-h-11",
     "hover:bg-surface-2 active:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -51,7 +53,7 @@ export function ListRow({ leading, title, meta, subMeta, aside, trailing, href, 
           {title}
         </span>
         {meta && <span className={cn("text-meta text-muted-foreground [overflow-wrap:anywhere]", metaLines === 1 ? "line-clamp-1" : "line-clamp-2")}>{meta}</span>}
-        {subMeta && <span className="line-clamp-1 text-meta text-muted-foreground [overflow-wrap:anywhere]">{subMeta}</span>}
+        {subMeta && <span className={cn("text-meta text-muted-foreground [overflow-wrap:anywhere]", !wrapSubMeta && "line-clamp-1")}>{subMeta}</span>}
       </span>
       {aside}
     </>
