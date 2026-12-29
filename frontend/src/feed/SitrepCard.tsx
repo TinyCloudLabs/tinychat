@@ -134,6 +134,7 @@ interface Props {
   ratingResponses?: readonly FeedResponse[];
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
   prepareOpenKeyDone?: PrepareOpenKeyDone;
+  commentDraftKey?: string;
   onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
   onOwnerSaved: () => void;
   /** After Ask me later: the card has gone until `until`; the page says when it comes back, with Undo. */
@@ -448,7 +449,7 @@ export function SitrepCard(props: Props) {
     return saved ? notice ?? true : false;
   }));
   const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
-    draft={prepareDone ? commentDraft : undefined} onSend={sendComment} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
+    draft={prepareDone ? commentDraft : undefined} draftKey={props.commentDraftKey} onSend={sendComment} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
   // A non-option action counting down, with "Undo · N"; it stands where the card's controls were. An option's own
   // countdown (`chosen`) shows in its row instead.
   // An ask's "Drop this card" says what is happening while it waits, with the same Undo as a comment's (Monica).

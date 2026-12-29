@@ -8,11 +8,12 @@
 // the box. A comment, and a "Send again", waits out the answers' undo window (usePendingSend, so a view change or
 // pagehide sends it at once): it shows at once as your bubble with "Sending in 5s · Undo" under it, and Undo takes it
 // back into the box.
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { ArrowUpIcon } from "lucide-react";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { ComposerField } from "./ComposerField";
+import { useCommentDraft } from "./commentDrafts";
 import { StatefulSendButton } from "./StatefulSendButton";
 import { ShortTime } from "./ShortTime";
 import { COMMENT_COPY, InlineText, UNDO_SECONDS, usePendingSend } from "./cardKit";
@@ -230,6 +231,9 @@ export function chatItems(lines: readonly ConversationLine[]): ChatItem[] {
  * being saved, failed, or refused because the card changed. `resend` is the comment a "Send again" repeats. */
 type Outgoing = { key: string; text: string; resend?: ConversationLine; state: "held" | "sending" | "error" | "refused" };
 
+const noDraft = () => undefined;
+const noDraftSubscription = () => () => {};
+
 /**
  * The thread, then the comment control. `to` is who a comment goes to; with none (`reason` says why), there is no
  * control. `onSend` saves a comment and resolves true once saved, false when it was not. `onResend` sends an
@@ -238,7 +242,7 @@ type Outgoing = { key: string; text: string; resend?: ConversationLine; state: "
  * issuance arrived meanwhile) refuses instead. `visible` false (a collapsed card) hides the thread but never a
  * comment on its way out or an open box.
  */
-export function CardConversation({ lines, to, reason, disabled = false, stale = false, visible = true, onSend, onResend, composer, draft, seenAt, highlightedReplyKey }: {
+export function CardConversation({ lines, to, reason, disabled = false, stale = false, visible = true, onSend, onResend, composer, draft, draftKey, seenAt, highlightedReplyKey }: {
   lines: readonly ConversationLine[];
   to?: string;
   reason?: string;
@@ -250,13 +254,18 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   /** An update's comment box opens from "Comment" in the card's foot, not from a closed box here. */
   composer?: { open: boolean; onOpenChange: (open: boolean) => void };
   draft?: RefObject<string>;
+  draftKey?: string;
   seenAt?: string;
   highlightedReplyKey?: string | null;
 }) {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = composer ? composer.open : ownOpen;
   const setOpen = composer ? composer.onOpenChange : setOwnOpen;
-  const [text, setText] = useState("");
+  const [localText, setLocalText] = useState("");
+  const stored = useCommentDraft(to && !stale ? draftKey : undefined);
+  const snapshot = useSyncExternalStore(stored?.subscribe ?? noDraftSubscription, stored?.read ?? noDraft, noDraft);
+  const text = stored ? snapshot?.text ?? "" : localText;
+  const setText = stored?.write ?? setLocalText;
   if (draft) draft.current = text;
   const [expandedEarlier, setExpandedEarlier] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -279,9 +288,9 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
     held.current = undefined;
     if (!item) return;
     settle(item.key, "refused");
-    // Its words go back in the box, so the owner can read the card again and send without retyping.
+    // Keep the live refusal local: this callback can run during unmount, after another editor has opened.
     if (item.resend) return;
-    setText((now) => now.trim() ? `${item.text}\n${now}` : item.text);
+    setLocalText((now) => now.trim() ? `${item.text}\n${now}` : item.text);
     setOpen(true);
   } });
   async function deliver(item: Outgoing) {
@@ -314,7 +323,8 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
     // The same words already held are a double tap, not a second comment.
     if (!value || text.length > COMMENT_MAX_LENGTH || (held.current && !held.current.resend && held.current.text === value)) return;
     queue({ text: value });
-    setText("");
+    if (stored) stored.consume(snapshot);
+    else setLocalText("");
   }
   function resend(line: ConversationLine) {
     if (!onResend || held.current?.resend?.key === line.key) return;
