@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "exo-desktop": "0.37.7",
-    "@tinychat/frontend": "0.37.7"
-  },
-  "changesets": [
-    ".changeset/pre/sign-out-device-checks.md"
-  ]
-}
