@@ -24,6 +24,7 @@ import type { MeetingToolName } from "./meeting-tools";
 import { type AccessOffer } from "./access-offers";
 import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type SecretCallPayload } from "./actions";
 import type { ApprovedSecretCallResult } from "./secret-call";
+import type { TcapTurnMode } from "./tcap/index";
 import { countAsleepOnDisk, type LatencySummary, RollingLatency } from "./telemetry";
 
 /** Where a message the app sends Main comes from: a decided question or secret request, a decided proposal, or an access update. */
@@ -158,6 +159,30 @@ export interface WebSettings extends WebPolicy {
 /** Repeated while waiting, so idle proxies keep the stream open through slow starts and long turns. */
 export const HEARTBEAT_MS = 15_000;
 
+export interface BotSendOptions {
+  /** Per-turn override for the idle teardown timeout after session_settled (0 stops immediately on settle). */
+  readonly idleOverrideMs?: number;
+  /** TCAP v1 turn mode (`interactive` or `background`). */
+  readonly turnMode?: TcapTurnMode;
+}
+
+export interface BotStateHookContext {
+  readonly layout: BotLayout;
+  readonly owner?: string;
+  readonly from: TurnOrigin;
+  readonly mode: TcapTurnMode;
+}
+
+/** Disjoint extension seam for sovereign durable state hydration, prompt framing, and post-turn harvest. */
+export interface BotStateHook {
+  /** Runs before launching a sandbox so sovereign state can be hydrated on disk. */
+  onLaunchHydrate?(layout: BotLayout, owner?: string): Promise<void>;
+  /** Returns the prompt to send (for example, framed sovereign context + `prompt`), or `undefined` to leave unchanged. */
+  beforeTurnPrompt?(context: BotStateHookContext, prompt: string): Promise<string | undefined> | string | undefined;
+  /** Runs once a turn settles so validated dirty state files can be harvested. */
+  afterTurnSettled?(context: BotStateHookContext): Promise<void> | void;
+}
+
 export interface BotOptions {
   /** Idle time after session_settled before the sandbox stops. */
   idleMs: number;
@@ -166,6 +191,8 @@ export interface BotOptions {
   /** Assistant text bytes per turn; past it the agent's turn is aborted and the stream ends with an error. */
   maxTurnBytes: number;
   history?: HistoryOptions;
+  /** Optional sovereign-state lifecycle hook. */
+  stateHook?: BotStateHook;
 }
 
 /** Thrown by a start refused at BOTS_MAX_RUNNING; the turn ends with at_capacity, never bot_unavailable. */
@@ -440,6 +467,10 @@ export class Bot {
   #toolsChanged = false;
   #waitingForTools = false;
   #idle: Timer | undefined;
+  /** Per-turn idle teardown override set via `send(..., options)`. */
+  #idleOverrideMs: number | undefined;
+  /** Deferred `afterTurnSettled` context when `session_settled` arrives after `prompt_result`. */
+  #pendingSettledHook: BotStateHookContext | undefined;
   /** This bot holds one BOTS_MAX_RUNNING place: for its sandbox, or for a leftover whose end is unconfirmed. */
   #hasPlace = false;
   /** The backend is deleting this bot: the deletion that removes its working state retires it. */
@@ -522,11 +553,16 @@ export class Bot {
    * Runs one message. Reports through `sink` and always ends with exactly one done or error. `date` is the owner's
    * local date and time zone, used only on the owner's own turns.
    */
-  async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate, requireHistory = false, meetingReadRevision?: number): Promise<void> {
+  async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate, requireHistory = false, meetingReadRevision?: number, options?: BotSendOptions): Promise<void> {
     // Include journal preparation and wake time. Count only owner messages
     // that actually produce visible text, once, after the draft is saved.
     const cold = !this.#sandbox || this.#toolsChanged;
     let firstTextStart = from === "owner" ? performance.now() : undefined;
+    const turnMode: TcapTurnMode = options?.turnMode ?? "interactive";
+    const idleOverrideMs = options?.idleOverrideMs !== undefined && Number.isFinite(options.idleOverrideMs) && options.idleOverrideMs >= 0
+      ? Math.floor(options.idleOverrideMs)
+      : undefined;
+    const hookContext: BotStateHookContext = { layout: this.layout, owner: owner ?? this.#ownerDid, from, mode: turnMode };
     if (this.#busy) {
       this.#metrics?.recordError("busy");
       sink.error("busy");
@@ -599,16 +635,21 @@ export class Bot {
       error: code => { this.#metrics?.recordError(code); turnJournal?.finishDraft({ type: "error", code }); output.error(code); },
     };
     this.#busy = true;
+    this.#idleOverrideMs = idleOverrideMs;
+    this.#pendingSettledHook = undefined;
     this.#clearIdle();
     let state: "starting" | "working" = this.#sandbox && !this.#toolsChanged ? "working" : "starting";
     sink.status(state);
     const heartbeat = setInterval(() => sink.status(state), HEARTBEAT_MS);
     let metered = false;
+    let turnAttempted = false;
+    let activeSandbox: Sandbox | undefined;
     try {
       let sandbox: Sandbox;
       try {
         if (this.#toolsChanged) await this.#waitForTools();
-        sandbox = await this.#ensure();
+        sandbox = await this.#ensure(owner);
+        activeSandbox = sandbox;
         this.#markUsed();
         await sandbox.refreshEgress();
         await this.#syncAsks({ outside: from === "bot" });
@@ -650,8 +691,17 @@ export class Bot {
       // OMP caches its tool list and resumes previous conversations. Refresh the
       // current bot's rules on owner turns only. The gateway rechecks every write.
       const hint = from === "owner" && policy && !text.startsWith("/") ? feedPolicyHint(policy) : "";
-      const prompt = hint + promptText(text, from, date);
+      let prompt = hint + promptText(text, from, date);
+      if (this.#options.stateHook?.beforeTurnPrompt) {
+        try {
+          const framed = await this.#options.stateHook.beforeTurnPrompt(hookContext, prompt);
+          if (typeof framed === "string" && framed.length > 0) prompt = framed;
+        } catch {
+          // Degrade to the unframed prompt when the hook fails.
+        }
+      }
       if ((!messenger && !meetings) || !sandbox.onHostToolCall) {
+        turnAttempted = true;
         await this.#turn(sandbox, prompt, sink);
         return;
       }
@@ -664,6 +714,7 @@ export class Bot {
         return;
       }
       try {
+        turnAttempted = true;
         await this.#turn(sandbox, prompt, sink, messenger, meetings?.nonce);
       } finally {
         try { await sandbox.request({ type: "set_host_tools", tools: [] }, HOST_TOOLS_TIMEOUT_MS); }
@@ -679,6 +730,16 @@ export class Bot {
         catch { turnJournal.append({ type: "provenance", verified: false }); }
       }
       if (metered) await this.#launcher.endTurn?.(this.layout).catch(() => {});
+      if (turnAttempted && this.#options.stateHook?.afterTurnSettled) {
+        if (this.#settled) {
+          if (activeSandbox) {
+            try { await activeSandbox.snapshot(); } catch { /* ignore snapshot errors */ }
+          }
+          try { await this.#options.stateHook.afterTurnSettled(hookContext); } catch { /* ignore hook errors */ }
+        } else {
+          this.#pendingSettledHook = hookContext;
+        }
+      }
       this.#busy = false;
       this.#armIdle();
     }
@@ -832,7 +893,7 @@ export class Bot {
     await this.#afterDeletion();
     const actions = new ActionStore(this.layout);
     if (actions.has(id)) {
-      if (input.decision !== "decline") return { ok: false, error: "invalid" };
+      if (input.decision !== "decline" || input.termsOf !== undefined) return { ok: false, error: "invalid" };
       const result = actions.decline(id);
       if (result.ok) {
         log("action_resolved", this.layout.botId, { outcome: "declined" });
@@ -1343,7 +1404,7 @@ export class Bot {
     return promise;
   }
 
-  #ensure(): Promise<Sandbox> {
+  #ensure(owner?: string): Promise<Sandbox> {
     if (this.#sandbox) return Promise.resolve(this.#sandbox);
     // Erased: nothing starts, and no start is left parked on the erase that is stopping this bot.
     if (this.#retired) return Promise.reject(new Error("bot_retired"));
@@ -1363,6 +1424,7 @@ export class Bot {
       let sandbox: Sandbox;
       try {
         this.#toolsChanged = false;
+        await this.#options.stateHook?.onLaunchHydrate?.(this.layout, owner ?? this.#ownerDid);
         sandbox = await this.#launcher.launch(this.layout, this.#name);
       } catch (error) {
         this.#releasePlace();
@@ -1376,6 +1438,15 @@ export class Bot {
       sandbox.onFrame(frame => {
         if (frame.type !== "session_settled") return;
         this.#settled = true;
+        const pendingHook = this.#pendingSettledHook;
+        this.#pendingSettledHook = undefined;
+        if (pendingHook && this.#options.stateHook?.afterTurnSettled) {
+          void sandbox.snapshot().finally(async () => {
+            try { await this.#options.stateHook?.afterTurnSettled?.(pendingHook); } catch { /* ignore hook errors */ }
+            this.#armIdle();
+          });
+          return;
+        }
         void sandbox.snapshot();
         this.#armIdle();
       });
@@ -1461,9 +1532,16 @@ export class Bot {
       void this.#stop(sandbox);
       return;
     }
+    const delay = this.#idleOverrideMs ?? this.#options.idleMs;
+    if (delay <= 0) {
+      this.#idleOverrideMs = undefined;
+      void this.#stop(sandbox);
+      return;
+    }
     this.#idle = setTimeout(() => {
+      this.#idleOverrideMs = undefined;
       if (this.#sandbox === sandbox && !this.#busy && this.#listing === 0) void this.#stop(sandbox);
-    }, this.#options.idleMs);
+    }, delay);
   }
 }
 

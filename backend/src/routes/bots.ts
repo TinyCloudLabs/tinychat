@@ -7,6 +7,7 @@ import { botsConnectFetch, validateBotsConnectHost } from "../bots-transport";
 import { type Environment, signedCallHeader } from "../bots-signed-call";
 import { Router } from "express";
 import { feedPostCommand, feedPostsView, feedTaskAcceptV2, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
+import { isSha256Hex } from "@tinyboilerplate/core/tcap";
 import type { Request, RequestHandler, Response } from "express";
 import { botCaps, CAP_MODE, type CapMode, type PlanName } from "../bot-caps";
 import { isBotActivityRecord } from "../bot-history.js";
@@ -26,6 +27,8 @@ export interface BotsConfig {
   onTurnFinished?: () => void;
   /** Recover an enrolled sibling's existing grant after the supervisor restarts before the first turn. */
   restoreHistory?: (address: string, key: string) => Promise<boolean>;
+  /** Hydrate per-bot sovereign state into an empty supervisor disk before the first turn (Slice 1B seam). */
+  hydrateState?: (address: string, key: string) => Promise<boolean>;
   /** Current owner-scoped admission for an outgoing turn, supplied by the registry. */
   listForTurn?: (ownerDid: string, sourceKey: string) => Promise<string[]>;
   /** The name the owner sees for the bot a turn goes to, supplied by the registry; it only words the bot's prompt. */
@@ -204,23 +207,32 @@ function asksSettingsBody(body: unknown): { enabled: boolean } | null {
   return isPlainObject(body) && Object.keys(body).length === 1 && typeof body.enabled === "boolean" ? { enabled: body.enabled } : null;
 }
 
-type AskAnswerBody = { decision: "decline" | "stop" | "retry" } | { decision: "answer"; answer: string } | { decision: "answer"; choice: number } | { decision: "approve"; binding: string };
+type AskAnswerBody =
+  | { decision: "decline"; termsOf?: string }
+  | { decision: "stop" | "retry" }
+  | { decision: "answer"; answer: string; termsOf?: string }
+  | { decision: "answer"; choice: number; termsOf?: string }
+  | { decision: "approve"; binding: string };
 
 const ACTION_BINDING = /^[0-9a-f]{64}$/;
 
 /**
  * A decline, stop (an approved secret request) or retry (a failed one), an answer given as text (1 to 280 characters)
- * or as the index of one of the choices, or the owner's Send on a proposal card naming the binding the card showed;
- * nothing else is taken. The service checks which fits the request.
+ * or as the index of one of the choices (with optional TCAP `termsOf` digest), or the owner's Send on a proposal card
+ * naming the binding the card showed; nothing else is taken. The service checks which fits the request.
  */
 function askAnswerBody(body: unknown): AskAnswerBody | null {
   if (!isPlainObject(body)) return null;
   const keys = Object.keys(body);
-  if (body.decision === "decline" || body.decision === "stop" || body.decision === "retry") return keys.length === 1 ? { decision: body.decision } : null;
+  if (body.decision === "stop" || body.decision === "retry") return keys.length === 1 ? { decision: body.decision } : null;
   if (body.decision === "approve") return keys.length === 2 && typeof body.binding === "string" && ACTION_BINDING.test(body.binding) ? { decision: "approve", binding: body.binding } : null;
-  if (body.decision !== "answer" || keys.length !== 2) return null;
-  if (typeof body.answer === "string") return body.answer.length >= 1 && body.answer.length <= MAX_ASK_ANSWER * 2 ? { decision: "answer", answer: body.answer } : null;
-  return typeof body.choice === "number" && Number.isInteger(body.choice) && body.choice >= 0 && body.choice < MAX_ASK_CHOICES ? { decision: "answer", choice: body.choice } : null;
+  const hasTerms = Object.hasOwn(body, "termsOf");
+  if (hasTerms && !isSha256Hex(body.termsOf)) return null;
+  const terms = hasTerms ? { termsOf: body.termsOf as string } : {};
+  if (body.decision === "decline") return keys.length === (hasTerms ? 2 : 1) ? { decision: "decline", ...terms } : null;
+  if (body.decision !== "answer" || keys.length !== (hasTerms ? 3 : 2)) return null;
+  if (typeof body.answer === "string") return body.answer.length >= 1 && body.answer.length <= MAX_ASK_ANSWER * 2 ? { decision: "answer", answer: body.answer, ...terms } : null;
+  return typeof body.choice === "number" && Number.isInteger(body.choice) && body.choice >= 0 && body.choice < MAX_ASK_CHOICES ? { decision: "answer", choice: body.choice, ...terms } : null;
 }
 
 function toAsksSettings(payload: unknown): { enabled: boolean } | null {
@@ -237,6 +249,7 @@ interface QuestionRequestView {
   resolvedAt?: string;
   question?: string;
   choices?: string[];
+  termsOf?: string;
   answer?: string;
   undelivered?: true;
 }
@@ -286,7 +299,7 @@ function toSecretRequest(value: Record<string, unknown>, common: Omit<SecretRequ
 /** Rebuilds one request from the contract fields; null when the service's answer does not have the contract's shape. */
 function toAskRequest(value: unknown): AskRequestView | null {
   if (!isPlainObject(value)) return null;
-  const { id, kind, state, askedAt, expiresAt, outside, resolvedAt, question, choices, answer, undelivered } = value;
+  const { id, kind, state, askedAt, expiresAt, outside, resolvedAt, question, choices, termsOf, answer, undelivered } = value;
   if (typeof id !== "string" || !ASK_REQUEST_ID.test(id)) return null;
   if (!shortText(askedAt, 40) || !shortText(expiresAt, 40) || typeof outside !== "boolean") return null;
   if (resolvedAt !== undefined && !shortText(resolvedAt, 40)) return null;
@@ -301,11 +314,13 @@ function toAskRequest(value: unknown): AskRequestView | null {
   if (question !== undefined && !shortText(question, MAX_ASK_ANSWER * 2)) return null;
   if (answer !== undefined && !shortText(answer, MAX_ASK_ANSWER * 2)) return null;
   if (choices !== undefined && (!Array.isArray(choices) || choices.length > MAX_ASK_CHOICES || !choices.every(choice => shortText(choice, 120)))) return null;
+  if (termsOf !== undefined && !isSha256Hex(termsOf)) return null;
   return {
     id, kind: "ask", state: state as AskState, askedAt, expiresAt, outside,
     ...(resolvedAt !== undefined ? { resolvedAt } : {}),
     ...(question !== undefined ? { question } : {}),
     ...(choices !== undefined ? { choices: [...(choices as string[])] } : {}),
+    ...(termsOf !== undefined ? { termsOf } : {}),
     ...(answer !== undefined ? { answer } : {}),
     ...(undelivered ? { undelivered: true as const } : {}),
   };
@@ -716,9 +731,13 @@ export function createBotsRouter(opts: {
   const sendAsks = async (res: Response, upstream: Promise<globalThis.Response>, rebuild: (payload: unknown) => unknown | Promise<unknown>, decided = false): Promise<void> => {
     try {
       const response = await upstream;
-      // Older supervisors can still refuse an approved Send as held; keep that rolling-upgrade response readable.
-      const held = decided && response.status === 409 && (await response.clone().json().catch(() => null) as { error?: unknown } | null)?.error === "held";
-      const refused = response.status === 404 ? { status: 404, error: "not_found" } : held ? { status: 409, error: "held" }
+      // Older supervisors can still refuse an approved Send as held; TCAP supervisors refuse stale terms as terms_changed.
+      const conflictError = decided && response.status === 409
+        ? (await response.clone().json().catch(() => null) as { error?: unknown } | null)?.error
+        : undefined;
+      const refused = response.status === 404 ? { status: 404, error: "not_found" }
+        : conflictError === "terms_changed" ? { status: 409, error: "terms_changed" }
+        : conflictError === "held" ? { status: 409, error: "held" }
         : decided && response.status === 409 ? { status: 409, error: "not_pending" }
         : response.status === 400 ? { status: 400, error: "invalid" } : undefined;
       if (refused) {
@@ -947,6 +966,24 @@ export function createBotsRouter(opts: {
       let upstream = await dispatch();
       // A 428 means the supervisor has not started the turn. Never retry a timeout, interrupted
       // stream or other ambiguous response. Sign the retry afresh, with the original owner and key.
+      if (upstream.status === 428 && config!.hydrateState) {
+        const precheck = await upstream.clone().json().catch(() => null) as { error?: unknown } | null;
+        if (precheck?.error === "state_hydration_required") {
+          await upstream.body?.cancel();
+          controller.signal.throwIfAborted();
+          const hydrated = await config!.hydrateState(address, key);
+          controller.signal.throwIfAborted();
+          if (!hydrated) throw new Error("upstream");
+          upstream = await dispatch();
+          if (upstream.status === 428) {
+            const retryCheck = await upstream.clone().json().catch(() => null) as { error?: unknown } | null;
+            if (retryCheck?.error === "state_hydration_required") {
+              await upstream.body?.cancel();
+              throw new Error("upstream");
+            }
+          }
+        }
+      }
       if (requireHistory && upstream.status === 428) {
         await upstream.body?.cancel();
         controller.signal.throwIfAborted();

@@ -6,6 +6,7 @@ import {
   asksFile, type AsksGateway, AskStore, composeReply, DECLINE_COOLDOWN_MS, EXPIRY_MS, type NewAsk, parseAnswerInput, parseAsksPush,
   readAsksEnabled, REPLY_KEEP_MS, requestsFile, sweepAsks, syncAsks, writeAsksEnabled,
 } from "../asks";
+import { computeAskTermsOf } from "../tcap/index";
 import { type GatewayConfig, PINNED_FETCH_URL, PINNED_UPSTREAM, PINNED_WEB_API } from "../config";
 import { Gateway } from "../gateway";
 import { botLayout } from "../layout";
@@ -97,8 +98,16 @@ describe("a request's life", () => {
     store().ingest([ask(A)]);
     store().ingest([ask(A), ask(B, { question: "Second?", choices: [] })]);
     expect(store().list()).toEqual([
-      { id: A, kind: "ask", state: "pending", askedAt: new Date(T0).toISOString(), expiresAt: new Date(T0 + EXPIRY_MS).toISOString(), outside: false, question: QUESTION, choices: ["Oslo", "Bergen"] },
-      { id: B, kind: "ask", state: "pending", askedAt: new Date(T0).toISOString(), expiresAt: new Date(T0 + EXPIRY_MS).toISOString(), outside: false, question: "Second?", choices: [] },
+      {
+        id: A, kind: "ask", state: "pending", askedAt: new Date(T0).toISOString(), expiresAt: new Date(T0 + EXPIRY_MS).toISOString(),
+        outside: false, question: QUESTION, choices: ["Oslo", "Bergen"],
+        termsOf: computeAskTermsOf({ id: A, question: QUESTION, choices: ["Oslo", "Bergen"], outside: false, expiresAt: T0 + EXPIRY_MS }),
+      },
+      {
+        id: B, kind: "ask", state: "pending", askedAt: new Date(T0).toISOString(), expiresAt: new Date(T0 + EXPIRY_MS).toISOString(),
+        outside: false, question: "Second?", choices: [],
+        termsOf: computeAskTermsOf({ id: B, question: "Second?", choices: [], outside: false, expiresAt: T0 + EXPIRY_MS }),
+      },
     ]);
   });
 

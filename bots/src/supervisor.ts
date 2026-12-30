@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { rootProblem } from "./retention";
 import { BotManager } from "./bot";
 import { createAdmissionClient } from "./bot-admission";
-import { supervisorConfig } from "./config";
+import { inferenceProvider, supervisorConfig } from "./config";
 import { OwnerManifests } from "./manifest";
 import { RunscHost } from "./sandbox";
 import { createApp, MAX_QUEUED_BYTES } from "./server";
+import { defaultRuntimeDescriptor, privacyRegimeForProvider } from "./tcap/index";
 import { readCgroupTelemetry, readDiskTelemetry, type SupervisorTelemetry } from "./telemetry";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -123,6 +124,11 @@ Bun.serve({
     feedTasksControlSocket: join(cfg.egressRoot, "control.sock"),
     mcpEventsControlSocket: process.env.BOTS_MCP_EVENTS_ENABLED === "true" ? join(cfg.egressRoot, "control.sock") : undefined,
     telemetry: collectTelemetry,
+    runtimeDescriptor: defaultRuntimeDescriptor("private", {
+      runtime: "phala-tdx",
+      teeHost: true,
+      privacyRegime: privacyRegimeForProvider(inferenceProvider(process.env)),
+    }),
   }),
 });
 console.log(

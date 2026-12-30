@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { BotManager } from "../../bots/src/bot";
 import { OwnerManifests } from "../../bots/src/manifest";
 import { rootProblem } from "../../bots/src/retention";
+import { defaultRuntimeDescriptor } from "../../bots/src/tcap/index";
 import { regularApp } from "./app";
 import { regularConfig } from "./config";
 import { socketGatewayControl } from "./gateway-front";
@@ -49,12 +50,18 @@ const bots = new BotManager(
   cfg.maxRunning,
 );
 
+const runtimeDescriptor = defaultRuntimeDescriptor("regular", {
+  runtime: cfg.provider.kind === "gke" ? "gke-sandbox" : "local-byo",
+  teeHost: false,
+  privacyRegime: cfg.provider.kind === "gke" ? "byo-cloud" : "local",
+});
+
 Bun.serve({
   port: cfg.port,
   // Waking a sandbox can take a while before the first byte of a list response.
   idleTimeout: 240,
   maxRequestBodySize: 1024 * 1024,
-  fetch: regularApp({ secret: cfg.serviceSecret, accounts: cfg.accounts, bots, manifest: new OwnerManifests(manifestRoot) }),
+  fetch: regularApp({ secret: cfg.serviceSecret, accounts: cfg.accounts, bots, manifest: new OwnerManifests(manifestRoot), runtimeDescriptor }),
 });
 console.log(JSON.stringify({ bots: "listening", runtime: "regular", provider: cfg.provider.kind, port: cfg.port, model: cfg.model, idleMs: cfg.idleMs }));
 

@@ -22,7 +22,8 @@ function moduleGraph(entries: string[]): { files: Set<string>; packages: Set<str
         continue;
       }
       const target = resolve(dirname(file), path);
-      queue.push(existsSync(`${target}.ts`) ? `${target}.ts` : target);
+      const tsTarget = target.endsWith(".js") ? `${target.slice(0, -3)}.ts` : `${target}.ts`;
+      queue.push(existsSync(tsTarget) ? tsTarget : target);
     }
   }
   return { files, packages };

@@ -13,6 +13,7 @@ import { isRecord } from "./guards";
 import { type BotLayout, botLayout, botRole, type LayoutRoots } from "./layout";
 import { BOT_ID } from "./owner";
 import { joinSites, knownSecret, MAX_SITES, SECRET_NAME, secretSites, writeMethods } from "./secret-catalog";
+import { computeAskTermsOf, isSha256Hex } from "./tcap/index";
 
 export const MAX_QUESTION_CHARS = 280;
 export const MAX_CHOICES = 4;
@@ -228,6 +229,8 @@ export interface QuestionRequest {
   resolvedAt?: string;
   question?: string;
   choices?: string[];
+  /** TCAP v1 exact-terms SHA-256 digest of the pending question card. */
+  termsOf?: string;
   answer?: string;
   /** Answered, declined or stopped, and Main has not been told yet (so the app may deliver it). `answer` is present only while answered and undelivered. */
   undelivered?: true;
@@ -298,18 +301,22 @@ export interface AppOrigin {
  * A checked owner decision. On a question: a decline, or an answer given as text or as the index of one of the
  * choices. On a secret request: a decline (pending), stop (approved), or retry (failed).
  */
-export type AnswerInput = { decision: "decline" } | { decision: "stop" } | { decision: "retry" }
-  | { decision: "answer"; answer: string; choice?: undefined } | { decision: "answer"; choice: number; answer?: undefined };
-export type AnswerResult = { ok: true; request: AskRequest } | { ok: false; error: "not_pending" | "invalid" };
+export type AnswerInput = { decision: "decline"; termsOf?: string } | { decision: "stop" } | { decision: "retry" }
+  | { decision: "answer"; answer: string; choice?: undefined; termsOf?: string } | { decision: "answer"; choice: number; answer?: undefined; termsOf?: string };
+export type AnswerResult = { ok: true; request: AskRequest } | { ok: false; error: "not_pending" | "invalid" | "terms_changed" };
 
-/** The body of `POST .../answer`: exactly a decline, stop or retry, or an answer given as text or as the index of a choice. */
+/** The body of `POST .../answer`: exactly a decline, stop or retry, or an answer given as text or as the index of a choice, with optional TCAP `termsOf` digest. */
 export function parseAnswerInput(input: unknown): AnswerInput | undefined {
   if (!isRecord(input)) return undefined;
   const keys = Object.keys(input);
-  if (input.decision === "decline" || input.decision === "stop" || input.decision === "retry") return keys.length === 1 ? { decision: input.decision } : undefined;
-  if (input.decision !== "answer" || keys.length !== 2) return undefined;
-  if ("answer" in input) return typeof input.answer === "string" ? { decision: "answer", answer: input.answer } : undefined;
-  if ("choice" in input) return typeof input.choice === "number" && Number.isSafeInteger(input.choice) ? { decision: "answer", choice: input.choice } : undefined;
+  if (input.decision === "stop" || input.decision === "retry") return keys.length === 1 ? { decision: input.decision } : undefined;
+  const hasTerms = Object.hasOwn(input, "termsOf");
+  if (hasTerms && !isSha256Hex(input.termsOf)) return undefined;
+  const terms = hasTerms ? { termsOf: input.termsOf as string } : {};
+  if (input.decision === "decline") return keys.length === (hasTerms ? 2 : 1) ? { decision: "decline", ...terms } : undefined;
+  if (input.decision !== "answer" || keys.length !== (hasTerms ? 3 : 2)) return undefined;
+  if ("answer" in input) return typeof input.answer === "string" ? { decision: "answer", answer: input.answer, ...terms } : undefined;
+  if ("choice" in input) return typeof input.choice === "number" && Number.isSafeInteger(input.choice) ? { decision: "answer", choice: input.choice, ...terms } : undefined;
   return undefined;
 }
 
@@ -578,9 +585,15 @@ export class AskStore {
         ...undelivered,
       };
     }
+    const pendingQuestion = ask.state === "pending" && ask.question !== undefined;
+    const choices = ask.choices ?? [];
     return {
       ...common, kind: "ask", state: ask.state as AskState,
-      ...(ask.state === "pending" && ask.question !== undefined ? { question: ask.question, choices: ask.choices ?? [] } : {}),
+      ...(pendingQuestion ? {
+        question: ask.question,
+        choices,
+        termsOf: computeAskTermsOf({ id: ask.id, question: ask.question!, choices, outside: ask.outside, expiresAt: ask.expiresAt }),
+      } : {}),
       ...(ask.undelivered && ask.state === "answered" && ask.answer !== undefined ? { answer: ask.answer } : {}),
       ...undelivered,
     };
@@ -604,9 +617,23 @@ export class AskStore {
   answer(id: string, input: AnswerInput): AnswerResult {
     const asks = this.#load();
     const ask = asks.find(held => held.id === id);
-    if (ask?.kind === "secret") return this.#decideSecret(asks, ask, input);
+    if (ask?.kind === "secret") {
+      if ("termsOf" in input && input.termsOf !== undefined) return { ok: false, error: "invalid" };
+      return this.#decideSecret(asks, ask, input);
+    }
     if (!ask || ask.state !== "pending") return { ok: false, error: "not_pending" };
     if (input.decision === "stop" || input.decision === "retry") return { ok: false, error: "invalid" };
+    if (input.termsOf !== undefined) {
+      if (ask.question === undefined) return { ok: false, error: "terms_changed" };
+      const expectedTerms = computeAskTermsOf({
+        id: ask.id,
+        question: ask.question,
+        choices: ask.choices ?? [],
+        outside: ask.outside,
+        expiresAt: ask.expiresAt,
+      });
+      if (input.termsOf !== expectedTerms) return { ok: false, error: "terms_changed" };
+    }
     let answer: string | undefined;
     if (input.decision === "answer") {
       answer = "choice" in input && input.choice !== undefined ? ask.choices?.[input.choice] : plainAskText(input.answer, MAX_ANSWER_CHARS);
