@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { loadRenewalReceipt } from "@tinyboilerplate/client";
 import type { PersistedSessionData } from "@tinycloud/web-sdk";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { installLocalStorage } from "@/test/localStorage";
 import { admitSignInRenewal } from "./renewalReceipt";
 import { fixture } from "./renewalReceipt.fixture";
 
@@ -14,17 +15,18 @@ let node: ReturnType<typeof Bun.serve>;
 let published: unknown;
 let delegateStatus: number | "hang";
 let presented: string[];
+let restoreStorage: () => void;
 
 beforeEach(() => {
   const values = new Map<string, string>();
-  globalThis.localStorage = {
+  restoreStorage = installLocalStorage({
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => void values.set(key, value),
     removeItem: (key: string) => void values.delete(key),
     clear: () => values.clear(),
     key: () => null,
     get length() { return values.size; },
-  } as Storage;
+  } as Storage);
   presented = [];
   delegateStatus = 200;
   node = Bun.serve({
@@ -43,7 +45,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => node.stop(true));
+afterEach(() => {
+  restoreStorage();
+  node.stop(true);
+});
 
 function admit(address: string, record: PersistedSessionData, renewal: unknown, load = async () => record as PersistedSessionData | null, arrivedAt: number | undefined = performance.now()) {
   return admitSignInRenewal({

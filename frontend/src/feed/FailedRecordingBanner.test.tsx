@@ -2,17 +2,27 @@ import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
+import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 import type { CalendarAutojoinOutcome } from "@/lib/connectors/calendarAutojoinApi";
 import { createFailedRecordingDismissals, FAILED_RECORDING_WINDOW_MS } from "@/lib/connectors/failedRecordingNotice";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 
 let restore: (() => void) | undefined;
 let root: Root | undefined;
+let clock: FakeClock | undefined;
 afterEach(async () => {
-  if (root) await act(async () => root!.unmount());
-  root = undefined;
-  restore?.();
-  restore = undefined;
+  try {
+    if (root) await act(async () => root!.unmount());
+  } finally {
+    root = undefined;
+    try {
+      clock?.restore();
+    } finally {
+      clock = undefined;
+      restore?.();
+      restore = undefined;
+    }
+  }
 });
 
 const NOW = Date.parse("2026-11-28T12:00:00.000Z");
@@ -39,8 +49,9 @@ function fakeCalendar(reads: Array<CalendarAutojoinOutcome[] | Error>) {
   };
 }
 
-async function mount(calendar: ReturnType<typeof fakeCalendar>, opts: { subject?: string | null; now?: () => number; pollMs?: number; dismissals?: ReturnType<typeof createFailedRecordingDismissals> } = {}) {
+async function mount(calendar: ReturnType<typeof fakeCalendar>, opts: { subject?: string | null; now?: () => number; pollMs?: number; dismissals?: ReturnType<typeof createFailedRecordingDismissals>; fakeClock?: boolean } = {}) {
   restore = installDom();
+  if (opts.fakeClock) clock = installFakeClock();
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -109,14 +120,21 @@ test("Dismiss hides every recording the card counts, and survives a reload of th
 test("a recording that fails after a dismissal shows its own card", async () => {
   const dismissals = createFailedRecordingDismissals(() => memoryStorage());
   const calendar = fakeCalendar([[failed("a")], [failed("a"), failed("b", { title: "Next", start: NOW - 60_000 })]]);
-  const view = await mount(calendar, { dismissals, pollMs: 10 });
+  const pollMs = 10;
+  const view = await mount(calendar, { dismissals, pollMs, fakeClock: true });
   expect(view.card()).not.toBeNull();
   await view.dismiss();
   expect(view.card()).toBeNull();
-  await view.wait(60);
+
+  // advance() runs the poll inside act(), including the resulting React render.
+  await clock!.advance(pollMs);
+
   expect(view.text()).toContain("A meeting recording did not finish");
   expect(view.text()).toContain("Next: ");
   expect(view.text()).not.toContain("recordings did not finish");
+
+  await clock!.advance(pollMs);
+  expect(view.text()).toContain("Next: ");
 });
 
 test("an unchanged poll leaves the card's elements untouched, so nothing is announced again", async () => {

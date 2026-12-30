@@ -118,6 +118,7 @@ interface Props {
   now: number;
   /** Expanded in place: context, links, details and history show. */
   expanded?: boolean;
+  earlierConversation?: HomeFeedEntry["earlierConversation"];
   /** A newer issuance replaced this card: drafts stay, but nothing more is sent for it. */
   stale?: boolean;
   /** The card has expired: details and conversation stay readable, but actions are disabled. */
@@ -134,6 +135,7 @@ interface Props {
   ratingResponses?: readonly FeedResponse[];
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
   prepareOpenKeyDone?: PrepareOpenKeyDone;
+  commentDraftKey?: string;
   onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
   onOwnerSaved: () => void;
   /** After Ask me later: the card has gone until `until`; the page says when it comes back, with Undo. */
@@ -447,8 +449,8 @@ export function SitrepCard(props: Props) {
     const saved = await perform(() => messageAgent(value, (message) => { notice = message; }));
     return saved ? notice ?? true : false;
   }));
-  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
-    draft={prepareDone ? commentDraft : undefined} onSend={sendComment} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
+  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} earlier={props.earlierConversation} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
+    draft={prepareDone ? commentDraft : undefined} draftKey={props.commentDraftKey} onSend={sendComment} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
   // A non-option action counting down, with "Undo · N"; it stands where the card's controls were. An option's own
   // countdown (`chosen`) shows in its row instead.
   // An ask's "Drop this card" says what is happening while it waits, with the same Undo as a comment's (Monica).

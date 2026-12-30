@@ -10,6 +10,7 @@ import { installDom } from "@/test/dom";
 import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 import { BriefMarkdown } from "./BriefMarkdown";
 import { CardConversation } from "./CardConversation";
+import { FeedCommentDraftScope } from "./commentDrafts";
 import { shownTitle } from "./cardTitle";
 import { HomeCardView } from "./FeedView";
 import { HomeFeedEntries } from "./HomeFeedEntries";
@@ -121,6 +122,74 @@ test("agent reply bubbles in CardConversation and BriefMarkdown turn inline link
   expect(briefHtml).toContain('href="https://explorer.tinycloud.xyz/review"');
   expect(briefHtml).toContain(">Teleport preview</a>");
   expect(PostPage).toBeDefined();
+});
+
+test("A Feed card keeps its comment draft after leaving and returning to the render window", async () => {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.add(root);
+  const render = (inWindow: boolean) => act(async () => root.render(
+    <FeedCommentDraftScope account="test-account">
+      <main>
+        {inWindow && <article><CardConversation lines={[]} to="Agent" draftKey="question" onSend={async () => true} /></article>}
+      </main>
+    </FeedCommentDraftScope>
+  ));
+  const openComment = async () => {
+    await act(async () => host.querySelector<HTMLButtonElement>("article button")!.click());
+    return host.querySelector<HTMLTextAreaElement>("article textarea")!;
+  };
+
+  await render(true);
+  const feed = host.querySelector("main");
+  const field = await openComment();
+  await act(async () => {
+    field.value = "Check the baggage allowance.";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await render(false);
+  expect(field.isConnected).toBe(false);
+  expect(host.querySelector("main")).toBe(feed);
+  await render(true);
+  expect((await openComment()).value).toBe("Check the baggage allowance.");
+});
+
+test("Unmounting a stale comment composer cannot restore its refused send over the current draft", async () => {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.add(root);
+  const sent: string[] = [];
+  const render = (old: "active" | "stale" | "gone", editor?: string) => act(async () => root.render(
+    <FeedCommentDraftScope account="test-account">
+      {old !== "gone" && <div key="old" id="old"><CardConversation lines={[]} to={old === "active" ? "Agent" : undefined}
+        stale={old === "stale"} draftKey="question" onSend={async (text) => { sent.push(text); return true; }} /></div>}
+      {editor && <div key={editor} id="current"><CardConversation lines={[]} to="Agent" draftKey="question"
+        onSend={async (text) => { sent.push(text); return true; }} /></div>}
+    </FeedCommentDraftScope>
+  ));
+  const type = (parent: string, value: string) => act(async () => {
+    const field = host.querySelector<HTMLTextAreaElement>(`${parent} textarea`)!;
+    field.value = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+
+  await render("active");
+  await click("#old button");
+  await type("#old", "Old send");
+  await click("#old form button:not([aria-label])");
+  expect(host.querySelector("#old [data-outgoing=held]")?.textContent).toContain("Old send");
+  await render("stale", "first");
+  await click("#current button");
+  await type("#current", "Current unsent text");
+  await render("gone", "second");
+  await click("#current button");
+  expect(host.querySelector<HTMLTextAreaElement>("#current textarea")?.value).toBe("Current unsent text");
+  expect(sent).toEqual([]);
 });
 
 test("BriefSheet avoids WebKit sm:h-fit collapse, LinkSheet layers above z-50 dialogs, and DesktopCard yields Escape and focus when a top dialog is open", async () => {

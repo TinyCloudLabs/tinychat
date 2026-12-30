@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.19.4
+
+### Patch Changes
+
+- 8d5da13: TrustBot follows your settings when it reads your meetings, feed and chats or uploaded files.
+
 ## 0.19.4-beta.0
 
 ### Patch Changes

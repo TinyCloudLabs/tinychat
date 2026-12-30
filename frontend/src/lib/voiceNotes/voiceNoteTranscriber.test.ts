@@ -8,7 +8,7 @@
 //   4. after a save the note stays "done" (never offered again) until the list catches up;
 //   5. one transcriber per account DID.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { memoryHoldStore } from "@/harness/memoryHoldStore";
@@ -22,6 +22,7 @@ import {
   type VoiceNoteConsentStore,
   type VoiceNoteHoldStore,
   type VoiceNoteTranscriberEvent,
+  type VoiceNoteTranscriberTimer,
   type VoiceNoteTranscriptionStatus,
 } from "./voiceNoteTranscription";
 import { isSourcePinned } from "./sourcePins";
@@ -103,6 +104,28 @@ type Run = {
   reject: (err: unknown) => void;
 };
 
+const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+const timer: VoiceNoteTranscriberTimer = {
+  schedule(callback, delayMs) {
+    const handle = setTimeout(() => {
+      pendingTimers.delete(handle);
+      callback();
+    }, delayMs);
+    pendingTimers.add(handle);
+    return handle;
+  },
+  cancel(handle) {
+    const timeout = handle as ReturnType<typeof setTimeout>;
+    clearTimeout(timeout);
+    pendingTimers.delete(timeout);
+  },
+};
+
+afterEach(() => {
+  for (const handle of pendingTimers) clearTimeout(handle);
+  pendingTimers.clear();
+});
+
 /** A transcriber whose per-note work is controlled by the test, one deferred run per note. */
 function setup(opts: { consented?: boolean; cloud?: VoiceNoteCloud | null; pending?: string[]; capabilities?: () => Promise<PrivateCloudCapabilities>; holds?: VoiceNoteHoldStore } = {}) {
   const { cloud, calls } = fakeCloud({ pending: opts.pending, capabilities: opts.capabilities });
@@ -115,6 +138,7 @@ function setup(opts: { consented?: boolean; cloud?: VoiceNoteCloud | null; pendi
     consent,
     tcw: () => TEST_TCW,
     holds: opts.holds ?? memoryHoldStore(),
+    timer,
     sleep: async (ms) => {
       sleeps.push(ms);
     },

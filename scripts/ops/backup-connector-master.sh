@@ -1,48 +1,25 @@
 #!/usr/bin/env bash
 # One-off backup of CONNECTOR_CREDENTIAL_MASTER into the owner's TinyCloud Secrets (TC-3895).
+# This backup covers only the key. Restoring it, or restoring older credential rows with it, requires
+# separate approval because a deleted person's calendar sign-in could become readable again.
 #
-# Security contract:
-# - Never prints, echoes, logs, writes to a file or passes as a command-line argument the secret value.
-# - Copies CONNECTOR_CREDENTIAL_MASTER into a non-exported shell variable and unsets the env var before
-#   spawning any child process, so npx/node/tinycloud never inherit it.
-# - Runs only on refs/heads/main and only after verifying auth whoami ownerDid == OWNER_DID
-#   (exact chain ID and case-insensitive address).
-# - Always uses pinned `npx -y -p @tinycloud/cli@1.8.0 tinycloud` with an ephemeral TC_HOME and profile
-#   (connector-master-backup), never sets TC_PRIVATE_KEY, directs all CLI stdout/stderr to private temp
-#   files deleted in a trap, kills the login process group on timeout/exit and runs auth logout
-#   unconditionally in the EXIT trap.
-# - Requests the narrowest single-name manifest: tinycloud.kv get+put on vault/secrets/CONNECTOR_CREDENTIAL_MASTER
-#   and tinycloud.capabilities read on the secrets space root; no network-wide decrypt and no vault listing.
-# - Add-only: refuses to overwrite an existing secret.
-# - Prints only fixed status lines, the one OpenKey approval link and:
-#     secret=CONNECTOR_CREDENTIAL_MASTER sha256_prefix=<8 lowercase hex> match=<yes|no|unverified>
+# The public log gets only fixed statuses, age ciphertext for the approval URL, and match=yes/no.
+# The secret stays in runner memory except when sent on stdin to the CLI to seal it in the owner's vault.
+# The temporary CLI profile, private diagnostics and waiting process are removed on exit.
+# The manifest names one KV record and its own encryption key. No network-wide decrypt or listing.
+# The CLI checks absence immediately before put; the concurrency group serializes this workflow,
+# not writes from elsewhere. An existing value is read and compared, never written.
 { set +x; } 2>/dev/null
 set -u
-set +e
+set +ae
 umask 077
+trap 'echo "match=no"' EXIT
 
-# Capture the secret into a non-exported shell variable and unset the exported env var immediately
-# so no child process (npx, node, tinycloud, sha256sum) inherits CONNECTOR_CREDENTIAL_MASTER.
+# Keep the secret and check token in shell-local variables, out of child environments.
+unset secret_value check_token
 secret_value="${CONNECTOR_CREDENTIAL_MASTER:-}"
-unset CONNECTOR_CREDENTIAL_MASTER
-unset TC_PRIVATE_KEY
-
-# Mask every non-empty line in GitHub Actions logs before anything else runs, using pure shell
-# parameter expansion (no here-string temp file).
-if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "$secret_value" ]]; then
-  mask_rem="$secret_value"
-  while :; do
-    if [[ "$mask_rem" == *$'\n'* ]]; then
-      mask_line="${mask_rem%%$'\n'*}"
-      mask_rem="${mask_rem#*$'\n'}"
-      [[ -n "$mask_line" ]] && printf '::add-mask::%s\n' "$mask_line"
-    else
-      [[ -n "$mask_rem" ]] && printf '::add-mask::%s\n' "$mask_rem"
-      break
-    fi
-  done
-  unset mask_rem mask_line
-fi
+check_token="${GITHUB_TOKEN:-}"
+unset CONNECTOR_CREDENTIAL_MASTER GITHUB_TOKEN TC_PRIVATE_KEY
 
 secret_name="CONNECTOR_CREDENTIAL_MASTER"
 profile="connector-master-backup"
@@ -68,9 +45,14 @@ if [[ ! "$source_sha256" =~ ^[0-9a-f]{64}$ ]]; then
   echo "status=hash_failed"
   exit 1
 fi
-source_prefix="${source_sha256:0:8}"
+recipient="${AGE_RECIPIENT:-}"
+if [[ ! "$recipient" =~ ^age1[a-z0-9]{58}$ ]] ||
+   ! age --encrypt --recipient "$recipient" < /dev/null > /dev/null 2>&1; then
+  echo "status=recipient_invalid"
+  exit 1
+fi
 
-approval_timeout_seconds="${TC_BACKUP_APPROVAL_TIMEOUT_SECONDS:-900}"
+approval_timeout_seconds="${TC_BACKUP_APPROVAL_TIMEOUT_SECONDS:-10800}"
 poll_sleep_seconds="${TC_BACKUP_POLL_SLEEP_SECONDS:-0.5}"
 
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/tc-backup-cmk.XXXXXX")"
@@ -84,7 +66,7 @@ mkdir -p "$TC_HOME"
 chmod 700 "$TC_HOME"
 
 # Always run the pinned CLI version through npx; never pick up an unpinned tinycloud on PATH.
-tc_cmd=(npx -y -p @tinycloud/cli@1.8.0 tinycloud)
+tc_cmd=(npx -y -p @tinycloud/cli@1.33.6 tinycloud)
 
 login_pid=""
 login_pgid=""
@@ -113,6 +95,11 @@ cleanup() {
       < /dev/null > /dev/null 2>&1 || true
     rm -rf "$work_dir"
   fi
+  if [[ "$exit_status" = 0 ]]; then
+    echo "match=yes"
+  else
+    echo "match=no"
+  fi
   exit "$exit_status"
 }
 trap cleanup EXIT
@@ -129,9 +116,9 @@ fi
 
 # 2. Write and verify the single-name manifest before starting sign-in.
 manifest_path="$work_dir/manifest.json"
-node - "$manifest_path" "$secret_name" <<'NODE'
+node - "$manifest_path" "$secret_name" "$owner_did" <<'NODE'
 const fs = require("node:fs");
-const [manifestPath, secretName] = process.argv.slice(2);
+const [manifestPath, secretName, ownerDid] = process.argv.slice(2);
 const expected = {
   manifest_version: 1,
   app_id: "xyz.tinycloud.tinychat-connector-master-backup",
@@ -150,6 +137,13 @@ const expected = {
       actions: ["read"],
       skipPrefix: true,
     },
+    {
+      service: "tinycloud.encryption",
+      space: "encryption",
+      path: `urn:tinycloud:encryption:${ownerDid}:default/secrets/${secretName.toLowerCase()}`,
+      actions: ["key.create", "decrypt"],
+      skipPrefix: true,
+    },
   ],
 };
 fs.writeFileSync(manifestPath, JSON.stringify(expected, null, 2) + "\n", { mode: 0o600 });
@@ -163,7 +157,7 @@ if [[ $? -ne 0 ]]; then
   exit 1
 fi
 
-# 3. Start one-tap OpenKey auth login in its own process group, emit the one approval URL, and wait for approval.
+# 3. Start one-tap OpenKey sign-in and hand off only an encrypted copy of the URL.
 start_login() {
   if ! command -v setsid >/dev/null 2>&1; then
     echo "status=setsid_missing"
@@ -182,6 +176,7 @@ start_login() {
       --manifest "$manifest_path" \
       --owner "$owner_did" \
       --expiry 1h \
+      --no-renew \
       --no-popup \
       --json \
     < /dev/null > /dev/null 2>&1 &
@@ -228,9 +223,9 @@ NODE
 
 classify_login_exit() {
   local rc="$1"
-  node - "$rc" "$work_dir/login.out" "$work_dir/login.err" <<'NODE'
+  node - "$rc" "$work_dir/login.out" "$work_dir/login.err" "$manifest_path" "$owner_did" <<'NODE'
 const fs = require("node:fs");
-const [rc, outPath, errPath] = process.argv.slice(2);
+const [rc, outPath, errPath, manifestPath, ownerDid] = process.argv.slice(2);
 const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return ""; } };
 const outText = read(outPath);
 const errText = read(errPath);
@@ -259,15 +254,25 @@ if (rc === "0" && out.authenticated === true) {
     process.stdout.write("DECLINED\n");
     process.exit(0);
   }
-  const perms = Array.isArray(out.permissions) ? out.permissions : [];
-  const hasDecrypt = perms.some((p) =>
-    p &&
-    typeof p === "object" &&
-    (p.service === "tinycloud.encryption" || p.service === "encryption") &&
-    Array.isArray(p.actions) &&
-    p.actions.some((a) => a === "tinycloud.encryption/decrypt" || a === "decrypt")
-  );
-  process.stdout.write(hasDecrypt ? "SIGNED_IN_WITH_DECRYPT\n" : "SIGNED_IN_NO_DECRYPT\n");
+  const expected = JSON.parse(read(manifestPath)).permissions;
+  const secretsSpace = `tinycloud:${ownerDid.slice(4).toLowerCase()}:secrets`;
+  const tuples = (permissions) => permissions.flatMap((p) => {
+    const { service, path, actions } = p;
+    const raw = service === "tinycloud.encryption";
+    const space = raw ? (p.space ?? "encryption") : (p.space ?? "secrets");
+    return actions.map((action) => JSON.stringify([
+      service,
+      space.toLowerCase() === secretsSpace ? "secrets" : space,
+      raw ? path.replace(/0x[0-9a-fA-F]{40}/, (address) => address.toLowerCase()) : path,
+      action.startsWith(`${service}/`) ? action : `${service}/${action}`,
+    ]));
+  }).sort();
+  try {
+    process.stdout.write(JSON.stringify(tuples(out.permissions)) === JSON.stringify(tuples(expected))
+      ? "SIGNED_IN\n" : "SCOPE_REFUSED\n");
+  } catch {
+    process.stdout.write("SCOPE_REFUSED\n");
+  }
   process.exit(0);
 }
 if (rc === "8") {
@@ -288,57 +293,83 @@ process.stdout.write(safeCode ? `FAILED ${safeCode}\n` : "FAILED\n");
 NODE
 }
 
-deadline="$(( $(date +%s) + approval_timeout_seconds ))"
-printed_url=""
-unavailable_retries=0
-has_decrypt=0
+post_link_check() {
+  local http body="$work_dir/check-run.json"
+  [[ -n "$check_token" && "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ &&
+     "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]] || return 1
+  jq -nc --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" --arg text "$1"$'\n' \
+    '{name:"Run data",head_sha:$sha,external_id:$run,conclusion:"neutral",output:{title:"Run data",summary:"Run data",text:$text}}' \
+    > "$body" 2>/dev/null || return 1
+  http="$(printf 'Authorization: Bearer %s\n' "$check_token" |
+    curl -q --silent --fail --max-time 15 --output /dev/null --write-out '%{http_code}' \
+      --header @- --header 'Accept: application/vnd.github+json' --header 'Content-Type: application/json' \
+      --data-binary "@$body" 'https://api.github.com/repos/TinyCloudLabs/tinychat/check-runs' 2>/dev/null)" || return 1
+  [[ "$http" == 201 ]]
+}
 
+delivered_url=""
+deliver_link() {
+  local link_state approval_url encrypted
+  link_state="$(extract_approval_link)"
+  case "$link_state" in
+    NONE) return ;;
+    OK\ *) approval_url="${link_state#OK }" ;;
+    *) echo "status=approval_link_refused"; exit 1 ;;
+  esac
+  [[ "$approval_url" != "$delivered_url" ]] || return 0
+  if [[ -n "$delivered_url" ]]; then
+    echo "status=approval_link_changed"
+    exit 1
+  fi
+  if ! encrypted="$(printf '%s\n' "$approval_url" | age --armor --encrypt --recipient "$recipient" 2> "$work_dir/age.err")"; then
+    echo "status=link_delivery_failed"
+    exit 1
+  fi
+  printf '%s\n' "$encrypted"
+  if ! post_link_check "$encrypted"; then
+    echo "status=link_delivery_failed"
+    exit 1
+  fi
+  unset check_token
+  delivered_url="$approval_url"
+}
+
+deadline="$(( $(date +%s) + approval_timeout_seconds ))"
+unavailable_retries=0
 start_login
 
 while true; do
-  link_state="$(extract_approval_link)"
-  if [[ "$link_state" == "INVALID" ]]; then
-    stop_login
-    echo "status=approval_link_refused"
+  if [[ "$(date +%s)" -ge "$deadline" ]]; then
+    echo "status=approval_timeout"
     exit 1
-  elif [[ "$link_state" == OK\ * ]]; then
-    approval_url="${link_state#OK }"
-    if [[ "$printed_url" != "$approval_url" ]]; then
-      echo "status=approval_required"
-      printf '%s\n' "$approval_url"
-      printed_url="$approval_url"
-    fi
   fi
+  deliver_link
 
   if [[ -s "$work_dir/login.rc" ]] || ! kill -0 "$login_pid" 2>/dev/null; then
     wait "$login_pid" 2>/dev/null || true
     login_pid=""
     login_pgid=""
-    # Re-check for any approval link flushed just before exit (e.g. exit 8 with pending.approvalUrl).
-    link_state="$(extract_approval_link)"
-    if [[ "$link_state" == "INVALID" ]]; then
-      echo "status=approval_link_refused"
-      exit 1
-    elif [[ "$link_state" == OK\ * ]]; then
-      approval_url="${link_state#OK }"
-      if [[ "$printed_url" != "$approval_url" ]]; then
-        echo "status=approval_required"
-        printf '%s\n' "$approval_url"
-        printed_url="$approval_url"
-      fi
-    fi
+    # The CLI may have flushed its pending link just before exit.
+    deliver_link
 
     rc="$(tr -d '[:space:]' < "$work_dir/login.rc" 2>/dev/null || true)"
     [[ -n "$rc" ]] || rc="1"
     outcome="$(classify_login_exit "$rc")"
     case "$outcome" in
-      SIGNED_IN_WITH_DECRYPT)
-        has_decrypt=1
+      SIGNED_IN)
+        if [[ "$(date +%s)" -ge "$deadline" ]]; then
+          echo "status=approval_timeout"
+          exit 1
+        fi
+        if [[ -z "$delivered_url" ]]; then
+          echo "status=link_delivery_failed"
+          exit 1
+        fi
         break
         ;;
-      SIGNED_IN_NO_DECRYPT)
-        has_decrypt=0
-        break
+      SCOPE_REFUSED)
+        echo "status=permission_scope_refused"
+        exit 1
         ;;
       DECLINED)
         echo "status=permission_declined"
@@ -387,11 +418,6 @@ while true; do
     esac
   fi
 
-  if [[ "$(date +%s)" -ge "$deadline" ]]; then
-    stop_login
-    echo "status=approval_timeout"
-    exit 1
-  fi
   sleep "$poll_sleep_seconds"
 done
 
@@ -471,22 +497,13 @@ verify_readback() {
       < /dev/null 2> "$work_dir/get.err" | sha256sum | awk '{print $1}'
   )"
   get_rc=$?
-  if [[ "$get_rc" -eq 0 && "$stored_sha256" =~ ^[0-9a-f]{64}$ && "$stored_sha256" == "$source_sha256" ]]; then
-    echo "secret=${secret_name} sha256_prefix=${source_prefix} match=yes"
-    return 0
-  fi
-  echo "secret=${secret_name} sha256_prefix=${source_prefix} match=no"
-  return 1
+  [[ "$get_rc" -eq 0 && "$stored_sha256" == "$source_sha256" ]]
 }
 
 if [[ "$exists_state" == "PRESENT" ]]; then
   echo "status=already_present"
-  if [[ "$has_decrypt" -eq 1 ]]; then
-    verify_readback
-    exit $?
-  fi
-  echo "secret=${secret_name} sha256_prefix=${source_prefix} match=unverified"
-  exit 1
+  verify_readback
+  exit $?
 elif [[ "$exists_state" != "ABSENT" ]]; then
   echo "status=existence_check_failed"
   exit 1
@@ -501,11 +518,6 @@ if [[ $? -ne 0 ]]; then
   exit 1
 fi
 
-# 7. Verify read-back only when decrypt is granted; otherwise report match=unverified with the 8-hex source prefix.
-if [[ "$has_decrypt" -eq 1 ]]; then
-  verify_readback
-  exit $?
-fi
-
-echo "secret=${secret_name} sha256_prefix=${source_prefix} match=unverified"
-exit 0
+# 7. A successful write is not a verified backup.
+verify_readback
+exit $?

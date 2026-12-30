@@ -123,6 +123,7 @@ import { ChatSlot } from "./bots/ChatSlot";
 import { useBotHistoryDescriptorRenewal } from "./bots/historyAuthorization";
 import { resetEarlierHistory } from "./bots/earlierHistory";
 import { homeFeedSourceFor, settleHeldAnswersForSignOut, SIGN_OUT_FLUSH_MS } from "./feed/feedStore";
+import { FeedCommentDraftScope } from "./feed/commentDrafts";
 import { HomeEntryGate } from "./home/HomeEntryGate";
 import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore";
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
@@ -1944,8 +1945,10 @@ export function App() {
     });
   }, [signedInShellMounted]);
 
+  const feedAccount = tcw ? JSON.stringify([tcw.did, tcw.spaceId]) : null;
   return (
     <HomeFeatureAccessContext.Provider value={featureAccess}>
+    <FeedCommentDraftScope account={feedAccount}>
     <RecorderProvider
       tcw={isReady ? tcw : null}
       backendUrl={BACKEND_URL}
@@ -2313,6 +2316,7 @@ export function App() {
       onRecordingPage={screen.id === "capture" && !shareToken && !isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown}
     />
     </RecorderProvider>
+    </FeedCommentDraftScope>
     </HomeFeatureAccessContext.Provider>
   );
 }
