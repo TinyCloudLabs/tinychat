@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CalendarDaysIcon, ChevronDownIcon, FileTextIcon, MessagesSquareIcon, NewspaperIcon, RefreshCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import type { FeedPostCommand, FeedPostsView } from "@tinyboilerplate/core";
+import { TCAP_CARD_UNDO_SECONDS } from "@tinyboilerplate/core/tcap";
 import { PrivateFeedByline } from "./PrivateFeedByline";
 import { type NavBot, useBotsNav } from "@/bots/botsNav";
 import { mainBotBridgeStore, useMainBotBridge } from "@/bots/mainBotBridge";
@@ -9,6 +10,8 @@ import { cardClass, focusRing } from "./cardKit";
 import { splitPyramidBody } from "./pyramidCard";
 import { requestFeedPosts, type FeedPostsRequest } from "./feedPostsApi";
 import { PrivateFeedConflict } from "./privateFeedRequest";
+import { SendPills } from "./SendPills";
+import { useUndoBar } from "./UndoBar";
 
 type Post = FeedPostsView["posts"][number];
 type Rule = Omit<Extract<FeedPostCommand, { action: "set_mode" }>, "action">;
@@ -28,6 +31,12 @@ const confirmations = {
   approve: "Added to Updates.", dismiss: "Dismissed.",
   remove: "Post removed.", set_mode: "Posting rule saved.",
 };
+const REPORT_SECTIONS = [
+  { key: "why", label: "Why" },
+  { key: "found", label: "Found" },
+  { key: "meaning", label: "Meaning" },
+  { key: "nextStep", label: "Suggested next step" },
+] as const;
 const quiet = `inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-50 ${focusRing}`;
 const field = `block min-h-11 w-full min-w-0 rounded-xl border border-border bg-background px-2 text-base text-foreground ${focusRing}`;
 
@@ -45,6 +54,8 @@ interface Props {
   children?: (layout: PrivateFeedLayout) => ReactNode;
   /** Owner-bound chat handoff. Absent without an imported meeting or Chat. */
   openMeetingDraft?: () => void;
+  /** Enables 6-second Undo for Dismiss/Remove on all private cards (always on for 4-part Report Cards). */
+  undoDismiss?: boolean;
 }
 
 export function PrivateFeedPosts(props: Props) {
@@ -54,7 +65,7 @@ export function PrivateFeedPosts(props: Props) {
 const PREP_REQUEST = "Help me prepare in this chat. Check prior meetings and related team calls for commitments, changes and an open question. Cite each source by title and date. Keep this in chat. I’m meeting with ";
 const RECAP_REQUEST = "Put one private meeting recap in my Feed from my most recent saved meeting. Give the source and date, a decision or open question, and one next step. If access or evidence is missing, tell me here and stop.";
 
-function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, children }: Props) {
+function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, undoDismiss = false, children }: Props) {
   const bridge = useMainBotBridge(owner);
   const nav = useBotsNav();
   const bots = nav?.ownerDid?.toLowerCase() === owner.toLowerCase()
@@ -66,26 +77,49 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, child
   const [pendingRequest, setPendingRequest] = useState<"read" | "write" | null>(owner ? "read" : null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const active = useRef<{ controller: AbortController; writing: boolean } | null>(null);
-  const refresh = useCallback(async (change?: FeedPostCommand) => {
-    if (!owner || (active.current && (!change || active.current.writing))) return;
-    active.current?.controller.abort();
+  const [undoActive, setUndoActive] = useState(false);
+  const mounted = useRef(true);
+  const active = useRef<{ controller: AbortController; writing: boolean; detached: boolean } | null>(null);
+  const writeQueue = useRef<Array<{ change: FeedPostCommand; detached: boolean; resolve: () => void }>>([]);
+
+  const runRequest = useCallback(async (change?: FeedPostCommand, detached = false): Promise<void> => {
+    if (!owner) return;
+    if (!change) {
+      if (active.current) return;
+    } else if (active.current?.writing) {
+      await new Promise<void>(resolve => {
+        writeQueue.current.push({ change, detached, resolve });
+      });
+      return;
+    } else {
+      active.current?.controller.abort();
+    }
     const controller = new AbortController();
-    active.current = { controller, writing: !!change };
-    setPendingRequest(change ? "write" : "read");
-    if (change) setNotice("");
+    active.current = { controller, writing: !!change, detached };
+    if (mounted.current) {
+      setPendingRequest(change ? "write" : "read");
+      if (change) setNotice("");
+    }
+    let sessionLost = false;
     try {
       const updated = await request(owner, controller.signal, change);
       if (controller.signal.aborted) return;
-      setView(updated);
-      if (!updated?.posts.some(post => post.state === "pending")) setReviewOpen(false);
       if (!updated) {
-        // A missing session or a disabled pilot must retire the previous owner's view.
-        setNotice("");
-        setRulesOpen(false);
-        setError(change ? "Couldn’t confirm the change to your private posts." : "");
+        sessionLost = true;
+        if (mounted.current) {
+          setView(null);
+          setReviewOpen(false);
+          // A missing session or a disabled pilot must retire the previous owner's view.
+          setNotice("");
+          setRulesOpen(false);
+          setUndoActive(false);
+          setError(change ? "Couldn’t confirm the change to your private posts." : "");
+        }
         return;
       }
+      if (!mounted.current) return;
+      setView(updated);
+      if (!updated.posts.some(post => post.state === "pending")) setReviewOpen(false);
       setConfirmed(true);
       setError("");
       if (change) {
@@ -93,22 +127,66 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, child
         if (change.action === "set_mode") setRulesOpen(false);
       }
     } catch (reason) {
-      if (!controller.signal.aborted) {
+      if (mounted.current && !controller.signal.aborted) {
         setError(reason instanceof PrivateFeedConflict ? "This changed elsewhere. Refresh to see the latest version."
           : change ? "Couldn’t confirm the change. Refresh before trying again." : "Couldn’t refresh private posts.");
       }
     } finally {
       if (active.current?.controller === controller) {
         active.current = null;
-        setPendingRequest(null);
+        if (sessionLost) {
+          for (const queued of writeQueue.current.splice(0)) queued.resolve();
+          if (mounted.current) setPendingRequest(null);
+        } else {
+          let next = writeQueue.current.shift();
+          while (next && !mounted.current && !next.detached) {
+            next.resolve();
+            next = writeQueue.current.shift();
+          }
+          if (next) {
+            const item = next;
+            void runRequest(item.change, item.detached).finally(item.resolve);
+          } else if (mounted.current) {
+            setPendingRequest(null);
+          }
+        }
       }
     }
   }, [owner, request]);
 
+  const refresh = useCallback((change?: FeedPostCommand) => runRequest(change, false), [runRequest]);
+  const commitUndo = useCallback((change: FeedPostCommand) => runRequest(change, true), [runRequest]);
+
   useEffect(() => {
+    mounted.current = true;
     void refresh();
-    return () => { active.current?.controller.abort(); active.current = null; };
+    return () => {
+      mounted.current = false;
+      if (active.current && !active.current.detached) {
+        active.current.controller.abort();
+        active.current = null;
+      }
+    };
   }, [refresh]);
+
+  const undoBar = useUndoBar((message) => {
+    if (mounted.current) setError(message);
+  }, undefined, { undoSeconds: TCAP_CARD_UNDO_SECONDS });
+
+  const dismissWithUndo = useCallback((target: Post) => {
+    const action = target.state === "pending" ? "dismiss" : "remove";
+    setUndoActive(true);
+    setNotice("");
+    undoBar.push({
+      key: target.id,
+      text: action === "dismiss" ? "Dismissed" : "Post removed",
+      announce: action === "dismiss"
+        ? `Dismissing this card in ${TCAP_CARD_UNDO_SECONDS} seconds. Undo is available until then.`
+        : `Removing this post in ${TCAP_CARD_UNDO_SECONDS} seconds. Undo is available until then.`,
+      sendNow: true,
+      commit: () => commitUndo({ action, id: target.id }),
+    });
+  }, [commitUndo, undoBar]);
 
   // Coming back from bot chat can happen in the same tab, without a window focus change.
   const inChat = Boolean(nav?.chatShown);
@@ -141,11 +219,21 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, child
     return children ? children({ controls, published: [], loading: !!pendingRequest }) : controls;
   }
   const ordered = [...view.posts].sort((a, b) => (b.publishedAt ?? b.createdAt) - (a.publishedAt ?? a.createdAt));
-  const pending = ordered.filter(post => post.state === "pending");
+  const visibleOrdered = ordered.filter(post => !undoBar.hidden(post.id));
+  const pending = visibleOrdered.filter(post => post.state === "pending");
   const blocked = pendingRequest === "write" || !!error;
-  const card = (post: Post, condensed = false) => <PrivateCard key={condensed ? `compact:${post.id}` : post.id}
-    post={post} bot={bots.find(b => b.key === post.bot)} condensed={condensed} blocked={blocked} save={refresh} />;
-  const published = ordered.flatMap(post => post.state === "published" && post.publishedAt !== null
+  const card = (post: Post, condensed = false) => (
+    <PrivateCard
+      key={condensed ? `compact:${post.id}` : post.id}
+      post={post}
+      bot={bots.find(b => b.key === post.bot)}
+      condensed={condensed}
+      blocked={blocked}
+      save={refresh}
+      onUndoDismiss={undoDismiss || Boolean(post.report) ? dismissWithUndo : undefined}
+    />
+  );
+  const published = visibleOrdered.flatMap(post => post.state === "published" && post.publishedAt !== null
     ? [{ id: post.id, publishedAt: post.publishedAt, node: card(post), condensed: card(post, true) }] : []);
   const primary = bots.find(bot => bot.key === "main");
   const mode = view.rules.find(rule => rule.bot === "main" && rule.topic === "meeting")?.mode ?? "direct";
@@ -199,7 +287,8 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, child
       )}
     </div>
   );
-  return children ? children({ controls, published }) : <>{controls}{published.map(post => post.node)}</>;
+  const body = children ? children({ controls, published }) : <>{controls}{published.map(post => post.node)}</>;
+  return undoActive ? <>{body}<SendPills items={undoBar.pills} /></> : body;
 }
 
 // The private post contract provides a topic and plain text. A post never becomes
@@ -211,7 +300,21 @@ const readingFormats = {
   other: { label: "Note", icon: FileTextIcon, layout: "mt-3" },
 } as const;
 
-function PrivateCard({ post, bot, blocked, save, condensed }: { post: Post; bot?: NavBot; blocked: boolean; save: Save; condensed: boolean }) {
+function PrivateCard({
+  post,
+  bot,
+  blocked,
+  save,
+  condensed,
+  onUndoDismiss,
+}: {
+  post: Post;
+  bot?: NavBot;
+  blocked: boolean;
+  save: Save;
+  condensed: boolean;
+  onUndoDismiss?: (post: Post) => void;
+}) {
   const [confirm, setConfirm] = useState(false);
   const [reading, setReading] = useState(false);
   const details = useId();
@@ -251,6 +354,18 @@ function PrivateCard({ post, bot, blocked, save, condensed }: { post: Post; bot?
           <div className={layout}>
             {!condensed && <h3 dir="auto" className={`leading-snug ${post.topic === "article" ? "font-display text-2xl font-medium" : "text-lg font-semibold"}`}>{post.title}</h3>}
             <p dir="auto" className="mt-1.5 max-w-prose whitespace-pre-wrap text-base leading-relaxed">{clipped ? `${rawPreview}…` : body}</p>
+            {post.report && !clipped && (
+              <dl data-private-report="" className="mt-3 space-y-2.5 rounded-xl border border-border/80 bg-muted/35 p-3.5 text-sm">
+                {REPORT_SECTIONS.map(({ key, label }) => (
+                  <div key={key} data-report-part={key}>
+                    <dt className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</dt>
+                    <dd dir="auto" className="mt-0.5 max-w-prose whitespace-pre-wrap text-base leading-relaxed text-foreground">
+                      {post.report![key]}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
             {hasMore && <button type="button" className={quiet} aria-expanded={reading} onClick={() => setReading(!reading)}>
               {reading ? "Show less" : "Read full post"}
             </button>}
@@ -261,11 +376,20 @@ function PrivateCard({ post, bot, blocked, save, condensed }: { post: Post; bot?
               {pending && <span className="mt-1 block">Only you can see this post in your Feed.</span>}
             </span>
             {pending ? <div className="ml-auto flex flex-wrap items-center gap-x-4">
-              <button type="button" className={quiet} disabled={blocked} onClick={() => save({ action: "dismiss", id: post.id })}>Dismiss</button>
+              <button
+                type="button"
+                className={quiet}
+                disabled={blocked}
+                onClick={() => onUndoDismiss ? onUndoDismiss(post) : save({ action: "dismiss", id: post.id })}
+              >
+                Dismiss
+              </button>
               {!clipped && <Button type="button" className="min-h-11 rounded-full px-5" disabled={blocked} onClick={() => save({ action: "approve", id: post.id })}>
                 Add to Feed
               </Button>}
-            </div> : confirm ? <>
+            </div> : onUndoDismiss ? (
+              <button type="button" className={quiet} disabled={blocked} onClick={() => onUndoDismiss(post)}>Dismiss</button>
+            ) : confirm ? <>
               <span>Remove this post from your Feed?</span>
               <button type="button" className={quiet} onClick={() => setConfirm(false)}>Keep</button>
               <button type="button" className={`${quiet} text-destructive`} disabled={blocked} onClick={() => save({ action: "remove", id: post.id })}>Remove post</button>

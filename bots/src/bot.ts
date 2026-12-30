@@ -17,14 +17,14 @@ import { type Frame, type HostToolHandler, type HostToolReply, RpcError } from "
 import { type TurnStep, TurnSteps } from "./turn-step";
 import { addressesIn } from "./web";
 import { readWebPolicy, type WebPolicy, writeWebPolicy } from "./web-policy";
-import { type AnswerInput, type AnswerResult, type AppOrigin, AskStore, type AskReply, type AskRequest, asksFile, cancelAsks, readAsksEnabled, type SecretLine, sweepAsks as sweepAskStores, writeAsksEnabled } from "./asks";
+import { type AnswerInput, type AnswerResult, type AppOrigin, AskStore, type AskReply, type AskRequest, asksFile, cancelAsks, type CommentAskResult, readAsksEnabled, type SecretLine, type SnoozeAskResult, sweepAsks as sweepAskStores, writeAsksEnabled } from "./asks";
 import { conversationId, type ReadArea, type ReadsSetting, readReads, writeReads } from "./reads";
 import { isMeetingRevision, isMeetingTool, NO_MEETING_READ, SIBLING_MEETING_TOOLS, type SiblingMeetingTurn, validMeetingTurn } from "./sibling-meetings";
 import type { MeetingToolName } from "./meeting-tools";
 import { type AccessOffer } from "./access-offers";
-import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type SecretCallPayload } from "./actions";
+import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type CommentActionResult, type SecretCallPayload } from "./actions";
 import type { ApprovedSecretCallResult } from "./secret-call";
-import type { TcapTurnMode } from "./tcap/index";
+import { checkSnoozeCard, type TcapTurnMode } from "./tcap/index";
 import { countAsleepOnDisk, type LatencySummary, RollingLatency } from "./telemetry";
 
 /** Where a message the app sends Main comes from: a decided question or secret request, a decided proposal, or an access update. */
@@ -930,6 +930,34 @@ export class Bot {
     log("action_resolved", this.layout.botId, { outcome: "approved", recipients: approved.payload.targets.length });
     void this.#sendApproved(id, binding, approved.payload, messenger!).catch(() => log("action_send_failed", this.layout.botId));
     return { ok: true, request: approved.request };
+  }
+
+  /** Appends a non-answering inline comment on a pending question, secret request, or proposal. Never resolves or approves it. */
+  async commentRequest(id: string, text: string): Promise<CommentAskResult | CommentActionResult> {
+    await this.#afterDeletion();
+    const actions = new ActionStore(this.layout);
+    if (actions.has(id)) {
+      const result = actions.comment(id, text);
+      if (result.ok) log("action_commented", this.layout.botId);
+      return result;
+    }
+    const result = new AskStore(this.layout).comment(id, text);
+    if (result.ok) log("ask_commented", this.layout.botId);
+    return result;
+  }
+
+  /** Snoozes an eligible pending question card until `until` (or clears snooze when `until` is null). Hard-blocks secrets, actions, and imminent deadlines. */
+  async snoozeRequest(id: string, until: string | null): Promise<SnoozeAskResult> {
+    await this.#afterDeletion();
+    const actions = new ActionStore(this.layout);
+    if (actions.has(id)) {
+      const kind = actions.kindOf(id);
+      const check = checkSnoozeCard({ kind: "action", ...(kind ? { action: kind } : {}) });
+      return { ok: false, error: "snooze_blocked", reason: check.allowed ? "permission_action" : check.reason };
+    }
+    const result = new AskStore(this.layout).snooze(id, until);
+    if (result.ok) log("ask_snoozed", this.layout.botId, { cleared: until === null });
+    return result;
   }
 
   async #executeApprovedSecret(id: string, binding: string, payload: SecretCallPayload): Promise<void> {

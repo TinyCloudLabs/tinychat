@@ -2,26 +2,160 @@
 // only ever rendered as text children: no markup, links or images, and hidden or direction-changing characters are
 // removed first (askText.ts). A proposal card is made from its fields alone; the bot writes none of the card's words.
 import { Fragment, useEffect, useId, useState } from "react";
+import { availableSnoozePresets } from "@tinyboilerplate/core/feed/sitrep";
+import { canSnoozeCard, TCAP_CARD_UNDO_SECONDS, TCAP_MAX_CARD_COMMENT_CHARS, TCAP_MAX_CARD_COMMENTS } from "@tinyboilerplate/core/tcap";
 
 import { Button } from "@/components/ui/button";
-import type { ActionRequest, AskRequest, SecretLine } from "./botsApi";
+import { LaterTodayDrawer, type LaterTodayItem } from "@/feed/adaptive/LaterTodayDrawer";
+import { COMMENT_COPY, dueTime, pillClass } from "@/feed/cardKit";
+import { SendPills } from "@/feed/SendPills";
+import { useUndoBar } from "@/feed/UndoBar";
+import type { ActionRequest, AskDecision, AskRequest, SecretLine } from "./botsApi";
 import { ACTION_STRINGS, joinNames } from "./actionStrings";
 import { ASK_STRINGS as COPY, SECRET_STRINGS, askedAgo, secretDate, secretWith } from "./askStrings";
 import { MAX_ANSWER, MAX_CHOICE, MAX_CHOICES, MAX_QUESTION, plainLines, plainText } from "./askText";
-import { ACCESS_OFFER_STRINGS } from "./botsStrings";
-import { actionNames, type Asks } from "./useAsks";
+import { ACCESS_OFFER_STRINGS, BOTS_STRINGS } from "./botsStrings";
+import { actionNames, type Asks, type CommentResult } from "./useAsks";
 
 /** The longest proposed message the service keeps; anything longer is cut where the card shows it. */
 const MAX_ACTION_TEXT = 2000;
 
 const MINUTE_MS = 60_000;
 
-function AskCard({ request, asks }: { request: AskRequest; asks: Asks }) {
+type QueueAskUndo = (
+  request: AskRequest,
+  decision: AskDecision,
+  label: string,
+  draftToRestore?: string,
+) => void;
+
+/** Inline non-answering comments attached to a pending ask or proposal card; never resolves or approves the card. */
+function CardComments({ request, asks, isAction = false }: { request: AskRequest | ActionRequest; asks: Asks; isAction?: boolean }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const comments = request.comments ?? [];
+  const canComment = Boolean(asks.comment);
+  if (!canComment && comments.length === 0) return null;
+  const limitReached = comments.length >= TCAP_MAX_CARD_COMMENTS;
+  const trimmed = draft.trim();
+  const copy = isAction ? ACTION_STRINGS : COPY;
+
+  const errorFor = (result: CommentResult): string | null => {
+    if (result === "secret_blocked") return copy.commentSecretBlocked;
+    if (result === "limit_reached") return copy.commentLimitReached;
+    if (result === "failed") return copy.commentFailed;
+    return null;
+  };
+
+  const submitComment = async () => {
+    if (!asks.comment || saving || !trimmed || limitReached) return;
+    setSaving(true);
+    setError(null);
+    const result = await asks.comment(request, trimmed);
+    setSaving(false);
+    if (result === "ok") {
+      setDraft("");
+      return;
+    }
+    setError(errorFor(result));
+  };
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-border/70 pt-2.5" data-card-comments="">
+      {comments.length > 0 ? (
+        <ul aria-label={COMMENT_COPY.list} className="flex flex-col gap-1.5">
+          {comments.map((entry) => (
+            <li key={entry.id} data-card-comment="" className="rounded-xl bg-muted/60 px-3 py-1.5 text-callout text-foreground">
+              <span className="font-medium text-muted-foreground">{entry.author === "owner" ? COMMENT_COPY.you : BOTS_STRINGS.mainName}: </span>
+              <span className="whitespace-pre-wrap break-words">{plainText(entry.text, TCAP_MAX_CARD_COMMENT_CHARS)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {canComment ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-card-comment-toggle=""
+              aria-expanded={open}
+              aria-controls={`${id}-composer`}
+              onClick={() => { setOpen((current) => !current); setError(null); }}
+              className="inline-flex min-h-11 items-center text-meta font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-0"
+            >
+              {COMMENT_COPY.button}
+            </button>
+          </div>
+          {open ? (
+            <form
+              id={`${id}-composer`}
+              data-card-comment-form=""
+              className="flex flex-col gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitComment();
+              }}
+            >
+              <label className="flex flex-col gap-1">
+                <span className="sr-only">{copy.commentPlaceholder}</span>
+                <input
+                  type="text"
+                  data-card-comment-input=""
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  maxLength={TCAP_MAX_CARD_COMMENT_CHARS}
+                  placeholder={copy.commentPlaceholder}
+                  disabled={saving || limitReached}
+                  aria-describedby={`${id}-note`}
+                  className="block min-h-11 w-full rounded-xl border border-input bg-transparent px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:text-callout"
+                />
+              </label>
+              <p id={`${id}-note`} data-card-comment-note="" className="text-meta text-muted-foreground">
+                {isAction ? `${COMMENT_COPY.notAnAnswer} ${ACTION_STRINGS.commentNotApproval}` : COMMENT_COPY.notAnAnswer}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" variant="outline" size="sm" disabled={saving || !trimmed || limitReached}>
+                  {copy.commentSend}
+                </Button>
+              </div>
+              {limitReached ? <p role="status" className="text-meta text-muted-foreground">{copy.commentLimitReached}</p> : null}
+              {error ? <p role="alert" data-card-comment-error="" className="text-callout text-muted-foreground">{error}</p> : null}
+            </form>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function AskCard({
+  request,
+  asks,
+  useUndo,
+  queueUndo,
+  initialDraft,
+  externalFailed,
+  clearExternalFailed,
+}: {
+  request: AskRequest;
+  asks: Asks;
+  useUndo: boolean;
+  queueUndo: QueueAskUndo;
+  initialDraft?: string;
+  externalFailed: boolean;
+  clearExternalFailed: () => void;
+}) {
   const id = useId();
   const [now, setNow] = useState(Date.now);
-  const [answer, setAnswer] = useState("");
+  const [answer, setAnswer] = useState(initialDraft ?? "");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [laterOpen, setLaterOpen] = useState(false);
+  const [snoozing, setSnoozing] = useState(false);
+  const [snoozeError, setSnoozeError] = useState<string | null>(null);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
     return () => clearInterval(timer);
@@ -33,15 +167,46 @@ function AskCard({ request, asks }: { request: AskRequest; asks: Asks }) {
     return label ? [{ index, label }] : [];
   });
   const text = answer.trim();
+  const termsChanged = Boolean(asks.changedTerms?.has(request.id));
+  const validPresets = asks.snooze ? availableSnoozePresets(now, request.expiresAt) : [];
+  const snoozeEligible = Boolean(asks.snooze)
+    && canSnoozeCard({ kind: "ask", expiresAt: request.expiresAt }, now)
+    && validPresets.length > 0;
 
-  const submit = async (decision: Parameters<Asks["decide"]>[1]) => {
+  const submit = async (decision: AskDecision, undoLabel?: string, draftToRestore?: string) => {
     if (busy) return;
-    setBusy(true);
     setFailed(false);
-    const result = await asks.decide(request, decision);
-    // On success the card is gone; on failure it stays, and the next read of the requests says whether it still can be answered.
+    setSnoozeError(null);
+    clearExternalFailed();
+    const stamped: AskDecision = request.termsOf && decision.decision !== "approve" && !decision.termsOf
+      ? { ...decision, termsOf: request.termsOf }
+      : decision;
+    if (useUndo && undoLabel) {
+      queueUndo(request, stamped, undoLabel, draftToRestore);
+      return;
+    }
+    setBusy(true);
+    const result = await asks.decide(request, stamped);
+    // On success the card is gone; on failure or terms_changed it stays, and the next read updates it.
     setBusy(false);
     if (result === "failed") setFailed(true);
+  };
+
+  const handleSnooze = async (until: string) => {
+    if (!asks.snooze || snoozing) return;
+    if (!canSnoozeCard({ kind: "ask", expiresAt: request.expiresAt, until }, now)) {
+      setSnoozeError(COPY.laterUnavailable);
+      return;
+    }
+    setSnoozing(true);
+    setSnoozeError(null);
+    const result = await asks.snooze(request, until);
+    setSnoozing(false);
+    if (result === "ok") {
+      setLaterOpen(false);
+      return;
+    }
+    setSnoozeError(result === "snooze_blocked" ? COPY.laterUnavailable : COPY.laterFailed);
   };
 
   return (
@@ -56,12 +221,13 @@ function AskCard({ request, asks }: { request: AskRequest; asks: Asks }) {
         <p className="text-meta text-muted-foreground">{askedAgo(now - Date.parse(request.askedAt))}</p>
       </div>
       <p className="whitespace-pre-wrap break-words text-body font-medium text-foreground" data-ask-question="">{COPY.quote(question)}</p>
+      {termsChanged ? <p role="alert" data-ask-terms-changed="" className="text-callout font-medium text-foreground">{COPY.termsChanged}</p> : null}
       {request.outside ? <p className="text-callout" data-ask-outside="">{COPY.outside}</p> : null}
       <form
         className="flex flex-col gap-2.5"
         onSubmit={(event) => {
           event.preventDefault();
-          if (text) void submit({ decision: "answer", answer: text });
+          if (text) void submit({ decision: "answer", answer: text }, COPY.undoAnswer(plainText(text, 40) || text), answer);
         }}
       >
         {choices.length > 0 ? (
@@ -72,7 +238,7 @@ function AskCard({ request, asks }: { request: AskRequest; asks: Asks }) {
                 type="button"
                 disabled={busy}
                 data-choice-letter={`${String.fromCharCode(65 + position)} · `}
-                onClick={() => void submit({ decision: "answer", choice: index })}
+                onClick={() => void submit({ decision: "answer", choice: index }, COPY.undoAnswer(label))}
                 className="tap-transparent flex min-h-11 w-full items-center rounded-xl border border-transparent bg-chrome px-3 py-2 text-left text-callout text-foreground transition-colors before:mr-1 before:font-medium before:text-muted-foreground before:content-[attr(data-choice-letter)] hover:border-border hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:min-h-9"
               >
                 {label}
@@ -97,7 +263,20 @@ function AskCard({ request, asks }: { request: AskRequest; asks: Asks }) {
         {asks.webOn ? <p className="text-meta text-muted-foreground" data-ask-web="">{COPY.webAccessOn}</p> : null}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" size="sm" disabled={busy || !text}>{COPY.answer}</Button>
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void submit({ decision: "decline" })}>{COPY.notNow}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void submit({ decision: "decline" }, COPY.undoDecline)}>{COPY.notNow}</Button>
+          {snoozeEligible ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy || snoozing}
+              data-ask-later-toggle=""
+              aria-expanded={laterOpen}
+              onClick={() => { setLaterOpen((current) => !current); setSnoozeError(null); }}
+            >
+              {COPY.later}
+            </Button>
+          ) : null}
           <button
             type="button"
             disabled={busy}
@@ -107,9 +286,28 @@ function AskCard({ request, asks }: { request: AskRequest; asks: Asks }) {
             {COPY.stop}
           </button>
         </div>
+        {snoozeEligible && laterOpen ? (
+          <div data-ask-later-choices="" className="pt-1">
+            <div role="group" aria-label="Ask me later" className="flex flex-wrap gap-2 pb-2">
+              {validPresets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={pillClass}
+                  disabled={busy || snoozing}
+                  onClick={() => void handleSnooze(preset.until)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {snoozeError ? <p role="alert" data-ask-later-error="" className="text-callout text-muted-foreground">{snoozeError}</p> : null}
       </form>
+      <CardComments request={request} asks={asks} />
       <p className="text-meta text-muted-foreground">{COPY.footer}</p>
-      {failed ? <p role="alert" className="text-callout text-muted-foreground">{COPY.sendFailed}</p> : null}
+      {(failed || externalFailed) && !termsChanged ? <p role="alert" className="text-callout text-muted-foreground">{COPY.sendFailed}</p> : null}
     </section>
   );
 }
@@ -160,6 +358,7 @@ function ActionCard({ request, asks }: { request: ActionRequest; asks: Asks }) {
         <Button type="button" disabled={busy || held || !binding || !message} onClick={() => { if (binding) void submit({ decision: "approve", binding }); }}>{ACTION_STRINGS.send}</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={() => void submit({ decision: "decline" })}>{ACTION_STRINGS.decline}</Button>
       </div>
+      <CardComments request={request} asks={asks} isAction />
       {failed ? <p role="alert" className="text-callout text-muted-foreground">{ACTION_STRINGS.sendFailed}</p> : null}
       {held ? <p role="alert" className="text-callout" data-action-held="">{ACTION_STRINGS.held}</p> : null}
     </section>
@@ -225,6 +424,7 @@ function SecretCallActionCard({ request, asks }: { request: ActionRequest; asks:
           {ACTION_STRINGS.secretCallDecline}
         </Button>
       </div>
+      <CardComments request={request} asks={asks} isAction />
       {failed ? <p role="alert" className="text-callout text-muted-foreground">{ACTION_STRINGS.sendFailed}</p> : null}
     </section>
   );
@@ -300,16 +500,107 @@ export function AppLine({ decision, live, secret, names, secretCall }: { decisio
  * The cards for Main's pending questions and proposals, one per request. `outcomes` is for Main's chat: what became
  * of a card the owner was looking at. Home leaves it out, so a resolved request there just goes away.
  */
-export function AskCards({ asks, outcomes = false }: { asks: Asks; outcomes?: boolean }) {
+export function AskCards({ asks, outcomes = false, undoSeconds }: { asks: Asks; outcomes?: boolean; undoSeconds?: number }) {
+  const effectiveUndoSeconds = undoSeconds ?? TCAP_CARD_UNDO_SECONDS;
+  const [undoActive, setUndoActive] = useState(false);
+  const [failedIds, setFailedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [restoredDrafts, setRestoredDrafts] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [drawerNow, setDrawerNow] = useState(Date.now);
+  const hasSnoozed = (asks.snoozed?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!hasSnoozed) return;
+    setDrawerNow(Date.now());
+    const timer = setInterval(() => setDrawerNow(Date.now()), MINUTE_MS);
+    return () => clearInterval(timer);
+  }, [hasSnoozed]);
+
+  const undoBar = useUndoBar(() => {}, undefined, { undoSeconds: effectiveUndoSeconds });
+
+  const markFailed = (id: string) => {
+    setFailedIds((current) => new Set([...current, id]));
+  };
+  const clearFailed = (id: string) => {
+    setFailedIds((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+  };
+  const saveRestoredDraft = (id: string, draft: string) => {
+    setRestoredDrafts((current) => new Map(current).set(id, draft));
+  };
+  const clearRestoredDraft = (id: string) => {
+    setRestoredDrafts((current) => {
+      if (!current.has(id)) return current;
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+  };
+
+  const queueUndo: QueueAskUndo = (request, decision, label, draftToRestore) => {
+    setUndoActive(true);
+    clearFailed(request.id);
+    clearRestoredDraft(request.id);
+    undoBar.push({
+      key: request.id,
+      text: label,
+      announce: COPY.undoAnnounce(label, effectiveUndoSeconds),
+      sendNow: true,
+      undo: draftToRestore !== undefined ? () => saveRestoredDraft(request.id, draftToRestore) : undefined,
+      commit: async () => {
+        const result = await asks.decide(request, decision);
+        if (result === "failed") {
+          markFailed(request.id);
+          if (draftToRestore !== undefined) saveRestoredDraft(request.id, draftToRestore);
+        } else if (result === "terms_changed") {
+          clearFailed(request.id);
+          if (draftToRestore !== undefined) saveRestoredDraft(request.id, draftToRestore);
+        } else {
+          clearFailed(request.id);
+          clearRestoredDraft(request.id);
+        }
+      },
+    });
+  };
+
   if (asks.support !== "yes") return null;
+  const visiblePending = asks.pending.filter((request) => !undoBar.hidden(request.id));
+  const snoozedItems: LaterTodayItem[] = (asks.snoozed ?? []).map((item) => ({
+    key: item.id,
+    title: plainText(item.question ?? "", MAX_QUESTION) || COPY.asking,
+    author: BOTS_STRINGS.mainName,
+    reason: item.snoozedUntil ? COPY.laterBackAt(dueTime(item.snoozedUntil, drawerNow)) : COPY.later,
+    onOpen: () => { void asks.snooze?.(item, null); },
+  }));
+
   return (
     <>
       {asks.stopped ? <p className="text-callout text-muted-foreground" data-ask-stopped="">{COPY.stopped}</p> : null}
-      {asks.pending.map((request) => request.kind === "action"
+      {visiblePending.map((request) => request.kind === "action"
         ? request.action === "secret_call"
           ? <SecretCallActionCard key={request.id} request={request} asks={asks} />
           : <ActionCard key={request.id} request={request} asks={asks} />
-        : <AskCard key={request.id} request={request} asks={asks} />)}
+        : (
+          <AskCard
+            key={request.id}
+            request={request}
+            asks={asks}
+            useUndo={undoSeconds !== undefined ? undoSeconds > 0 : Boolean(request.termsOf)}
+            queueUndo={queueUndo}
+            initialDraft={restoredDrafts.get(request.id)}
+            externalFailed={failedIds.has(request.id)}
+            clearExternalFailed={() => clearFailed(request.id)}
+          />
+        ))}
+      {snoozedItems.length > 0 ? (
+        <LaterTodayDrawer
+          items={snoozedItems}
+          title={COPY.laterDrawerTitle}
+          subtitle={COPY.laterDrawerNote}
+        />
+      ) : null}
       {outcomes
         ? asks.outcomes.map((outcome) => {
           if (outcome.kind === "action") {
@@ -327,6 +618,7 @@ export function AskCards({ asks, outcomes = false }: { asks: Asks; outcomes?: bo
           );
         })
         : null}
+      {undoActive ? <SendPills items={undoBar.pills} /> : null}
     </>
   );
 }

@@ -9,6 +9,8 @@ export interface PillItem {
   text: string;
   /** Present while the count runs; the pill then has Undo. */
   seconds?: number;
+  /** Total countdown length in seconds for the progress ring (defaults to UNDO_SECONDS = 5). */
+  undoSeconds?: number;
   onUndo?: () => void;
   /** Optional flush callback to send immediately instead of waiting out the countdown. */
   onSendNow?: () => void;
@@ -26,6 +28,8 @@ function Pill({ item, onUndo }: { item: PillItem; onUndo: (item: PillItem) => vo
   const undo = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (item.focus) undo.current?.focus(); }, [item.focus]);
   const counting = item.seconds !== undefined && item.onUndo;
+  const totalSeconds = item.undoSeconds !== undefined && item.undoSeconds > 0 ? item.undoSeconds : UNDO_SECONDS;
+  const progress = counting ? Math.min(1, Math.max(0, item.seconds! / totalSeconds)) : 0;
   // Once its card folds away the pill is the only visible copy of the selected answer.
   const stacked = counting && item.onSendNow;
   // Escape undoes the wait that has focus; Enter on the pill (outside Undo) flushes when Send now is available.
@@ -45,7 +49,7 @@ function Pill({ item, onUndo }: { item: PillItem; onUndo: (item: PillItem) => vo
       <span aria-hidden>·</span>
       <span aria-hidden className="relative mr-1 inline-flex size-6 shrink-0 items-center justify-center text-[12px] font-semibold tabular-nums">
         <svg viewBox="0 0 24 24" className="absolute inset-0 -rotate-90"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeOpacity=".25" strokeWidth="2" />
-          <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={RING} strokeDashoffset={RING * (1 - item.seconds! / UNDO_SECONDS)}
+          <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={RING} strokeDashoffset={RING * (1 - progress)}
             className="transition-[stroke-dashoffset] duration-1000 ease-linear motion-reduce:transition-none" /></svg>
         {item.seconds}
       </span>

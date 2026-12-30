@@ -2,15 +2,17 @@
 // requests, and what became of the ones the owner watched (said not now, expired, sent). Main's chat and Home both draw
 // from this one state, so a request is one card in one place and deciding it anywhere resolves it everywhere.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canSnoozeCard } from "@tinyboilerplate/core/tcap";
 import { startVisiblePoll } from "@/lib/visiblePoll";
 
 import { ACTION_STRINGS } from "./actionStrings";
 import {
-  BotsHeld, BotsRouteMissing, type ActionRequest, type AskDecision, type AskRequest, type BotsApi, type MainRequest, type SecretDecision, type SecretLine, type SecretRequest,
+  BotsCommentLimit, BotsHeld, BotsRouteMissing, BotsSecretBlocked, BotsSnoozeBlocked, BotsTermsChanged,
+  type ActionRequest, type AskDecision, type AskRequest, type BotsApi, type MainRequest, type SecretDecision, type SecretLine, type SecretRequest,
 } from "./botsApi";
 import type { AppReply } from "./useMainChat";
 
-export type AsksApi = Pick<BotsApi, "getAsks" | "setAsks" | "listRequests" | "answerRequest" | "getMainWeb">;
+export type AsksApi = Pick<BotsApi, "getAsks" | "setAsks" | "listRequests" | "answerRequest" | "getMainWeb" | "commentRequest" | "snoozeRequest">;
 
 /** Secret cards the owner closed, by request id: an approved, ended or failed card stays until closed, across reloads. */
 export const CLOSED_SECRETS_KEY = "tinychat:bots:secret-cards-closed";
@@ -42,8 +44,10 @@ const secretCallInfo = (request: ActionRequest): { method: string; host: string 
 /** The recipients' names as the card shows them. */
 export const actionNames = (request: ActionRequest): string[] => request.targets.map((target) => target.name ?? ACTION_STRINGS.missing);
 
-/** `held`: a Send for a chat that holds the owner's meeting data; the proposal stays as it is. */
-export type AskResult = "ok" | "failed" | "held";
+/** `held`: a Send for a chat that holds the owner's meeting data; `terms_changed`: the card changed before the tap landed. */
+export type AskResult = "ok" | "failed" | "held" | "terms_changed";
+export type CommentResult = "ok" | "failed" | "secret_blocked" | "limit_reached";
+export type SnoozeResult = "ok" | "failed" | "snooze_blocked";
 
 export interface Asks {
   /** `unknown` until the service answers; `no` when it has no such route (nothing about asks is shown). */
@@ -52,6 +56,10 @@ export interface Asks {
   /** True once the owner pressed "Stop Main from asking" and not since turned it back on. */
   stopped: boolean;
   pending: (AskRequest | ActionRequest)[];
+  /** Pending non-permission question cards currently snoozed for later, soonest back first. */
+  snoozed?: AskRequest[];
+  /** Pending request IDs whose last decision returned 409 `terms_changed`. */
+  changedTerms?: ReadonlySet<string>;
   outcomes: AskOutcome[];
   /**
    * The secret cards: pending ones while asks are on; approved, ended and failed ones until the owner closes them;
@@ -72,6 +80,10 @@ export interface Asks {
   setEnabled(enabled: boolean): Promise<AskResult>;
   stop(): Promise<AskResult>;
   decide(request: MainRequest, decision: AskDecision | SecretDecision, recorded?: (state: AskRequest["state"] | ActionRequest["state"]) => void): Promise<AskResult>;
+  /** Adds a non-answering inline comment to a pending card without resolving or approving it. */
+  comment?(request: AskRequest | ActionRequest, text: string): Promise<CommentResult>;
+  /** Snoozes an eligible ask card until `until` (ISO UTC), or clears snooze when `until` is null. */
+  snooze?(request: AskRequest, until: string | null): Promise<SnoozeResult>;
   refresh(): void;
 }
 
@@ -85,6 +97,8 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
   enabledRef.current = enabled;
   const [stopped, setStopped] = useState(false);
   const [requests, setRequests] = useState<(AskRequest | ActionRequest)[]>([]);
+  const [changedTerms, setChangedTerms] = useState<ReadonlySet<string>>(() => new Set());
+  const [snoozeTick, setSnoozeTick] = useState(Date.now);
   const [outcomes, setOutcomes] = useState<AskOutcome[]>([]);
   const [secretList, setSecretList] = useState<SecretRequest[]>([]);
   const [saved, setSaved] = useState<ReadonlySet<string>>(() => new Set());
@@ -169,6 +183,17 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
     }
     for (const id of liveIds) watched.current.add(id);
     setRequests(live);
+    setSnoozeTick(now);
+    setChangedTerms((current) => {
+      if (current.size === 0) return current;
+      let pruned = false;
+      const next = new Set<string>();
+      for (const id of current) {
+        if (liveIds.has(id)) next.add(id);
+        else pruned = true;
+      }
+      return pruned ? next : current;
+    });
     setOutcomes((current) => {
       // A proposal's line follows the latest read of its request (sending, then sent).
       const updated = current.map((outcome) => {
@@ -293,19 +318,38 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
         : "failed";
     }
     if (decision.decision === "stop" || decision.decision === "retry") return "failed";
+    const outgoing: AskDecision = request.kind === "ask"
+      && request.termsOf
+      && decision.decision !== "approve"
+      && !("termsOf" in decision && decision.termsOf)
+      ? { ...decision, termsOf: request.termsOf }
+      : decision;
     let stored: MainRequest;
     // Marked first, so a read that lands while the decision is in flight neither brings the card back nor sends the answer twice.
     decided.current.add(request.id);
     if (request.kind === "action") told.current.add(request.id);
     try {
-      stored = await attempt(() => api.answerRequest(request.id, decision));
+      stored = await attempt(() => api.answerRequest(request.id, outgoing));
     } catch (cause) {
-      // Most likely the request is no longer pending (answered elsewhere, expired): the next read says which.
+      // Most likely the request is no longer pending (answered elsewhere, expired) or changed terms: re-poll.
       decided.current.delete(request.id);
       told.current.delete(request.id);
       if (cause instanceof BotsHeld) return "held";
+      if (cause instanceof BotsTermsChanged) {
+        if (alive.current) setChangedTerms((current) => new Set([...current, request.id]));
+        poll.current();
+        return "terms_changed";
+      }
       poll.current();
       return "failed";
+    }
+    if (alive.current) {
+      setChangedTerms((current) => {
+        if (!current.has(request.id)) return current;
+        const next = new Set(current);
+        next.delete(request.id);
+        return next;
+      });
     }
     watched.current.delete(request.id);
     // A successful POST can also report expiry. Only confirm this exact request to the initiating view.
@@ -342,6 +386,77 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
     return "ok";
   }, [api, decideSecret]);
 
+  const comment = useCallback<NonNullable<Asks["comment"]>>(async (request, text) => {
+    if (!api.commentRequest) return "failed";
+    try {
+      const updated = await attempt(() => api.commentRequest!(request.id, text));
+      if (alive.current && updated.request.kind !== "secret" && updated.request.state === "pending") {
+        const nextCard = updated.request;
+        setRequests((current) => current.map((candidate) => candidate.id === request.id ? nextCard : candidate));
+      }
+      return "ok";
+    } catch (cause) {
+      if (cause instanceof BotsSecretBlocked) return "secret_blocked";
+      if (cause instanceof BotsCommentLimit) return "limit_reached";
+      poll.current();
+      return "failed";
+    }
+  }, [api]);
+
+  const snooze = useCallback<NonNullable<Asks["snooze"]>>(async (request, until) => {
+    if (!api.snoozeRequest) return "failed";
+    if (until !== null && !canSnoozeCard({ kind: "ask", expiresAt: request.expiresAt, until })) {
+      return "snooze_blocked";
+    }
+    try {
+      const stored = await attempt(() => api.snoozeRequest!(request.id, until));
+      if (alive.current && stored.kind === "ask" && stored.state === "pending") {
+        setRequests((current) => current.map((candidate) => candidate.id === request.id ? stored : candidate));
+        setSnoozeTick(Date.now());
+      }
+      return "ok";
+    } catch (cause) {
+      if (cause instanceof BotsSnoozeBlocked) return "snooze_blocked";
+      poll.current();
+      return "failed";
+    }
+  }, [api]);
+
+  // Wake snoozed asks automatically when the earliest snooze deadline arrives.
+  const nextWakeAt = useMemo(() => {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const request of requests) {
+      if (request.kind !== "ask" || !request.snoozedUntil) continue;
+      const ms = Date.parse(request.snoozedUntil);
+      if (Number.isFinite(ms) && ms > snoozeTick && ms < earliest) earliest = ms;
+    }
+    return Number.isFinite(earliest) ? earliest : null;
+  }, [requests, snoozeTick]);
+
+  useEffect(() => {
+    if (nextWakeAt === null) return;
+    const delay = Math.max(50, nextWakeAt - Date.now() + 50);
+    const timer = setTimeout(() => {
+      setSnoozeTick(Date.now());
+      poll.current();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [nextWakeAt]);
+
+  const { pending, snoozed } = useMemo(() => {
+    const active: (AskRequest | ActionRequest)[] = [];
+    const deferred: AskRequest[] = [];
+    for (const request of requests) {
+      if (request.kind === "ask" && request.snoozedUntil && Date.parse(request.snoozedUntil) > snoozeTick) {
+        deferred.push(request);
+      } else {
+        active.push(request);
+      }
+    }
+    deferred.sort((a, b) => Date.parse(a.snoozedUntil!) - Date.parse(b.snoozedUntil!));
+    return { pending: active, snoozed: deferred };
+  }, [requests, snoozeTick]);
+
   const markSaved = useCallback((id: string) => setSaved((current) => new Set([...current, id])), []);
   const dismiss = useCallback((id: string) => {
     setClosed((current) => {
@@ -360,7 +475,10 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
   }), [secretList, closed, enabled]);
 
   return {
-    support, enabled, stopped, pending: requests, outcomes, secrets, saved, markSaved, dismiss, ...(owner ? { owner } : {}),
-    webOn, noteWeb, setEnabled, stop, decide, refresh,
+    support, enabled, stopped, pending, snoozed, changedTerms, outcomes, secrets, saved, markSaved, dismiss, ...(owner ? { owner } : {}),
+    webOn, noteWeb, setEnabled, stop, decide,
+    ...(api.commentRequest ? { comment } : {}),
+    ...(api.snoozeRequest ? { snooze } : {}),
+    refresh,
   };
 }

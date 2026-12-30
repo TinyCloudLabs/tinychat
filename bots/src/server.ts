@@ -6,7 +6,7 @@ import type { BotAdmission } from "./bot-admission";
 import { type AppSource, type AsksSettings, type BotMessenger, type BotSendOptions, type EraseSkip, type ErrorCode, ERROR_MESSAGES, type ListedMessage, MAX_TEXT, type TurnSink, type WebSettings } from "./bot";
 import { type OwnerDate, ownerDateFrom } from "./owner-date";
 import { INVALID_HOSTS, parseWebPolicy, type WebPolicy } from "./web-policy";
-import { type AnswerInput, type AnswerResult, type AskReply, type AskRequest, parseAnswerInput } from "./asks";
+import { type AnswerInput, type AnswerResult, type AskReply, type AskRequest, parseAnswerInput, parseCommentInput, parseSnoozeInput } from "./asks";
 import { type ActionReply, type ActionRequest, type ActionResult, type ApproveResult, parseApproveInput } from "./actions";
 import { parseAreas, type ReadArea, type ReadsSetting } from "./reads";
 import { isMeetingRevision } from "./sibling-meetings";
@@ -19,7 +19,7 @@ import { authorizedOwner, botNameFrom, isBotKey, MAIN_KEY, ownerAllowed } from "
 import type { DeleteSkip } from "./retention";
 import type { HostToolReply } from "./rpc";
 import { type Environment, NonceGuard, SIGNED_SCHEME, verifyCall } from "./signed-call";
-import { defaultRuntimeDescriptor, TCAP_CAPABILITIES_PATH, type TcapCardComment, type TcapRuntimeDescriptor } from "./tcap/index";
+import { defaultRuntimeDescriptor, TCAP_CAPABILITIES_PATH, type TcapCardComment, type TcapRuntimeDescriptor, type TcapSnoozeBlockReason } from "./tcap/index";
 import type { SupervisorTelemetry } from "./telemetry";
 
 export { TCAP_CAPABILITIES_PATH };
@@ -30,6 +30,8 @@ export const INTERNAL_SYSTEM_OWNER = "did:pkh:eip155:1:0x00000000000000000000000
 const BOT_PATH = /^\/v1\/bots\/([^/]+)(\/.*)?$/;
 const REQUEST_ID = /^[0-9a-f]{1,64}$/;
 const ANSWER_PATH = /^\/requests\/([0-9a-f]{1,64})\/answer$/;
+const COMMENT_PATH = /^\/requests\/([0-9a-f]{1,64})\/comment$/;
+const SNOOZE_PATH = /^\/requests\/([0-9a-f]{1,64})\/snooze$/;
 
 /** What a request does to a bot, which decides the states it is allowed in. */
 type Operation = "turn" | "read" | "history";
@@ -48,7 +50,7 @@ function operationOf(rest: string, method: string, eventWatchesEnabled: boolean,
   if (isFeedControl(rest)) return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
   if (stateEnabled && isStateRoute(rest)) return method === "GET" || method === "POST" ? "history" : method === "PUT" ? "read" : undefined;
   if (rest.startsWith("/courier/") || (eventWatchesEnabled && rest.startsWith("/mcp-events/"))) return "read";
-  if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest)) return "read";
+  if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest) || COMMENT_PATH.test(rest) || SNOOZE_PATH.test(rest)) return "read";
   if (rest === "/messages/with-history") return method === "POST" ? "turn" : undefined;
   if (rest === "/messages") return method === "POST" ? "turn" : "read";
   if (rest === "/history" || rest === "/history/stage" || rest === "/history/permission" || rest === "/history/notice") return "history";
@@ -63,7 +65,7 @@ export type CommentResult =
 
 export type SnoozeResult =
   | { ok: true; request: AskRequest }
-  | { ok: false; error: "not_pending" | "invalid" | "snooze_blocked" };
+  | { ok: false; error: "not_pending" | "invalid" | "snooze_blocked"; reason?: TcapSnoozeBlockReason };
 
 export interface StateHandlerRequest {
   readonly req: Request;
@@ -112,7 +114,7 @@ export interface BotApi {
   /** Optional non-answering comment slot on pending cards (Slice 1C seam). */
   commentRequest?(id: string, text: string): Promise<CommentResult>;
   /** Optional timed snooze slot on eligible ask cards (Slice 1C seam). */
-  snoozeRequest?(id: string, until: string): Promise<SnoozeResult>;
+  snoozeRequest?(id: string, until: string | null): Promise<SnoozeResult>;
   /** The message for Main that tells it what the owner decided; undefined unless decided and not yet delivered. */
   appReply?(requestId: string): AskReply | ActionReply | undefined;
   appReplyDelivered?(requestId: string): void;
@@ -445,7 +447,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       } catch { return new Response(null, { status: 503 }); }
       return new Response(null, { status: 405 });
     }
-    if ((rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || rest === "/new-chat" || ANSWER_PATH.test(rest)) && key !== MAIN_KEY) return new Response(null, { status: 404 });
+    if ((rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || rest === "/new-chat" || ANSWER_PATH.test(rest) || COMMENT_PATH.test(rest) || SNOOZE_PATH.test(rest)) && key !== MAIN_KEY) return new Response(null, { status: 404 });
     const operation = operationOf(rest, req.method, Boolean(options.mcpEventsControlSocket), Boolean(options.stateHandler));
     if (!operation) return new Response(null, { status: 404 });
     // The state is read before a sibling is looked up, so a key nobody announced never creates anything.
@@ -540,7 +542,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       }
       return new Response(null, { status: 405 });
     }
-    if (rest === "/asks" || rest === "/requests" || ANSWER_PATH.test(rest)) {
+    if (rest === "/asks" || rest === "/requests" || ANSWER_PATH.test(rest) || COMMENT_PATH.test(rest) || SNOOZE_PATH.test(rest)) {
       try {
         if (rest === "/asks" && req.method === "GET" && bot.asksSettings) return Response.json(await bot.asksSettings());
         if (rest === "/asks" && req.method === "PUT" && bot.setAsksEnabled) {
@@ -549,6 +551,33 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
           return Response.json(await bot.setAsksEnabled(input.enabled));
         }
         if (rest === "/requests" && req.method === "GET" && bot.requests) return Response.json({ requests: await bot.requests() });
+        if (COMMENT_PATH.test(rest)) {
+          if (!signed) return new Response(null, { status: 401 });
+          if (req.method !== "POST") return new Response(null, { status: bot.commentRequest ? 405 : 404 });
+          if (!bot.commentRequest) return new Response(null, { status: 404 });
+          const parsed = parseCommentInput(await req.json().catch(() => null));
+          if (!parsed) return Response.json({ error: "invalid" }, { status: 400 });
+          const requestId = COMMENT_PATH.exec(rest)![1]!;
+          const result = await bot.commentRequest(requestId, parsed.text);
+          if (result.ok) return Response.json({ request: result.request, comment: result.comment });
+          if (result.error === "secret_blocked") return Response.json({ error: "secret_blocked" }, { status: 400 });
+          if (result.error === "limit_reached") return Response.json({ error: "limit_reached" }, { status: 409 });
+          return result.error === "invalid" ? Response.json({ error: "invalid" }, { status: 400 }) : Response.json({ error: "not_pending" }, { status: 409 });
+        }
+        if (SNOOZE_PATH.test(rest)) {
+          if (!signed) return new Response(null, { status: 401 });
+          if (req.method !== "POST") return new Response(null, { status: bot.snoozeRequest ? 405 : 404 });
+          if (!bot.snoozeRequest) return new Response(null, { status: 404 });
+          const parsed = parseSnoozeInput(await req.json().catch(() => null));
+          if (!parsed) return Response.json({ error: "invalid" }, { status: 400 });
+          const requestId = SNOOZE_PATH.exec(rest)![1]!;
+          const result = await bot.snoozeRequest(requestId, parsed.until);
+          if (result.ok) return Response.json(result.request);
+          if (result.error === "snooze_blocked") {
+            return Response.json({ error: "snooze_blocked", ...(result.reason ? { reason: result.reason } : {}) }, { status: 400 });
+          }
+          return result.error === "invalid" ? Response.json({ error: "invalid" }, { status: 400 }) : Response.json({ error: "not_pending" }, { status: 409 });
+        }
         if (req.method === "POST" && bot.answerRequest && ANSWER_PATH.test(rest)) {
           const input: unknown = await req.json().catch(() => null);
           const requestId = ANSWER_PATH.exec(rest)![1]!;

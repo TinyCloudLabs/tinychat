@@ -1,6 +1,7 @@
 // Client for the tiny bots routes (TC-2808, docs/plans/tiny-bots-slice1.md): the backend proxies them
 // to the bots service with the owner taken from the session, so these calls carry only the session bearer.
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { isSha256Hex, isTcapCardComment, TCAP_MAX_CARD_COMMENTS, type TcapCardComment } from "@tinyboilerplate/core/tcap";
 import { getAppSessionStore } from "../lib/androidSessionStore";
 
 import { deadlineSignal } from "../lib/abortTimeout";
@@ -9,7 +10,7 @@ import { currentAgentClientContext } from "../lib/agentChatApi";
 import type { BotsErrorCode } from "./botsStrings";
 import { parseAccessOffers, type AccessOffer } from "./webHost";
 
-export type { AccessOffer };
+export type { AccessOffer, TcapCardComment };
 
 export interface BotMessage {
   id: string;
@@ -80,6 +81,38 @@ export class BotsHeld extends BotsError {
   }
 }
 
+/** The service answered 409 `terms_changed`: the card changed since it was shown, so the decision wasn't saved. */
+export class BotsTermsChanged extends BotsError {
+  constructor() {
+    super("failed");
+    this.name = "BotsTermsChanged";
+  }
+}
+
+/** The service answered 400 `snooze_blocked`: permissions, secret requests, and imminent deadlines cannot be snoozed. */
+export class BotsSnoozeBlocked extends BotsError {
+  constructor() {
+    super("invalid");
+    this.name = "BotsSnoozeBlocked";
+  }
+}
+
+/** The service answered 400 `secret_blocked`: raw secrets or live approval links aren't allowed in card comments. */
+export class BotsSecretBlocked extends BotsError {
+  constructor() {
+    super("invalid");
+    this.name = "BotsSecretBlocked";
+  }
+}
+
+/** The service answered 409 `limit_reached`: this card already has the maximum number of comments. */
+export class BotsCommentLimit extends BotsError {
+  constructor() {
+    super("failed");
+    this.name = "BotsCommentLimit";
+  }
+}
+
 export type MainWebMode = "off" | "listed" | "any";
 
 /** Main's web access setting, as the service reports it. `hosts` is the owner's list, used only in `listed` mode. */
@@ -124,6 +157,8 @@ export interface SecretRequest extends SecretLine {
   approveUrl?: string;
   /** The write methods Main may use it with (a known secret only); absent when it can only read. */
   writes?: string[];
+  /** Non-answering inline comments attached while pending. */
+  comments?: TcapCardComment[];
   outside: boolean;
   undelivered: boolean;
   resolvedAt?: string;
@@ -140,6 +175,12 @@ export interface AskRequest {
   expiresAt: string;
   question?: string;
   choices?: string[];
+  /** TCAP v1 exact-terms SHA-256 digest of this pending question card. */
+  termsOf?: string;
+  /** ISO 8601 UTC timestamp while this pending question is snoozed. */
+  snoozedUntil?: string;
+  /** Non-answering inline comments attached while pending. */
+  comments?: TcapCardComment[];
   /** True when Main read something from outside the chat in the turn that asked. */
   outside: boolean;
   /** True while the owner's decision has not yet reached Main. */
@@ -178,9 +219,15 @@ export interface ActionRequest {
   binding?: string;
   /** Once done (for message_bots): which recipients got it. */
   outcomes?: { key: string; delivered: boolean }[];
+  /** Non-answering inline comments attached while pending. */
+  comments?: TcapCardComment[];
 }
 
-export type AskDecision = { decision: "decline" } | { decision: "answer"; answer: string } | { decision: "answer"; choice: number } | { decision: "approve"; binding: string };
+export type AskDecision =
+  | { decision: "decline"; termsOf?: string }
+  | { decision: "answer"; answer: string; termsOf?: string }
+  | { decision: "answer"; choice: number; termsOf?: string }
+  | { decision: "approve"; binding: string };
 
 /** Decline a pending secret request, stop an approved one, try a failed one again. */
 export type SecretDecision = { decision: "decline" } | { decision: "stop" } | { decision: "retry" };
@@ -204,6 +251,10 @@ export interface BotsApi {
   listRequests(signal?: AbortSignal): Promise<MainRequest[]>;
   /** Records the owner's decision; throws when the request can no longer take it. */
   answerRequest(id: string, decision: AskDecision | SecretDecision, signal?: AbortSignal): Promise<MainRequest>;
+  /** Attaches a non-answering inline comment to a pending card without resolving or approving it. */
+  commentRequest?(id: string, text: string, signal?: AbortSignal): Promise<{ request: MainRequest; comment: TcapCardComment }>;
+  /** Snoozes an eligible ask card until `until` (ISO UTC), or clears snooze when `until` is null. */
+  snoozeRequest?(id: string, until: string | null, signal?: AbortSignal): Promise<MainRequest>;
   /**
    * Resolves after the stream's `done` or `error` event; throws BotsError when the stream fails or ends without one.
    * With `options.appReply` the message is the app's report of the owner's decision on that request: no text goes
@@ -345,11 +396,20 @@ const isoTime = (value: unknown): value is string => typeof value === "string" &
 
 const ACTION_STATES: readonly ActionRequest["state"][] = ["pending", "sending", "done", "declined", "expired", "stopped"];
 
+function toComments(value: unknown): TcapCardComment[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const valid = value.slice(0, TCAP_MAX_CARD_COMMENTS)
+    .filter(isTcapCardComment)
+    .map(({ id, author, text, at }) => ({ id, author, text, at }));
+  return valid.length > 0 ? valid : undefined;
+}
+
 function toActionRequest(value: Record<string, unknown>): ActionRequest {
   const { id, action, state, askedAt, expiresAt, outside, resolvedAt, targets, text, binding, outcomes, secretCall, secretOk } = value;
   const known = ACTION_STATES.find((candidate) => candidate === state);
   if (typeof id !== "string" || id.length === 0 || id.length > 64 || (action !== "message_bots" && action !== "secret_call") || !known
     || !isoTime(askedAt) || !isoTime(expiresAt)) throw new BotsError("failed");
+  const comments = toComments(value.comments);
   if (action === "secret_call") {
     const sc = fields(secretCall);
     const method = sc.method;
@@ -372,6 +432,7 @@ function toActionRequest(value: Record<string, unknown>): ActionRequest {
       },
       ...(typeof secretOk === "boolean" ? { secretOk } : {}),
       ...(typeof binding === "string" ? { binding } : {}),
+      ...(comments ? { comments } : {}),
     };
   }
   if (!Array.isArray(targets)) throw new BotsError("failed");
@@ -392,6 +453,7 @@ function toActionRequest(value: Record<string, unknown>): ActionRequest {
         return typeof key === "string" && typeof delivered === "boolean" ? [{ key, delivered }] : [];
       }),
     } : {}),
+    ...(comments ? { comments } : {}),
   };
 }
 
@@ -421,13 +483,15 @@ export function toSecretLine(payload: unknown): SecretLine | undefined {
 function toRequest(payload: unknown): MainRequest {
   const value = fields(payload);
   if (value.kind === "action") return toActionRequest(value);
-  const { id, kind, state, askedAt, expiresAt, question, choices, answer, outside, resolvedAt } = value;
+  const { id, kind, state, askedAt, expiresAt, question, choices, termsOf, snoozedUntil, answer, outside, resolvedAt } = value;
   if (typeof id !== "string" || id.length === 0 || id.length > 64 || !isoTime(askedAt) || !isoTime(expiresAt)) throw new BotsError("failed");
+  const comments = toComments(value.comments);
   const common = {
     id, askedAt, expiresAt,
     outside: outside === true,
     undelivered: value.undelivered === true || typeof answer === "string",
     ...(isoTime(resolvedAt) ? { resolvedAt } : {}),
+    ...(comments ? { comments } : {}),
   };
   if (kind === "secret") {
     const line = toSecretLine(value);
@@ -447,6 +511,8 @@ function toRequest(payload: unknown): MainRequest {
     ...common, kind, state,
     ...(typeof question === "string" ? { question } : {}),
     ...(Array.isArray(choices) ? { choices: choices.filter((choice): choice is string => typeof choice === "string") } : {}),
+    ...(isSha256Hex(termsOf) ? { termsOf } : {}),
+    ...(isoTime(snoozedUntil) ? { snoozedUntil } : {}),
   };
 }
 
@@ -506,7 +572,12 @@ export function createBotsApi({
       throw new BotsError("failed");
     }
     if (response.status === 401) throw new BotsError("signed_out");
-    if (response.status === 400) throw new BotsError("invalid");
+    if (response.status === 400) {
+      const refusal = fields(await response.json().catch(() => null)).error;
+      if (refusal === "snooze_blocked") throw new BotsSnoozeBlocked();
+      if (refusal === "secret_blocked") throw new BotsSecretBlocked();
+      throw new BotsError("invalid");
+    }
     if (response.status === 404) throw new BotsRouteMissing();
     if (response.status === 503 && fields(await response.json().catch(() => null)).error === "account_erasing") throw new BotsError("account_erasing");
     // The service refuses an app reply for a request that has nothing to deliver (already sent, or not decided).
@@ -514,6 +585,8 @@ export function createBotsApi({
       const refusal = fields(await response.json().catch(() => null)).error;
       if (refusal === "no_reply") throw new BotsNoReply();
       if (refusal === "held") throw new BotsHeld();
+      if (refusal === "terms_changed") throw new BotsTermsChanged();
+      if (refusal === "limit_reached") throw new BotsCommentLimit();
     }
     if (!response.ok) throw new BotsError("failed");
     return response;
@@ -632,6 +705,19 @@ export function createBotsApi({
       return toRequest(await json("POST", path, signal, JSON.stringify(decision)));
     },
 
+    async commentRequest(id, text, signal) {
+      const path = `/api/bots/main/requests/${encodeURIComponent(id)}/comment`;
+      const payload = fields(await json("POST", path, signal, JSON.stringify({ text })));
+      if (!isTcapCardComment(payload.comment)) throw new BotsError("failed");
+      const { id: commentId, author, text: commentText, at } = payload.comment;
+      return { request: toRequest(payload.request), comment: { id: commentId, author, text: commentText, at } };
+    },
+
+    async snoozeRequest(id, until, signal) {
+      const path = `/api/bots/main/requests/${encodeURIComponent(id)}/snooze`;
+      return toRequest(await json("POST", path, signal, JSON.stringify({ until })));
+    },
+
     async sendToMain(text, onEvent, signal, options) {
       // A typed message carries the owner's local date and time zone, as the meeting chat sends them, so the bot reads
       // "today" as the owner does.
@@ -692,4 +778,7 @@ export const botsApi: BotsApi = createBotsApi({
   getToken: () => getAppSessionStore().getToken(),
 });
 
-export const { getBotsStatus, listMainMessages, getMainWeb, setMainWeb, getAsks, setAsks, listRequests, answerRequest, sendToMain } = botsApi;
+export const {
+  getBotsStatus, listMainMessages, getMainWeb, setMainWeb, getAsks, setAsks, listRequests, answerRequest,
+  commentRequest, snoozeRequest, sendToMain,
+} = botsApi;

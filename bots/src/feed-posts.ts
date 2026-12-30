@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { isRecord } from "./guards";
 import { botIdFor, isBotKey, OWNER_DID } from "./owner";
 import type { GrantStore } from "./secret-store";
+import { hasRawSecret, TCAP_REPORT_FIELD_MAX_CHARS, type TcapReportCard } from "./tcap/index";
 
 export const POST_TOOL = "submit_feed_post";
 const TOPICS = ["meeting", "conversation", "article", "other"] as const;
@@ -11,7 +12,7 @@ type Topic = typeof TOPICS[number];
 type Mode = "ask" | "auto" | "proactive" | "off";
 export type FeedPolicy = Record<Topic, Mode | "direct">;
 type Rule = { bot: string; topic: Topic; mode: Mode };
-type Submission = { topic: Topic; title: string; body: string; intent: "post" | "suggest" };
+type Submission = { topic: Topic; title: string; body: string; intent: "post" | "suggest"; report?: TcapReportCard };
 type Post = Submission & {
   id: string; bot: string; state: "pending" | "published"; createdAt: number; publishedAt: number | null;
 };
@@ -34,11 +35,51 @@ const validId = (value: unknown): value is string => typeof value === "string" &
 const validTime = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000;
 const clean = (s: string) => !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(s);
 
+function parseReportField(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > TCAP_REPORT_FIELD_MAX_CHARS * 4) return null;
+  const trimmed = value.trim();
+  if (!trimmed || [...trimmed].length > TCAP_REPORT_FIELD_MAX_CHARS || !clean(trimmed.replaceAll("\n", ""))) return null;
+  return trimmed;
+}
+
+function parseReport(value: unknown): TcapReportCard | null {
+  if (!isRecord(value) || Object.keys(value).length !== 4) return null;
+  const why = parseReportField(value.why);
+  const found = parseReportField(value.found);
+  const meaning = parseReportField(value.meaning);
+  const nextStep = parseReportField(value.nextStep);
+  if (!why || !found || !meaning || !nextStep) return null;
+  return { why, found, meaning, nextStep };
+}
+
+const containsSecret = (value: string): boolean =>
+  hasRawSecret(value) || hasRawSecret(value.replace(/\p{Cf}/gu, ""));
+
+function submissionHasSecret(input: Submission): boolean {
+  if (containsSecret(input.title) || containsSecret(input.body)) return true;
+  if (!input.report) return false;
+  return containsSecret(input.report.why)
+    || containsSecret(input.report.found)
+    || containsSecret(input.report.meaning)
+    || containsSecret(input.report.nextStep);
+}
+
+function sameReport(a: TcapReportCard | undefined, b: TcapReportCard | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.why === b.why && a.found === b.found && a.meaning === b.meaning && a.nextStep === b.nextStep;
+}
+
 function submission(value: Record<string, unknown>): Submission | null {
   const { topic, title, body, intent } = value;
   if (!validTopic(topic) || (intent !== "post" && intent !== "suggest") ||
     typeof title !== "string" || title.length > 140 || !title.trim() || !clean(title) ||
     typeof body !== "string" || body.length > 3000 || !body.trim() || !clean(body.replaceAll("\n", ""))) return null;
+  if (Object.hasOwn(value, "report")) {
+    const report = parseReport(value.report);
+    if (!report) return null;
+    return { topic, title: title.trim(), body: body.trim(), intent, report };
+  }
   return { topic, title: title.trim(), body: body.trim(), intent };
 }
 
@@ -118,22 +159,49 @@ export class PrivateFeedPosts {
     if (!this.#box(id)) return;
     return {
       name: POST_TOOL,
-      description: "Submit a plain-text card to the owner's private TinyCloud One Feed. Use post for an owner's explicit request, suggest for an idea. The owner's posting rules apply. Report the returned state. This cannot approve actions, send anything externally, or read the Feed.",
-      inputSchema: { type: "object", additionalProperties: false, required: ["topic", "intent", "title", "body"],
-        properties: { topic: { type: "string", enum: TOPICS }, intent: { type: "string", enum: ["post", "suggest"] },
-          title: { type: "string", maxLength: 140 }, body: { type: "string", maxLength: 3000 } } },
+      description: "Submit a plain-text card or structured 4-part report card (why, found, meaning, nextStep) to the owner's private TinyCloud One Feed. Use post for an owner's explicit request, suggest for an idea. The owner's posting rules apply. Report the returned state. This cannot approve actions, send anything externally, or read the Feed.",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["topic", "intent", "title", "body"],
+        properties: {
+          topic: { type: "string", enum: TOPICS },
+          intent: { type: "string", enum: ["post", "suggest"] },
+          title: { type: "string", maxLength: 140 },
+          body: { type: "string", maxLength: 3000 },
+          report: {
+            type: "object",
+            additionalProperties: false,
+            required: ["why", "found", "meaning", "nextStep"],
+            properties: {
+              why: { type: "string", maxLength: TCAP_REPORT_FIELD_MAX_CHARS },
+              found: { type: "string", maxLength: TCAP_REPORT_FIELD_MAX_CHARS },
+              meaning: { type: "string", maxLength: TCAP_REPORT_FIELD_MAX_CHARS },
+              nextStep: { type: "string", maxLength: TCAP_REPORT_FIELD_MAX_CHARS },
+            },
+          },
+        },
+      },
     };
   }
 
   submit(id: string, bot: string, args: Record<string, unknown>): { state: Post["state"] } | { error: string } {
     const box = this.#box(id);
     if (!box || !isBotKey(bot)) return { error: "Private Feed posts are unavailable." };
+    const expectedKeys = Object.hasOwn(args, "report") ? 5 : 4;
     const input = submission(args);
-    if (!input || Object.keys(args).length !== 4) return { error: "Use a topic, intent, short title and plain text body only." };
+    if (!input || Object.keys(args).length !== expectedKeys) {
+      return { error: "Use a topic, intent, short title, plain text body, and optional 4-part report only." };
+    }
+    if (submissionHasSecret(input)) {
+      return { error: "Remove secrets or live approval links before submitting a private Feed card." };
+    }
     const mode = modeFor(box, bot, input.topic);
     if (mode === "off") return { error: "The owner has turned off posts for this topic." };
     // A retry never changes the fate of a pending card, even if the owner just enabled automatic posting.
-    const previous = box.posts.find(p => p.bot === bot && p.topic === input.topic && p.title === input.title && p.body === input.body);
+    const previous = box.posts.find(p =>
+      p.bot === bot && p.topic === input.topic && p.title === input.title && p.body === input.body && sameReport(p.report, input.report),
+    );
     if (previous?.state === "published" && input.intent === "suggest") {
       return { error: "This card is already in the private Feed. No suggestion was added." };
     }

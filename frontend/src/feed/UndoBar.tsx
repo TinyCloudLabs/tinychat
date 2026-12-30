@@ -25,12 +25,22 @@ export interface UndoItem {
   undo?: () => void;
   /** Whether the undo pill also offers a "Send now" shortcut to flush immediately. */
   sendNow?: boolean;
+  /** Optional per-item countdown override in seconds (defaults to hook option or UNDO_SECONDS = 5). */
+  undoSeconds?: number;
 }
-interface Pending extends UndoItem { id: number; seq: number; endsAt: number }
+export interface UndoBarOptions {
+  /** Optional countdown length in seconds for this bar (defaults to UNDO_SECONDS = 5). */
+  undoSeconds?: number;
+}
+interface Pending extends UndoItem { id: number; seq: number; endsAt: number; totalSeconds: number }
 
 /** Maximum concurrent undo pills before older items commit immediately. */
 const MAX_BARS = 5;
-export function useUndoBar(onError: (message: string, cause?: unknown) => void, nextSeq?: () => number) {
+export function useUndoBar(
+  onError: (message: string, cause?: unknown) => void,
+  nextSeq?: () => number,
+  options?: UndoBarOptions,
+) {
   const [items, setItems] = useState<Pending[]>([]);
   // A page that is about to move to tinycloud.one waits while an action counts: its flush on the way out would write
   // the held send after the move had cleared this origin's outbox, and leave it behind.
@@ -45,6 +55,8 @@ export function useUndoBar(onError: (message: string, cause?: unknown) => void, 
   seqRef.current = nextSeq;
   const errorRef = useRef(onError);
   errorRef.current = onError;
+  const defaultSecondsRef = useRef(options?.undoSeconds);
+  defaultSecondsRef.current = options?.undoSeconds;
   const commit = useCallback((item: Pending) => {
     live.current = live.current.filter((other) => other.id !== item.id);
     setItems(live.current);
@@ -83,7 +95,9 @@ export function useUndoBar(onError: (message: string, cause?: unknown) => void, 
   const push = useCallback((item: UndoItem) => {
     const id = nextId.current++;
     const seq = seqRef.current ? seqRef.current() : id;
-    const pending: Pending = { ...item, id, seq, endsAt: Date.now() + UNDO_SECONDS * 1000 };
+    const rawSeconds = item.undoSeconds ?? defaultSecondsRef.current ?? UNDO_SECONDS;
+    const totalSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? rawSeconds : UNDO_SECONDS;
+    const pending: Pending = { ...item, id, seq, totalSeconds, endsAt: Date.now() + totalSeconds * 1000 };
     const kept = live.current.filter((other) => other.key !== item.key);
     live.current = [...kept, pending];
     for (const old of live.current.slice(0, Math.max(0, live.current.length - MAX_BARS))) commit(old);
@@ -114,6 +128,7 @@ export function useUndoBar(onError: (message: string, cause?: unknown) => void, 
     id: `undo:${item.id}`,
     text: item.text,
     seconds: Math.max(1, Math.ceil((item.endsAt - now) / 1000)),
+    ...(item.totalSeconds !== UNDO_SECONDS ? { undoSeconds: item.totalSeconds } : {}),
     onUndo: () => undo(item.id),
     ...(item.sendNow ? { onSendNow: () => commit(item) } : {}),
     status: item.announce,
