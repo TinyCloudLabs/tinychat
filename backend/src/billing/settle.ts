@@ -14,6 +14,7 @@
 // interleave with another reply's settlement. The counter, the allowance and
 // this clamp assume ONE backend instance (docs/credits.md).
 
+import { requestLogAccountHash } from "../request-context.js";
 import { creditsFor, FALLBACK_MODEL_RATES, type ModelRates } from "./credits.js";
 import type { LedgerFlusher } from "./ledger-flusher.js";
 import { creditBudgetFor, type BudgetWindow, type TierConfig } from "./tiers.js";
@@ -53,6 +54,15 @@ export interface SettledReply {
   windowStart: number;
 }
 
+// The execution ID matches the ledger record ID. Do not copy the ledger's account field or error text into diagnostics.
+function logSettlementFailure(message: string, input: SettleReplyInput, charged: number, rawCredits: number, windowStart: number): void {
+  const accountHash = requestLogAccountHash(input.address);
+  console.error(message, {
+    executionId: input.executionId, ...(accountHash ? { account_hash: accountHash } : {}),
+    model: input.model, charged, rawCredits, windowKind: input.tier.budgetWindow, windowStart,
+  });
+}
+
 /** Never throws: the reply's bytes are already on the wire. */
 export function settleReply(input: SettleReplyInput): SettledReply {
   const { address, tier, anchor, startedAt, usage } = input;
@@ -66,10 +76,8 @@ export function settleReply(input: SettleReplyInput): SettledReply {
     charged = Math.max(0, Math.min(rawCredits, input.allowance, left));
   }
   if (charged > 0) {
-    // Failures are logged without error text, which can carry keys or account data; these fields are what a later reconciliation needs.
-    const reconcile = { executionId: input.executionId, account: address, model: input.model, charged, rawCredits, windowKind: tier.budgetWindow, windowStart };
     try { recordUsageInWindow(address, tier, charged, anchor, startedAt); }
-    catch { console.error("[billing] local usage recording failed", reconcile); }
+    catch { logSettlementFailure("[billing] local usage recording failed", input, charged, rawCredits, windowStart); }
     if (input.flusher) {
       try {
         input.flusher.enqueue({
@@ -78,7 +86,7 @@ export function settleReply(input: SettleReplyInput): SettledReply {
           prompt_tokens: usage.promptTokens, completion_tokens: usage.completionTokens,
           occurred_at: Date.now(), signed_token_count: null,
         });
-      } catch { console.error("[billing] ledger enqueue failed", reconcile); }
+      } catch { logSettlementFailure("[billing] ledger enqueue failed", input, charged, rawCredits, windowStart); }
     }
   }
   console.info("[billing] reply settled", {

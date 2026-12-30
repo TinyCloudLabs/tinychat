@@ -1,4 +1,5 @@
 import type { Request, RequestHandler, Response } from "express";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import {
   addressForCustomer,
   addressFromMetadata,
@@ -39,7 +40,7 @@ export function createBillingWebhookHandler(): RequestHandler {
     try {
       event = await constructWebhookEvent(rawBody, signature);
     } catch (error) {
-      console.warn("[billing] webhook signature verification failed:", error);
+      console.warn("[billing] webhook signature verification failed:", redactedErrorMessage(error));
       res.status(400).json({ error: "invalid_signature", message: "Signature verification failed." });
       return;
     }
@@ -55,7 +56,7 @@ export function createBillingWebhookHandler(): RequestHandler {
         if (address) invalidateAddress(address);
       } catch (error) {
         // Don't fail the webhook on a cache-invalidation hiccup; log and ack.
-        console.error("[billing] failed to invalidate cache for webhook event:", error);
+        console.error("[billing] failed to invalidate cache for webhook event:", redactedErrorMessage(error));
       }
     }
 

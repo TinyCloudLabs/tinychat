@@ -36,14 +36,14 @@ const PREFLIGHT_MODES: readonly BudgetPreflightMode[] = ["log", "enforce", "off"
 export function parseBudgetStopMode(raw: string | undefined): BudgetStopMode {
   if (raw === undefined || raw === "") return "finish_answer";
   if ((STOP_MODES as readonly string[]).includes(raw)) return raw as BudgetStopMode;
-  console.warn(`[agent-chat] invalid AGENT_CHAT_BUDGET_STOP_MODE=${raw}; using finish_answer`);
+  console.warn(`[agent-chat] invalid AGENT_CHAT_BUDGET_STOP_MODE; expected ${STOP_MODES.join(", ")}; using finish_answer`);
   return "finish_answer";
 }
 
 export function parseBudgetPreflightMode(raw: string | undefined): BudgetPreflightMode {
   if (raw === undefined || raw === "") return "log";
   if ((PREFLIGHT_MODES as readonly string[]).includes(raw)) return raw as BudgetPreflightMode;
-  console.warn(`[agent-chat] invalid AGENT_CHAT_BUDGET_PREFLIGHT=${raw}; using log`);
+  console.warn(`[agent-chat] invalid AGENT_CHAT_BUDGET_PREFLIGHT; expected ${PREFLIGHT_MODES.join(", ")}; using log`);
   return "log";
 }
 

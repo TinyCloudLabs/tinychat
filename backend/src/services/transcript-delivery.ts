@@ -339,7 +339,7 @@ export class TranscriptDeliveryWorker {
     try {
       await this.coordinator.run(item.address, () => this.deliverOne(item.address, item.id, item.kind));
     } catch (error) {
-      console.warn(`[transcript-delivery] op=deliver result=error id=${item.id} code=delivery_error`);
+      console.warn("[transcript-delivery] op=deliver result=error code=delivery_error");
       const state = await this.loadState(item.address);
       this.retry(item.address, state, item.id, this.errorCode(error), this.retryAfter(error));
     }
@@ -395,7 +395,7 @@ export class TranscriptDeliveryWorker {
     const wait = code === "storage_quota" ? 86_400_000 * (1 + Math.random() * 0.2) : backoffMs(attempts);
     state.retry[id] = { attempts, code, nextAt: Date.now() + Math.max(wait, retryAfter) };
     this.changed(address, state);
-    if (code === "schema_missing") console.info(`[transcript-delivery] op=deliver result=schema_missing id=${id}`);
+    if (code === "schema_missing") console.info("[transcript-delivery] op=deliver result=schema_missing");
   }
   /**
    * No usable grant: the meetings stay undelivered and say why (`grant_missing`). The browser re-mints the grant on its next
@@ -621,7 +621,7 @@ export class TranscriptDeliveryWorker {
       const result = await writeTranscriberMeeting(port, normalized, { ensureSchema: false });
       if (!result.ok) { await this.portFailure(address, state, id, grant, result); return true; }
       this.done(address, state, id, "written");
-      console.info(`[transcript-delivery] op=deliver result=written id=${id}`);
+      console.info("[transcript-delivery] op=deliver result=written");
     } catch (error) {
       if (!refusedActivation(error)) this.retry(address, state, id, this.errorCode(error));
       else await this.onRefusal(address, state, id, grant, { status: error.status, text: error.body });

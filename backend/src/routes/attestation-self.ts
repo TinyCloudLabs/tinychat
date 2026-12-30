@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import { createDstackClient } from "../attestation/dstackClient.js";
 import {
   isDstackUnavailableError,
@@ -42,7 +43,7 @@ export function createAttestationSelfRouter(config: {
         });
         return;
       }
-      console.error("[attestation] self-attestation failed", error);
+      console.error("[attestation] self-attestation failed:", redactedErrorMessage(error));
       res.status(500).json({
         error: "attestation_failed",
         message: "Backend attestation failed",

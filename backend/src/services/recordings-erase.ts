@@ -2,7 +2,7 @@ import { resolvePendingCreates, type TranscriberIndexStore } from "./transcriber
 import { purgeMeeting } from "./transcriber-purge.js";
 import { PrivateCloudPurgeError, type PrivateCloudPurger } from "./private-cloud-purge.js";
 import type { TranscriptionApiClient } from "./transcription-api.js";
-import { redactedErrorMessage } from "./webhook-tokens.js";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 
 /**
  * One address's recordings, removed at the capture provider and in the index (TC-3136), and its private cloud

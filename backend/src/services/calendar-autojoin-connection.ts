@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import { CredentialCustodyChanged, CUSTODY_STEPS_PER_CHANGE, type CredentialStore, type CredentialAccessPurpose, type CredentialSecret, type OAuthCredentialSecret, type VersionedCredential } from "./credential-store.js";
 import { CalendarRowChanged, TenantCoordinator, type CalendarAutojoinStore, type CalendarAutojoinReadMetrics, type CalendarConnection, type CalendarGoogleBrowserBinding } from "./calendar-autojoin-store.js";
 import { CalendarAutojoinGrantIndex, liveGoogleConnection, type GoogleGrantRevokeDecision, type GoogleGrantRevokeReason, type GrantBackfillSnapshot } from "./calendar-autojoin-grants.js";
@@ -450,7 +451,7 @@ export class CalendarAutojoinConnection {
       // and the exo grant stays for the owner's DELETE retry.
       if (this.options.teardownExoOwner && options.exoTeardown !== false) {
         try { await this.options.teardownExoOwner(tenant); } catch (error) {
-          console.log(`[calendar-autojoin] code=exo_teardown outcome=failed error=${error instanceof Error ? error.message : "unknown"}`);
+          console.log(`[calendar-autojoin] code=exo_teardown outcome=failed error=${redactedErrorMessage(error)}`);
         }
       }
     }

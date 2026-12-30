@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import { issueSessionToken, verifySIWE, type NonceStore } from "@tinyboilerplate/server";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import { isExpectedSiweOrigin } from "../cors-origins.js";
 import { hasTinyChatNativeAudience } from "../native-siwe-audience.js";
 import { createVerifyRenewalBudget } from "../rate-limits.js";
@@ -76,7 +77,7 @@ export function createAuthRouter(config: AuthRoutesConfig) {
       });
       res.json({ token, expiresIn, address: address.toLowerCase() });
     } catch (error) {
-      console.error("[auth] verification failed:", error);
+      console.error("[auth] verification failed:", redactedErrorMessage(error));
       res
         .status(401)
         .json({ error: "verification_failed", message: "SIWE signature verification failed" });
@@ -130,7 +131,7 @@ export function createAuthRouter(config: AuthRoutesConfig) {
       });
       res.json({ token, expiresIn, address: address.toLowerCase(), renewal: { effectiveEnd: result.effectiveEnd } });
     } catch (error) {
-      console.error("[auth] verify-renewal failed:", error);
+      console.error("[auth] verify-renewal failed:", redactedErrorMessage(error));
       res.status(401).json({ error: "verification_failed" });
     }
   });

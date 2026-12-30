@@ -1,4 +1,5 @@
 import { verifySiweSession, type VerifiedSiweSession } from "@tinyboilerplate/server";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import {
   decodeBase64Url,
   parseCompactUcanAuthorization,
@@ -317,7 +318,7 @@ export async function verifyRenewal(input: RenewalVerifyInput, deps: RenewalVeri
       fetchDelegationStatus(fetchImpl, config, delegationCid, input.statusInvocation),
     ]);
   } catch (error) {
-    console.warn("[auth] verify-renewal node unavailable:", error instanceof Error ? error.message : "unknown");
+    console.warn("[auth] verify-renewal node unavailable:", redactedErrorMessage(error));
     return unavailable("node_unavailable");
   }
   if (status.kind === "refused") return refuse("renewal_inactive");
