@@ -1,8 +1,0 @@
-{
-  "versions": {
-    "@tinychat/backend": "0.19.5"
-  },
-  "changesets": [
-    ".changeset/pre/tidy-account-log-fields.md"
-  ]
-}
