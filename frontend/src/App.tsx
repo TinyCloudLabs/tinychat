@@ -156,9 +156,14 @@ import {
 import { TranscriberLibrarySyncProvider } from "./chat/useTranscriberLibrarySync";
 import { WordFixesSync } from "./lib/wordFixes/WordFixesSync";
 import { useAudioCacheBoot } from "./lib/voiceNotes/audioReceiptUpgrade";
-import { VoiceNotes } from "./lib/voiceNotes/nativeVoiceNotes";
+import { VoiceNotes, type VoiceNoteRecording } from "./lib/voiceNotes/nativeVoiceNotes";
 import { captureCapabilities, captureEngineAvailable, captureEngineSettled, subscribeCaptureCapabilities } from "./lib/voiceNotes/captureEngine";
-import { deletePendingRecordings, savePendingRecordings } from "./lib/voiceNotes/recorderSaves";
+import { deletePendingRecordings } from "./lib/voiceNotes/recorderSaves";
+import { prepareRecordingNoteStorage } from "./lib/voiceNotes/recordingNotes";
+import { withVoiceNoteReadDeadline } from "./lib/voiceNotes/saveDeadline";
+import { recordingReviewInventory, SIGN_OUT_CHECK_SLOW, signOutSaveStatus, useSignOutOnline,
+  type SignOutSaveStatus, type SignOutUnsentInventory } from "./lib/signOutInventorySummary";
+import { SIGN_OUT_WORDS } from "./chat/shortWindowCopy";
 import { clearPlaybackCacheForSignOut, hasVerifiedSpaceCopy } from "./lib/voiceNotes/audioPlaybackCache";
 import { importPhoneRecorder } from "./capture/recorder/final/LazyPhoneRecorder";
 import { AppLockGate } from "./components/AppLockGate";
@@ -191,7 +196,7 @@ import {
 import { NativeRenewal, guardNativeTinyCloudCalls, NATIVE_SESSION_ENDED_MESSAGE, NATIVE_STORAGE_MESSAGE } from "./lib/openkeyNativeRenewal";
 import { isAuthSettledSignedOut } from "./lib/authRouting";
 import { clearSendIntentsForOwner } from "./chat/notetakerSendIntents";
-import { DeadlineExceededError, withDeadline } from "./lib/abortTimeout";
+import { DeadlineExceededError, readUntilCancelled, withDeadline } from "./lib/abortTimeout";
 import { browserIsOffline, RESTORE_SESSION_DEADLINE_MS, restorePersistedSession, restoreUnavailableMessage } from "./lib/sessionRestore";
 import { useSessionEndedNotice } from "./lib/useSessionEndedNotice";
 import { applyManifestRevisionGate, browserRevisionStore, createResignPromptGuard, MANIFEST_RESIGN_NOTICE, recordManifestRevisionIfSigned } from "./lib/manifestRevision";
@@ -242,8 +247,8 @@ const RatesDialog = lazy(() => import("./chat/RatesDialog").then((m) => ({ defau
 const PricingDialog = lazy(() => import("./chat/PricingDialog").then((m) => ({ default: m.PricingDialog })));
 const StorageFullDialog = lazy(() => import("./chat/StorageFullDialog").then((m) => ({ default: m.StorageFullDialog })));
 const ShareLinkSurface = lazy(() => import("./capture/share/ShareLinkSurface").then((m) => ({ default: m.ShareLinkSurface })));
-const PendingVoiceNoteSignOutDialog = lazy(() =>
-  import("./chat/PendingVoiceNoteSignOutDialog").then((m) => ({ default: m.PendingVoiceNoteSignOutDialog })),
+const SignOutReviewDialog = lazy(() =>
+  import("./chat/SignOutConfirmDialog").then((m) => ({ default: m.SignOutConfirmDialog })),
 );
 const PendingVoiceNotesSaver = lazy(() =>
   import("./chat/PendingVoiceNotesSaver").then((m) => ({ default: m.PendingVoiceNotesSaver })),
@@ -305,6 +310,10 @@ export function App() {
   const sessionStoreRef = useRef(getAppSessionStore());
   const openkeyRef = useRef<OpenKey | null>(null);
   const signOutInFlightRef = useRef(false);
+  const signOutInspectionRef = useRef<AbortController | null>(null);
+  const finishSettingsSignOutWork = useRef<(() => void | Promise<void>) | null>(null);
+  const pendingTerminalSignOut = useRef<{ terminal: string; revokeNative?: boolean } | null>(null);
+  useEffect(() => () => signOutInspectionRef.current?.abort(), []);
   const restoredRef = useRef(false);
   const restoreInFlightRef = useRef(false);
   // One forced re-sign prompt per page session (App mounts once per page), even if the revision record never sticks.
@@ -537,6 +546,8 @@ export function App() {
   // `scope` "credentials": an expired or refused session. Credentials and caches go; the account's unsent work stays.
   const completeLocalSignOut = useCallback((warning: string | null, terminal = false, webFenceToken?: string, addressOverride?: string | null,
     scope: SignOutScope = "everything") => {
+    pendingTerminalSignOut.current = null;
+    signOutInspectionRef.current?.abort();
     sessionEpochRef.current += 1;
     nativeRenewalRef.current?.stop();
     nativeRenewalRef.current = null;
@@ -570,6 +581,7 @@ export function App() {
     openkeyRef.current = null;
     setNativeSessionActive(false);
     setPendingVoiceNoteSignOut(null);
+    setActiveRecordingSignOutOpen(false);
     // The Home features flag stays: it holds no secrets and lets the next sign-in ask for those sets.
     if (tcw) {
       const cleanup = () => { try { tcw.cleanup(); } catch { /* Continue local cleanup. */ } };
@@ -641,7 +653,12 @@ export function App() {
   });
   const [error, setError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-  const [pendingVoiceNoteSignOut, setPendingVoiceNoteSignOut] = useState<{ count: number; error: string | null } | null>(null);
+  const [signOutReading, setSignOutReading] = useState<"checking" | "slow" | null>(null);
+  const [pendingVoiceNoteSignOut, setPendingVoiceNoteSignOut] = useState<{
+    ids?: readonly string[]; error: string | null; inventory?: SignOutUnsentInventory | null;
+    sendStatus?: SignOutSaveStatus | null; tapGuard?: boolean; notesBlocked?: boolean;
+  } | null>(null);
+  const signOutOnline = useSignOutOnline(pendingVoiceNoteSignOut !== null);
   const [activeRecordingSignOutOpen, setActiveRecordingSignOutOpen] = useState(false);
   const recorderSignOutRef = useRef<{ active: boolean; openSheet: () => void; discard: () => void }>({
     active: false,
@@ -1409,6 +1426,7 @@ export function App() {
     }
     let prefetch: WebSignInPrefetch | undefined;
     let earlyVerify: EarlyVerify | undefined;
+    signOutInspectionRef.current?.abort();
     sessionEpochRef.current += 1;
     setError(null);
     // Each tab's remembered place belongs to the account that left it.
@@ -1561,11 +1579,25 @@ export function App() {
   const signOut = useCallback(async (options: {
     terminal?: string;
     revokeNative?: boolean;
-    pendingChoice?: "keep" | "save" | "delete";
+    pendingChoice?: "keep" | "save";
+    approvedRecordingIds?: readonly string[];
+    inventory?: SignOutUnsentInventory | null;
+    reviewOnly?: boolean;
+    retryRecordingNotes?: boolean;
     confirmActiveRecording?: boolean;
+    inspection?: { controller: AbortController; onDone: () => void };
   } = {}) => {
-    if (signOutInFlightRef.current) return;
-    if (!options.terminal && !options.confirmActiveRecording && recorderSignOutRef.current.active) {
+    if (signOutInFlightRef.current || options.inspection?.controller.signal.aborted) {
+      if (options.terminal) {
+        pendingTerminalSignOut.current ??= { terminal: options.terminal, revokeNative: options.revokeNative };
+        signOutInspectionRef.current?.abort();
+      }
+      options.inspection?.onDone();
+      return;
+    }
+    if (!options.terminal && options.pendingChoice !== "save" && !options.reviewOnly &&
+      !options.confirmActiveRecording && recorderSignOutRef.current.active) {
+      options.inspection?.onDone();
       setActiveRecordingSignOutOpen(true);
       return;
     }
@@ -1573,6 +1605,42 @@ export function App() {
     setSigningOut(true);
     setError(null);
     try {
+      if (!options.terminal && options.pendingChoice === "save") {
+        if (!tcw?.did || !options.inventory) return;
+        const before = options.inventory;
+        const epoch = sessionEpochRef.current;
+        const check = new AbortController();
+        const { signal } = check;
+        const stillSaving = () => !signal.aborted && epoch === sessionEpochRef.current && !pendingTerminalSignOut.current;
+        const showResult = (inventory: SignOutUnsentInventory, hadError: boolean) => {
+          const saved = { ids: inventory.voiceRecordingIds, inventory, error: null, tapGuard: true,
+            sendStatus: signOutSaveStatus(before, inventory, !mobileRetentionUnsupported, hadError) };
+          setPendingVoiceNoteSignOut(saved);
+          setTimeout(() => setPendingVoiceNoteSignOut((current) => current === saved ? { ...saved, tapGuard: false } : current), 500);
+        };
+        // This is a save, not a credential transition. Never arm a durable sign-out fence here.
+        signOutInspectionRef.current = check;
+        try {
+          const { collectSignOutUnsentInventory, drainSendableWorkForSignOut } = await import("./lib/signOutUnsentInventory");
+          if (!stillSaving()) return;
+          const { hadError } = await drainSendableWorkForSignOut({
+            tcw, did: tcw.did, spaceId: tcw.spaceId ?? null, inventory: before,
+            keepRecordings: !mobileRetentionUnsupported, signal, onSending: () => { signOutInspectionRef.current = null; },
+          });
+          if (!stillSaving()) return;
+          signOutInspectionRef.current = check;
+          const remaining = await readUntilCancelled(signal, () => withVoiceNoteReadDeadline("check work after saving", () =>
+            collectSignOutUnsentInventory({ did: tcw.did, spaceId: tcw.spaceId ?? null, platform, signal })));
+          if (stillSaving()) showResult(remaining, hadError);
+        } catch {
+          if (stillSaving()) showResult({ ...before, indeterminate: true }, true);
+        } finally {
+          signOutInspectionRef.current = null;
+          if (!pendingTerminalSignOut.current) void nativeRenewalRef.current?.resume();
+        }
+        return;
+      }
+      if (options.terminal && finishSettingsSignOutWork.current) await finishSettingsSignOutWork.current();
       const nativeSession = isNativeOpenKeySession();
       const revokeNative = nativeSession && (!options.terminal || options.revokeNative);
       const signOutAddress = sessionStoreRef.current.getAddress() ?? address;
@@ -1602,66 +1670,99 @@ export function App() {
         void nativeRenewalRef.current?.resume();
       };
       if (!options.terminal && tcw?.did) {
-        let pending: Awaited<ReturnType<typeof VoiceNotes.listPending>>["recordings"] = [];
+        const checkEpoch = sessionEpochRef.current;
+        const check = options.inspection?.controller ?? new AbortController();
+        const { signal } = check;
+        signOutInspectionRef.current = check;
+        // A progress threshold, not a deadline: the result belongs to this live attempt.
+        let progress: ReturnType<typeof setTimeout> | undefined;
+        if (!options.inspection) {
+          setSignOutReading("checking");
+          progress = setTimeout(() => setSignOutReading("slow"), 5_000);
+        }
+        const checkIsCurrent = () => !signal.aborted && sessionEpochRef.current === checkEpoch;
+        let unsaved: VoiceNoteRecording[] = [];
+        let needsApproval = false;
+        let openingNotes = false;
+        let checkedIds: readonly string[] | undefined;
         try {
-          // The boot install normally left an engine; if it did not, install it now so notes kept only here are found.
-          await captureEngineSettled();
-          if (!captureEngineAvailable()) await enableWebCaptureEngine();
-          if (captureEngineAvailable()) ({ recordings: pending } = await VoiceNotes.listPending());
+          await readUntilCancelled(signal, async () => {
+            await captureEngineSettled();
+            if (!signal.aborted && !captureEngineAvailable()) await enableWebCaptureEngine();
+          });
+          if (!checkIsCurrent()) return;
+          if (options.reviewOnly) {
+            const inventory = await readUntilCancelled(signal, async () => {
+              const { collectSignOutUnsentInventory } = await import("./lib/signOutUnsentInventory");
+              if (signal.aborted) throw signal.reason;
+              return collectSignOutUnsentInventory({ did: tcw.did, spaceId: tcw.spaceId ?? null, platform, signal });
+            });
+            if (!checkIsCurrent()) return;
+            checkedIds = inventory.voiceRecordingIds;
+            if (!checkedIds) throw new Error(SIGN_OUT_WORDS.recordingCheckFailed);
+            if (options.retryRecordingNotes && checkedIds.length > 0) {
+              openingNotes = true;
+              await readUntilCancelled(signal, prepareRecordingNoteStorage);
+            }
+            if (checkIsCurrent()) setPendingVoiceNoteSignOut({ ids: checkedIds, inventory, error: null });
+            return;
+          }
+          unsaved = await readUntilCancelled(signal, async () => {
+            if (!captureEngineAvailable()) {
+              const { readAccountLocalRecordingInventory } = await import("./lib/originMove");
+              const local = await readAccountLocalRecordingInventory({ did: tcw.did });
+              if (local.recordingIds.length > 0) throw new Error(SIGN_OUT_WORDS.recordingCheckFailed);
+              return [];
+            }
+            return (await VoiceNotes.listPending()).recordings.filter((note) =>
+              (note.owner?.toLowerCase() === tcw.did.toLowerCase() || (mobileRetentionUnsupported && !note.owner)) &&
+                (mobileRetentionUnsupported ? note.ledger?.audio.state !== "saved" : !hasVerifiedSpaceCopy(note)));
+          });
+          if (!checkIsCurrent()) return;
+          checkedIds = unsaved.map(({ id }) => id);
+          if (checkedIds.some((id) => !id) || new Set(checkedIds).size !== checkedIds.length)
+            throw new Error(SIGN_OUT_WORDS.recordingCheckFailed);
+          if (unsaved.length > 0 && !options.pendingChoice) {
+            const approved = new Set(options.approvedRecordingIds);
+            needsApproval = unsaved.some(({ id }) => !id || !approved.has(id));
+            if (!needsApproval) {
+              openingNotes = true;
+              await readUntilCancelled(signal, prepareRecordingNoteStorage);
+            }
+          }
         } catch {
-          setError("Couldn't check whether your voice notes are saved, so you're still signed in. Try again.");
+          if (!checkIsCurrent()) return;
+          const notesBlocked = openingNotes || Boolean(options.retryRecordingNotes);
+          const message = openingNotes ? SIGN_OUT_WORDS.recordingNotesBlocked : SIGN_OUT_WORDS.recordingCheckFailed;
+          setError(message);
+          setPendingVoiceNoteSignOut({ ids: openingNotes ? checkedIds : undefined, inventory: options.inventory, notesBlocked, error: message });
           void nativeRenewalRef.current?.resume();
           return;
+        } finally {
+          clearTimeout(progress);
+          signOutInspectionRef.current = null;
+          setSignOutReading(null);
+          options.inspection?.onDone();
+          if (options.confirmActiveRecording) setActiveRecordingSignOutOpen(false);
         }
-        const unsaved = pending.filter((note) =>
-          (note.owner?.toLowerCase() === tcw.did.toLowerCase() || (mobileRetentionUnsupported && !note.owner)) &&
-            (mobileRetentionUnsupported ? note.ledger?.audio.state !== "saved" : !hasVerifiedSpaceCopy(note)));
-        if (unsaved.length > 0 && !options.pendingChoice) {
-          setPendingVoiceNoteSignOut({ count: unsaved.length, error: null });
+        if (!checkIsCurrent()) return;
+        if (options.confirmActiveRecording) recorderSignOutRef.current.discard();
+        if (needsApproval) {
+          setPendingVoiceNoteSignOut({ ids: checkedIds, inventory: options.inventory, error: null });
           return;
         }
         if (!installSignOutFence()) {
           stopForFenceFailure();
           return;
         }
-        if (mobileRetentionUnsupported && unsaved.length > 0 && options.pendingChoice === "save") {
-          try {
-            await savePendingRecordings(tcw);
-            const remaining = (await VoiceNotes.listPending()).recordings.filter((note) =>
-              (!note.owner || note.owner.toLowerCase() === tcw.did.toLowerCase()) && note.ledger?.audio.state !== "saved");
-            if (remaining.length > 0) {
-              setPendingVoiceNoteSignOut({
-                count: remaining.length,
-                error: remaining.length === 1
-                  ? "Couldn't save your voice note. Try again, or sign out and delete it."
-                  : "Couldn't save your voice notes. Try again, or sign out and delete them.",
-              });
-              if (!releaseSignOutFence()) setError(WEB_SIGN_OUT_ABORT_WARNING);
-              void nativeRenewalRef.current?.resume();
-              return;
-            }
-          } catch {
-            setPendingVoiceNoteSignOut({
-              count: unsaved.length,
-              error: unsaved.length === 1
-                ? "Couldn't save your voice note. Try again, or sign out and delete it."
-                : "Couldn't save your voice notes. Try again, or sign out and delete them.",
-            });
-            if (!releaseSignOutFence()) setError(WEB_SIGN_OUT_ABORT_WARNING);
-            void nativeRenewalRef.current?.resume();
-            return;
-          }
-        }
-        if (unsaved.length > 0 && options.pendingChoice === "delete") {
+        if (unsaved.length > 0 && options.approvedRecordingIds) {
           try {
             await deletePendingRecordings(unsaved);
           } catch {
-            const listing = await VoiceNotes.listPending().catch(() => ({ recordings: unsaved }));
-            const remaining = listing.recordings.filter((note) =>
-              (note.owner?.toLowerCase() === tcw.did.toLowerCase() || (mobileRetentionUnsupported && !note.owner)) &&
-            (mobileRetentionUnsupported ? note.ledger?.audio.state !== "saved" : !hasVerifiedSpaceCopy(note)));
+            // A retry rechecks live IDs before deleting anything. Don't wait on another read to show this error.
             setPendingVoiceNoteSignOut({
-              count: remaining.length || unsaved.length,
+              ids: checkedIds,
+              inventory: options.inventory,
               error: "Couldn't delete all your voice notes, so you're still signed in. Try again.",
             });
             if (!releaseSignOutFence()) setError(WEB_SIGN_OUT_ABORT_WARNING);
@@ -1669,6 +1770,9 @@ export function App() {
             return;
           }
         }
+        if (pendingTerminalSignOut.current) { releaseSignOutFence(); return; }
+      } else {
+        options.inspection?.onDone();
       }
       if (!installSignOutFence()) {
         stopForFenceFailure();
@@ -1684,11 +1788,14 @@ export function App() {
       // Framed apps' grants are revoked while One's session can still sign the revocations (bounded).
       if (ONE_APPS_ENABLED) await closeAllEmbeds();
       const openKeyClient = !nativeSession && !options.terminal ? openkeyRef.current : null;
-      completeLocalSignOut(nativeFenceStored ? options.terminal ?? null : NATIVE_SIGN_OUT_WARNING,
-        Boolean(options.terminal), webFenceToken);
+      const terminal = pendingTerminalSignOut.current?.terminal ?? options.terminal;
+      const shouldRevoke = pendingTerminalSignOut.current ? pendingTerminalSignOut.current.revokeNative : revokeNative;
+      if (revokeNative && !shouldRevoke) releaseSignOutFence();
+      completeLocalSignOut(nativeFenceStored ? terminal ?? null : NATIVE_SIGN_OUT_WARNING,
+        Boolean(terminal), webFenceToken);
       setPendingVoiceNoteSignOut(null);
       const epoch = sessionEpochRef.current;
-      if (revokeNative) {
+      if (shouldRevoke) {
         void withCaptureDeadline(signOutNative()).then(() => {
           if (sessionEpochRef.current === epoch && !sessionStoreRef.current.hasSession()
             && !setNativeSignOutPending(false)) setError(NATIVE_SIGN_OUT_WARNING);
@@ -1713,10 +1820,20 @@ export function App() {
     } finally {
       signOutInFlightRef.current = false;
       setSigningOut(false);
+      const terminal = pendingTerminalSignOut.current;
+      pendingTerminalSignOut.current = null;
+      if (terminal) void signOutRef.current?.(terminal);
     }
-  }, [captureHandoff, completeLocalSignOut, tcw, mobileRetentionUnsupported]);
+  }, [address, captureHandoff, completeLocalSignOut, tcw, mobileRetentionUnsupported, platform]);
 
   useEffect(() => { signOutRef.current = signOut; }, [signOut]);
+
+  const canCancelSignOut = () => {
+    const inspection = signOutInspectionRef.current;
+    if (!inspection) return !signOutInFlightRef.current;
+    inspection.abort();
+    return true;
+  };
 
   const isReady = state === "ready" && tcw !== null;
   useEffect(() => { setSignedIn(isReady); }, [isReady]);
@@ -2082,6 +2199,14 @@ export function App() {
                 state={state}
                 error={error}
                 onSignOut={(opts) => void signOut(opts)}
+                recordingRead={signOutReading}
+                onCancelRecordingRead={() => {
+                  if (canCancelSignOut()) {
+                    setPendingVoiceNoteSignOut(null);
+                    setActiveRecordingSignOutOpen(false);
+                  }
+                }}
+                finishSignOutWork={finishSettingsSignOutWork}
                 isRecordingActive={() => recorderSignOutRef.current.active}
                 signingOut={signingOut}
                 paywallEnabled={paywallEnabled}
@@ -2146,8 +2271,13 @@ export function App() {
         </Suspense>
       )}
       {captureFailClosed && <div role="alert" className="fixed inset-x-4 bottom-[calc(var(--tc-bottom-chrome)+1rem)] z-[60] rounded-xl border bg-card p-4 shadow-lg">
-        Recordings are being kept unassigned until TinyCloud One can update this phone.
-        <button type="button" className="ml-3 inline-flex min-h-11 items-center underline fine:min-h-0" onClick={() => void signOut()}>Retry</button>
+        {signOutReading === "slow" ? SIGN_OUT_CHECK_SLOW : signOutReading ? "Checking voice recordings…" :
+          "Recordings are being kept unassigned until TinyCloud One can update this phone."}
+        <button type="button" className="ml-3 inline-flex min-h-11 items-center underline fine:min-h-0"
+          disabled={signingOut && !signOutReading}
+          onClick={() => { if (signOutReading) signOutInspectionRef.current?.abort(); else void signOut(); }}>
+          {signOutReading ? "Stay signed in" : "Retry"}
+        </button>
       </div>}
       {platform === "android" && voiceNotesInApp && capabilities.micDeniedPresentation && !LOCAL_VALIDATION && (authSettledSignedOut || state === "offline") && (
         <Suspense fallback={null}>
@@ -2191,35 +2321,40 @@ export function App() {
       )}
       <RoutedFinishSetupLinkHost tcw={tcw} ready={state === "ready"}
         blocked={appDialogOpen({ storageFull: storageDialogOpen, pendingVoiceNoteSignOut: pendingVoiceNoteSignOut !== null, pricing: pricingOpen, rates: ratesOpen })} />
-      {pendingVoiceNoteSignOut !== null && (
+      {pendingVoiceNoteSignOut !== null && !signOutReading && (
         <Suspense fallback={null}>
-          <PendingVoiceNoteSignOutDialog
-            open
-            count={pendingVoiceNoteSignOut.count}
-            error={pendingVoiceNoteSignOut.error ?? null}
-            busy={signingOut}
-            allowKeep={!mobileRetentionUnsupported}
-            onKeep={() => { void signOut({ pendingChoice: mobileRetentionUnsupported ? "save" : "keep" }); }}
-            onDelete={() => { void signOut({ pendingChoice: "delete" }); }}
-            onCancel={() => setPendingVoiceNoteSignOut(null)}
+          <SignOutReviewDialog open testId="pending-voice-note-signout" platform={platform}
+            inventory={recordingReviewInventory(pendingVoiceNoteSignOut)}
+            error={pendingVoiceNoteSignOut.error}
+            online={signOutOnline} sending={signingOut || Boolean(pendingVoiceNoteSignOut.tapGuard)}
+            sendStatus={pendingVoiceNoteSignOut.sendStatus ?? null}
+            onSendFirst={() => { void signOut({ pendingChoice: "save", inventory: recordingReviewInventory(pendingVoiceNoteSignOut) }); }}
+            onRetry={() => { void signOut({ reviewOnly: true, inventory: pendingVoiceNoteSignOut.inventory,
+              retryRecordingNotes: pendingVoiceNoteSignOut.notesBlocked }); }}
+            onConfirmSignOut={(choice) => {
+              void signOut({ inventory: pendingVoiceNoteSignOut.inventory,
+                ...(choice === "keep" ? { pendingChoice: "keep" as const }
+                  : { approvedRecordingIds: pendingVoiceNoteSignOut.ids }),
+              });
+            }}
+            onCancel={() => { if (canCancelSignOut()) setPendingVoiceNoteSignOut(null); }}
           />
         </Suspense>
       )}
-      {activeRecordingSignOutOpen && (
+      {activeRecordingSignOutOpen && !signOutReading && (
         <Suspense fallback={null}>
           <ActiveRecordingSignOutDialog
             open={activeRecordingSignOutOpen}
             busy={signingOut}
+            checking={signOutReading}
             onOpenRecorder={() => {
               setActiveRecordingSignOutOpen(false);
               recorderSignOutRef.current.openSheet();
             }}
-            onDiscardAndSignOut={() => {
-              setActiveRecordingSignOutOpen(false);
-              recorderSignOutRef.current.discard();
-              void signOut({ confirmActiveRecording: true });
+            onDiscardAndSignOut={() => { void signOut({ confirmActiveRecording: true }); }}
+            onCancel={() => {
+              if (canCancelSignOut()) setActiveRecordingSignOutOpen(false);
             }}
-            onCancel={() => setActiveRecordingSignOutOpen(false)}
           />
         </Suspense>
       )}

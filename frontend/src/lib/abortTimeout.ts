@@ -44,6 +44,28 @@ export function deadlineSignal(ms: number, parent?: AbortSignal): DeadlineSignal
   };
 }
 
+/** Stop waiting for a read without letting a late answer reach its caller. Never use for writes. */
+export async function readUntilCancelled<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+  if (signal.aborted) throw signal.reason;
+  // Executor form for WebViews without Promise.withResolvers.
+  let onAbort = () => {};
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const work = Promise.resolve().then(() => {
+    if (signal.aborted) throw signal.reason;
+    return read();
+  });
+  work.catch(() => {});
+  cancelled.catch(() => {});
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /**
  * Run `run` under a deadline. The signal cancels the request when the callee honours it, and the
  * call is ALSO raced against the deadline, so a callee that ignores its signal still settles:

@@ -1,6 +1,7 @@
 import { currentStorageAccountDid } from "@/lib/storageStatus";
 import { captureEngineAvailable } from "./captureEngine";
 import { VoiceNotes } from "./nativeVoiceNotes";
+import { voiceNoteCallDeadlineMs, withVoiceNoteReadDeadline } from "./saveDeadline";
 
 /** Local-first Markdown and moments for one native recording. The mobile WebView has IndexedDB;
  * the localStorage adapter keeps the browser harness usable where IndexedDB is absent. */
@@ -63,7 +64,26 @@ function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   const pending = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(RECORDING_NOTES_DB, 2);
+    let failed = false;
+    const fail = (error: Error) => {
+      failed = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+    const timer = setTimeout(() => {
+      fail(new Error("Could not open recording notes"));
+      // An upgrade that has started can be aborted; a queued open cannot.
+      const upgrade = request.transaction;
+      if (upgrade) {
+        try { upgrade.abort(); } catch { /* The upgrade already finished. */ }
+      }
+    }, voiceNoteCallDeadlineMs());
+    request.onblocked = () => fail(new Error("Recording notes are open in another tab"));
     request.onupgradeneeded = (event) => {
+      if (failed) {
+        request.transaction!.abort();
+        return;
+      }
       const db = request.result;
       if (event.oldVersion === 0) {
         db.createObjectStore(RECORDING_NOTES_STORE, { keyPath: "storageId" });
@@ -76,12 +96,30 @@ function openDb(): Promise<IDBDatabase> {
         for (const row of rows.result as StoredNote[]) next.put({ ...row, storageId: row.recordingId });
       };
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Could not open recording notes"));
+    request.onsuccess = () => {
+      clearTimeout(timer);
+      const db = request.result;
+      if (failed || !db.objectStoreNames.contains(RECORDING_NOTES_STORE)) {
+        db.close();
+        if (!failed) fail(new Error("Could not open recording notes"));
+        return;
+      }
+      db.onversionchange = () => {
+        db.close();
+        if (dbPromise === pending) dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => fail(request.error ?? new Error("Could not open recording notes"));
   });
   dbPromise = pending;
   void pending.catch(() => { if (dbPromise === pending) dbPromise = null; });
   return pending;
+}
+
+/** Check the note store before sign-out starts deleting the approved recordings. */
+export async function prepareRecordingNoteStorage(): Promise<void> {
+  if (typeof indexedDB !== "undefined") await openDb();
 }
 
 async function readStoredKey(key: string): Promise<StoredNote | null> {
@@ -317,7 +355,7 @@ export function deleteNote(id: string, requestedOwner?: string | null): Promise<
   const owner = requestedOwner === undefined ? currentOwner() : Promise.resolve(requestedOwner);
   return ordered(id, async () => {
     const boundOwner = await owner;
-    const proven = await visibleNativeOwner(id);
+    const proven = await withVoiceNoteReadDeadline("confirm local recording-note owner", () => visibleNativeOwner(id));
     await writeStored({ recordingId: id, deleted: true }, boundOwner);
     if (proven !== undefined && proven === boundOwner) await removeStoredKey(id);
   });

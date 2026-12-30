@@ -16,7 +16,8 @@ import {
   readRevokedAccountMarker,
   REVOKED_ACCOUNT_MARKER_KEY,
 } from "./signOutLocalData";
-import { collectSignOutUnsentInventory, formatUnsentSummary, sendableSignOutWorkCount } from "./signOutUnsentInventory";
+import { collectSignOutUnsentInventory } from "./signOutUnsentInventory";
+import { formatUnsentSummary, sendableSignOutWorkCount } from "./signOutInventorySummary";
 import { newIdbEnv } from "./voiceNotes/web/testing/idb";
 import { memoryLocks, openWebStore, recordingFromSession } from "./voiceNotes/web/webStore";
 
@@ -234,6 +235,9 @@ describe("sign-out localStorage wipe inventory", () => {
     expect(inv.total).toBe(2);
     expect(inv.indeterminate).toBeUndefined();
     expect(formatUnsentSummary(inv)).toBe("2 unsent Feed answers");
+    const recordingInventory = await collectSignOutUnsentInventory({ spaceId: space, did: bob, env, storage: makeStorage() });
+    expect(recordingInventory.voiceRecordings).toBe(1);
+    expect(recordingInventory).toHaveProperty("voiceRecordingIds", ["bob-rec"]);
 
     // Sets indeterminate when IDB inspection fails instead of misreporting 0.
     const failingEnv = {

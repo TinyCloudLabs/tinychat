@@ -196,7 +196,7 @@ describe("App Feed-first and lazy surface invariants", () => {
       "PricingDialog",
       "StorageFullDialog",
       "ShareLinkSurface",
-      "PendingVoiceNoteSignOutDialog",
+      "SignOutReviewDialog",
       "RecordingOverlay",
       "MicDeniedRecovery",
       "NativeSignIn",

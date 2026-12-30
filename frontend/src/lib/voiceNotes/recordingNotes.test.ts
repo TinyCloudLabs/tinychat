@@ -1,6 +1,8 @@
 import { beginStorageAccountSession, __resetStorageStatusForTests } from "@/lib/storageStatus";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { adoptNote, deleteNote, loadNote, noteMarkdown, parseMomentLines, parseNoteMarkdown, saveNote } from "./recordingNotes";
+import { adoptNote, deleteNote, loadNote, noteMarkdown, parseMomentLines, parseNoteMarkdown, saveNote,
+  RECORDING_NOTES_DB, RECORDING_NOTES_STORE } from "./recordingNotes";
+import { newIdbEnv } from "./web/testing/idb";
 
 const OWNER = "did:test:recording-notes";
 let serial = 0;
@@ -43,6 +45,43 @@ describe("recording Markdown", () => {
       await expect(fresh.loadNote(id())).rejects.toThrow("open 2 failed");
       expect(opens).toBe(2);
     } finally {
+      if (previousDb) Object.defineProperty(globalThis, "indexedDB", previousDb);
+      else Reflect.deleteProperty(globalThis, "indexedDB");
+    }
+  });
+
+  test("a blocked notes upgrade rejects without a delayed tombstone and can be retried", async () => {
+    const previousDb = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+    const { factory } = newIdbEnv();
+    Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: factory });
+    const first = Promise.withResolvers<IDBDatabase>();
+    const open = factory.open(RECORDING_NOTES_DB, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(RECORDING_NOTES_STORE, { keyPath: "recordingId" });
+    open.onsuccess = () => first.resolve(open.result);
+    open.onerror = () => first.reject(open.error);
+    const blocker = await first.promise;
+    try {
+      // Isolate the module's cached connection from other recording-note tests.
+      const fresh = await import(`./recordingNotes?fresh=${id()}`);
+      const recordingId = id();
+      const blocked = Promise.withResolvers<void>();
+      const actualOpen = factory.open.bind(factory);
+      factory.open = (name, version) => {
+        const request = actualOpen(name, version);
+        request.addEventListener("blocked", () => blocked.resolve(), { once: true });
+        return request;
+      };
+      const deletion = fresh.deleteNote(recordingId, OWNER).catch((error: unknown) => error);
+      await blocked.promise;
+      const nextTurn = Promise.withResolvers<string>();
+      setImmediate(() => nextTurn.resolve("still blocked"));
+      expect(await Promise.race([deletion, nextTurn.promise]))
+        .toEqual(new Error("Recording notes are open in another tab"));
+      blocker.close();
+      await fresh.saveNote(recordingId, "No late delete");
+      expect((await fresh.loadNote(recordingId))?.md).toBe("No late delete");
+    } finally {
+      blocker.close();
       if (previousDb) Object.defineProperty(globalThis, "indexedDB", previousDb);
       else Reflect.deleteProperty(globalThis, "indexedDB");
     }

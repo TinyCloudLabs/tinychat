@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { SIGN_OUT_CHECK_SLOW } from "@/lib/signOutInventorySummary";
 import {
   Dialog,
   DialogContent,
@@ -11,6 +12,7 @@ import {
 export interface ActiveRecordingSignOutDialogProps {
   open: boolean;
   busy: boolean;
+  checking?: "checking" | "slow" | null;
   onOpenRecorder: () => void;
   onDiscardAndSignOut: () => void;
   onCancel: () => void;
@@ -19,15 +21,17 @@ export interface ActiveRecordingSignOutDialogProps {
 export function ActiveRecordingSignOutDialog({
   open,
   busy,
+  checking,
   onOpenRecorder,
   onDiscardAndSignOut,
   onCancel,
 }: ActiveRecordingSignOutDialogProps) {
+  const canCancel = !busy || Boolean(checking);
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) onCancel();
+        if (!next && canCancel) onCancel();
       }}
     >
       <DialogContent
@@ -37,8 +41,9 @@ export function ActiveRecordingSignOutDialog({
       >
         <DialogHeader className="gap-2 text-left">
           <DialogTitle>Recording in progress</DialogTitle>
-          <DialogDescription>
-            Signing out now will discard your active recording. Stop and save it first, or discard it and sign out.
+          <DialogDescription aria-live="polite">
+            {checking === "slow" ? SIGN_OUT_CHECK_SLOW : checking ? "Checking voice recordings…" :
+              "Signing out now will discard your active recording. Stop and save it first, or discard it and sign out."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter className="flex-col gap-2 sm:flex-col sm:space-x-0">
@@ -62,11 +67,11 @@ export function ActiveRecordingSignOutDialog({
           <Button
             type="button"
             variant="ghost"
-            disabled={busy}
+            disabled={!canCancel}
             className="min-h-11 w-full"
             onClick={onCancel}
           >
-            Cancel
+            {checking === "slow" ? "Stay signed in" : "Cancel"}
           </Button>
         </DialogFooter>
       </DialogContent>

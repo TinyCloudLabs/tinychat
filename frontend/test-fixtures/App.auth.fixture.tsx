@@ -1,16 +1,24 @@
 import { newIdbEnv } from "@/lib/voiceNotes/web/testing/idb";
 import { afterAll, afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { act } from "react";
+import { Database } from "bun:sqlite";
 import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { installDom } from "@/test/dom";
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
+import type { NativeRenewalDeps } from "@/lib/openkeyNativeRenewal";
+import { RECORDING_NOTE_LOCAL_PREFIX, RECORDING_NOTES_DB, RECORDING_NOTES_STORE } from "@/lib/voiceNotes/recordingNotes";
+import { heldAnswerKey, holdAnswer, isHeld, releaseAnswer } from "@/feed/answerOutbox";
+import { createHeldResultStore, HELD_RESULTS_DB } from "@/lib/voiceNotes/heldResults";
+import { readTranscriptCommit } from "@/lib/voiceNotes/voiceNoteCommits";
+import { createVoiceNoteRow, ensureVoiceNoteIdentity } from "@/lib/voiceNotes/voiceNoteRows";
 import { __resetStorageStatusForTests, isStorageReadOnly, reportStorageError, reportStoragePlanTier,
   STORAGE_FULL_DETAIL, STORAGE_FULL_RECORDING_LINE, STORAGE_READ_ONLY_NOTICE } from "@/lib/storageStatus";
 
 const restoreImportDom = installDom({ localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage });
 const authStorage = { localStorage: window.localStorage, sessionStorage: window.sessionStorage };
+const originalFetch = globalThis.fetch;
 const pendingVoiceNotesKey = "fixture:pending-voice-notes";
 const pendingVoiceNotesCheckFailureKey = "fixture:pending-voice-notes-check-failure";
 const pendingVoiceNotesDeleteFailureKey = "fixture:pending-voice-notes-delete-failure";
@@ -25,7 +33,10 @@ const signOutApi = await import("@/lib/openkeySignOut");
 const pipelineApi = await import("@/lib/voiceNotes/voiceNotePipeline");
 const grantApi = await import("@/lib/connectors/encryptionGrant");
 const captureApi = await import("@/lib/voiceNotes/captureEngine");
+const feedStoreApi = await import("@/feed/feedStore");
+const originalSettleHeldAnswers = feedStoreApi.settleHeldAnswersForSignOut;
 const agentEnablementApi = await import("@/chat/useAgentEnablement");
+const { AgentAccessProvider } = agentEnablementApi;
 const transcriberSyncApi = await import("@/chat/useTranscriberLibrarySync");
 const recorderProviderApi = await import("@/capture/recorder/RecorderProvider");
 const uploadResumerApi = await import("@/capture/upload/UploadResumer");
@@ -33,7 +44,7 @@ const voiceNotesApi = await import("../src/lib/voiceNotes/nativeVoiceNotes");
 const storageDialogApi = await import("../src/chat/StorageFullDialog");
 await Promise.all([
   import("../src/shell/NativeSignIn"),
-  import("../src/chat/PendingVoiceNoteSignOutDialog"),
+  import("../src/chat/SignOutConfirmDialog"),
 ]);
 const replicationSwitchApi = await import("../src/lib/replication/replicationSwitch");
 const replicationFlagApi = await import("../src/lib/replication/replicationFlag");
@@ -62,8 +73,18 @@ let bindPaused = false;
 let removeCopyOutcome: Promise<{ status: string; code?: string }> | { status: string; code?: string } = { status: "purged" };
 let restoreCalls = 0;
 let restorePause = false;
+let nativeRestoreAfterCrash = false;
 let releaseRestore: (() => void) | null = null;
 let restoreStarted: (() => void) | null = null;
+let realSettings = false;
+let captureReady: Promise<void> | undefined;
+let listPendingGate: (() => Promise<void>) | undefined;
+let deleteAudioGate: (() => Promise<void>) | undefined;
+let accountHandoffGate: (() => Promise<void>) | undefined;
+let flushAnswers: typeof feedStoreApi.settleHeldAnswersForSignOut | undefined;
+let endNativeSession: ((revoke?: boolean) => void) | undefined;
+let heldAccountDid: string | null = null;
+let captureEngineWaitStarted: (() => void) | undefined;
 const sessionHooks = new WeakMap<object, { handoff: () => Promise<boolean>; onCleared?: () => void }>();
 
 function fakeTcw(address: string): TinyCloudWeb {
@@ -92,11 +113,21 @@ mock.module("@tinyboilerplate/client", () => ({
     return { token: "bearer", expiresIn: 3600, address: loginAddress };
   },
 }));
+mock.module("@/feed/feedStore", () => ({
+  ...feedStoreApi,
+  settleHeldAnswersForSignOut: (...args: Parameters<typeof feedStoreApi.settleHeldAnswersForSignOut>) =>
+    (flushAnswers ?? originalSettleHeldAnswers)(...args),
+}));
 mock.module("@/lib/openkeyNative", () => ({
   ...nativeApi,
   isNativeOpenKeySignIn: () => nativeMode,
   isNativeOpenKeySession: () => nativeMode,
-  restoreNativeAtBoot: async () => ({ kind: "none" }),
+  restoreNativeAtBoot: async () => {
+    if (nativeMode && nativeApi.nativeSignOutPending()) return { kind: "signOutPending" };
+    if (!nativeRestoreAfterCrash) return { kind: "none" };
+    return { kind: "restored", address: loginAddress, tcw: fakeTcw(loginAddress), session: {}, openkey: {} };
+  },
+  signOutNative: async () => { signOutEvents.push("native-revoke"); },
   signInNative: async () => ({
     verified: { address: loginAddress, token: "native-bearer", expiresIn: 3600 },
     session: {}, openkey: {}, tcw: fakeTcw(loginAddress),
@@ -107,7 +138,14 @@ mock.module("@/lib/openkeyNative", () => ({
 }));
 mock.module("@/lib/openkeyNativeRenewal", () => ({
   ...renewalApi,
-  NativeRenewal: class { start() {} stop() {} },
+  NativeRenewal: class {
+    constructor({ onTerminal }: NativeRenewalDeps) {
+      endNativeSession = (revoke = false) => onTerminal(renewalApi.NATIVE_SESSION_ENDED_MESSAGE, revoke);
+    }
+    start() {}
+    stop() {}
+    resume() {}
+  },
   guardNativeTinyCloudCalls: (tcw: TinyCloudWeb) => tcw,
 }));
 mock.module("@/lib/sessionRestore", () => ({
@@ -165,6 +203,10 @@ mock.module("../src/lib/voiceNotes/web/registerWebEngine", () => ({
 }));
 mock.module("@/lib/voiceNotes/captureEngine", () => ({
   ...captureApi,
+  captureEngineSettled: () => {
+    captureEngineWaitStarted?.();
+    return captureReady ?? Promise.resolve();
+  },
   captureCapabilities: () => ({ offlineRecorder: false, micDeniedPresentation: false }),
   captureEngineAvailable: () => captureEngineInstalled,
   subscribeCaptureCapabilities: () => () => undefined,
@@ -177,22 +219,25 @@ mock.module("../src/lib/replication/replicationSwitch", () => ({
 mock.module("../src/chat/ChatWorkspace", () => ({
   ChatWorkspace: ({ settings }: { settings: React.ReactNode }) => <div data-testid="authenticated-workspace">{settings}</div>,
 }));
+const { SettingsPage } = await import("../src/chat/SettingsPage");
 mock.module("../src/chat/SettingsPage", () => ({
-  SettingsPage: ({ onSignOut, error }: { onSignOut: () => void; error?: string | null }) => (
+  SettingsPage: (props: React.ComponentProps<typeof SettingsPage>) => realSettings ? <SettingsPage {...props} /> : (
     <>
       {window.location.pathname === "/chat/settings" && isStorageReadOnly() && (
         <div data-testid="settings-storage-full-banner" role="region" aria-label="Storage full">
           <storageDialogApi.StorageFullMessage detail />
         </div>
       )}
-      {error && <div role="alert">{error}</div>}
-      <button onClick={() => void onSignOut()}>Test sign out</button>
+      {props.error && <div role="alert">{props.error}</div>}
+      <button disabled={props.signingOut} onClick={() => props.onSignOut()}>Test sign out</button>
+      {props.recordingRead && <button onClick={props.onCancelRecordingRead}>Cancel recording check</button>}
     </>
   ),
 }));
 mock.module("../src/chat/useAgentEnablement", () => ({
   ...agentEnablementApi,
-  AgentAccessProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  AgentAccessProvider: (props: React.ComponentProps<typeof AgentAccessProvider>) =>
+    realSettings ? <AgentAccessProvider {...props} /> : <>{props.children}</>,
 }));
 mock.module("../src/chat/useTranscriberLibrarySync", () => ({
   ...transcriberSyncApi,
@@ -210,18 +255,21 @@ mock.module("../src/capture/recorder/RecorderShell", () => ({
 
 const nativeVoiceNotesFixture = {
   ...voiceNotesApi,
+  nativeVoiceNotesAvailable: () => nativeMode,
   VoiceNotes: {
     ...voiceNotesApi.VoiceNotes,
     status: async () => ({ intent: "stopped" }),
-    getCaptureDefaults: async () => ({ status: "signed_out", accountDid: null, transitionGen: 0 }),
-    setAccountState: async () => {},
+    getCaptureDefaults: async () => ({ status: heldAccountDid ? "signed_in" : "signed_out", accountDid: heldAccountDid, transitionGen: 0 }),
+    setAccountState: async () => { await accountHandoffGate?.(); },
     listPending: async () => {
+      await listPendingGate?.();
       if (authStorage.localStorage.getItem(pendingVoiceNotesCheckFailureKey) === "true") {
         throw new Error("local voice-note listing failed");
       }
       return { recordings: JSON.parse(authStorage.localStorage.getItem(pendingVoiceNotesKey) ?? "[]") as Array<Record<string, unknown>> };
     },
     deleteAudio: async ({ id }: { id: string }) => {
+      await deleteAudioGate?.();
       if (authStorage.localStorage.getItem(pendingVoiceNotesDeleteFailureKey) === "true") {
         throw new Error("local voice-note deletion failed");
       }
@@ -273,7 +321,7 @@ async function remount(platform: AppPlatform) {
   await waitFor(bootSettled);
 }
 function findButton(label: string) {
-  return [...document.body.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label);
+  return [...document.body.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label || entry.getAttribute("aria-label") === label);
 }
 async function waitForSignIn() {
   const timeoutMs = 2_000;
@@ -283,8 +331,8 @@ async function waitForSignIn() {
     throw new Error(`Timed out after ${timeoutMs} ms waiting for an enabled "Sign in" button; DOM=${document.body.innerHTML}`);
   }
 }
-async function click(label: string) {
-  const button = findButton(label);
+async function click(label: string, scope?: Element) {
+  const button = scope ? [...scope.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label) : findButton(label);
   expect(button, `missing ${label}; DOM=${document.body.innerHTML}`).toBeTruthy();
   await act(async () => { button!.click(); await tick(); });
 }
@@ -298,6 +346,12 @@ async function navigate(path: string) {
 }
 
 beforeEach(() => {
+  // All auth in this fixture is synthetic. A local backend must never see its fake bearer.
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname === "/api/chat/models") return Response.json({ models: [] });
+    throw new Error(`Unexpected auth fixture request: ${url.pathname}`);
+  }) as typeof fetch;
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: newIdbEnv().factory });
   Object.defineProperty(globalThis, "IDBKeyRange", { configurable: true, value: newIdbEnv().keyRange });
   authStorage.localStorage.clear();
@@ -305,6 +359,9 @@ beforeEach(() => {
   nativeMode = false;
   loginAddress = "0x00000000000000000000000000000000000000a1";
   captureEngineInstalled = false;
+  captureInstallCalls = 0;
+  signInCalls = 0;
+  lastSignInConfig = null;
   verifyCalls = 0;
   signOutStarted = null;
   releaseSignOut = null;
@@ -324,8 +381,18 @@ beforeEach(() => {
   bindPaused = false;
   removeCopyOutcome = { status: "purged" };
   restorePause = false;
+  nativeRestoreAfterCrash = false;
   releaseRestore = null;
   restoreStarted = null;
+  realSettings = false;
+  captureReady = undefined;
+  listPendingGate = undefined;
+  deleteAudioGate = undefined;
+  accountHandoffGate = undefined;
+  flushAnswers = undefined;
+  endNativeSession = undefined;
+  heldAccountDid = null;
+  captureEngineWaitStarted = undefined;
 });
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
@@ -334,9 +401,554 @@ afterEach(async () => {
   host = null;
   restoreDom?.();
   restoreDom = undefined;
+  // Notify any cached recording-notes connection before swapping in a new factory.
+  if (typeof indexedDB.deleteDatabase === "function") {
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(RECORDING_NOTES_DB);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+    });
+  }
+  globalThis.fetch = originalFetch;
   __resetStorageStatusForTests();
 });
 afterAll(() => { mock.restore(); restoreImportDom(); });
+
+async function signInFixture(platform: AppPlatform) {
+  nativeMode = platform === "ios" || platform === "android";
+  await mount(platform);
+  await signInFixtureAccount();
+}
+
+async function signInFixtureAccount() {
+  const action = nativeMode ? "Continue with Google" : "Sign in";
+  await waitFor(() => findButton(action)?.disabled === false);
+  await click(action);
+  await waitFor(() => host!.querySelector('[data-testid="authenticated-workspace"]') !== null);
+}
+
+function fixtureRecordings(ids: string[]) {
+  setPendingVoiceNotes(ids.map((id) => ({ id, owner: `did:pkh:eip155:1:${loginAddress}` })));
+}
+
+function settingsDialog() {
+  return document.querySelector('[data-testid="sign-out-confirm-dialog"]');
+}
+
+function pendingDialog() {
+  return document.querySelector('[data-testid="pending-voice-note-signout"]');
+}
+
+async function openSettingsConfirmation() {
+  await click("Sign out");
+  await waitFor(() => settingsDialog() !== null);
+}
+
+test.each([
+  ["web", 6_000], ["tauri", 12_000], ["ios", 6_000], ["android", 12_000],
+] as const)("%s finishes the same recording check after %d ms", async (platform, delay) => {
+  await signInFixture(platform);
+  const ready = Promise.withResolvers<void>();
+  const listed = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  captureReady = ready.promise;
+  let listings = 0;
+  listPendingGate = () => { listings++; listed.resolve(); return finish.promise; };
+  const button = findButton("Test sign out")!;
+  const sessionKey = "xyz.tinycloud.tinychat:session";
+  const session = localStorage.getItem(sessionKey);
+  expect(session).not.toBeNull();
+
+  jest.useFakeTimers();
+  try {
+    await act(async () => { button.click(); button.click(); });
+    await act(async () => { ready.resolve(); await listed.promise; });
+    await act(async () => { jest.advanceTimersByTime(delay); });
+    expect(button.disabled).toBe(true);
+    expect(listings).toBe(1);
+    expect(localStorage.getItem(sessionKey)).toBe(session);
+    expect(signOutEvents).toEqual([]);
+    await act(async () => { finish.resolve(); });
+  } finally { jest.useRealTimers(); }
+
+  await waitFor(() => host!.querySelector('[data-testid="authenticated-workspace"]') === null);
+  expect(localStorage.getItem(sessionKey)).toBeNull();
+  expect(listings).toBe(1);
+  expect(deletedVoiceNoteIds).toEqual([]);
+});
+
+test.each(["web", "tauri", "ios", "android"] as const)("%s ignores a late recording check rejection after Cancel", async (platform) => {
+  await signInFixture(platform);
+  fixtureRecordings(["only-copy"]);
+  await click("Test sign out");
+  await waitForPendingVoiceNoteDialog();
+  const read = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  listPendingGate = () => { started.resolve(); return read.promise; };
+  jest.useFakeTimers();
+  try {
+    await act(async () => {
+      findButton(platform === "ios" || platform === "android" ? "Sign out anyway" : "Keep and sign out")!.click();
+      await started.promise;
+      jest.advanceTimersByTime(5_000);
+    });
+  } finally { jest.useRealTimers(); }
+  await click("Cancel recording check");
+  await act(async () => { read.reject(new Error("late recording read failure")); await tick(); });
+  expect(pendingDialog()).toBeNull();
+  expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+  expect(deletedVoiceNoteIds).toEqual([]);
+});
+
+test.each([["ios", false], ["android", true]] as const)(
+  "%s signs out when OpenKey ends the session during a recording check (cancel first: %s)", async (platform, cancelFirst) => {
+    await signInFixture(platform);
+    fixtureRecordings(["only-copy"]);
+    await click("Test sign out");
+    await waitForPendingVoiceNoteDialog();
+    const read = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    listPendingGate = () => { started.resolve(); return read.promise; };
+    jest.useFakeTimers();
+    try {
+      await act(async () => {
+        findButton("Sign out anyway")!.click();
+        await started.promise;
+        jest.advanceTimersByTime(5_000);
+      });
+    } finally { jest.useRealTimers(); }
+    await act(async () => {
+      if (cancelFirst) findButton("Cancel recording check")!.click();
+      endNativeSession!(!cancelFirst);
+    });
+    await settle();
+    expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).toBeNull();
+    expect(pendingDialog()).toBeNull();
+    await act(async () => { read.resolve(); await tick(); });
+    expect(signOutEvents).toEqual(cancelFirst ? ["sdk-signout"] : ["sdk-signout", "native-revoke"]);
+    expect(deletedVoiceNoteIds).toEqual([]);
+  },
+);
+
+test.each(["cancel", "account change"] as const)("a late approved recording read cannot act after %s", async (interruption) => {
+  await signInFixture("web");
+  fixtureRecordings(["only-copy"]);
+  await click("Test sign out");
+  await waitForPendingVoiceNoteDialog();
+  const finish = Promise.withResolvers<void>();
+  listPendingGate = () => finish.promise;
+  jest.useFakeTimers();
+  try {
+    await act(async () => { findButton("More")!.click(); });
+    await act(async () => { findButton("Delete recording and sign out")!.click(); });
+    await act(async () => { jest.advanceTimersByTime(6_000); });
+    expect(findButton("Cancel recording check")?.disabled).toBe(false);
+  } finally { jest.useRealTimers(); }
+  if (interruption === "cancel") {
+    await click("Cancel recording check");
+    expect(pendingDialog()).toBeNull();
+  } else {
+    await act(async () => { clearAppSession!(); await tick(); });
+    loginAddress = "0x00000000000000000000000000000000000000b2";
+    await signInFixtureAccount();
+  }
+  const events = [...signOutEvents];
+  await act(async () => { finish.resolve(); await tick(); });
+  expect(JSON.parse(localStorage.getItem("xyz.tinycloud.tinychat:session") ?? "null")?.address).toBe(loginAddress);
+  expect(pendingDialog()).toBeNull();
+  expect(deletedVoiceNoteIds).toEqual([]);
+  expect(signOutEvents).toEqual(events);
+});
+
+test("a slow sign-out check stays in the Account row and can be cancelled", async () => {
+  realSettings = true;
+  await signInFixture("ios");
+  const entered = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<void>();
+  listPendingGate = () => { entered.resolve(); return pending.promise; };
+  await click("Sign out");
+  await entered.promise;
+  expect(settingsDialog()).toBeNull();
+  expect(findButton("Cancel")?.disabled).toBe(false);
+  await click("Cancel");
+  await act(async () => { pending.resolve(); await tick(); });
+  expect(settingsDialog()).toBeNull();
+  expect(signOutEvents).toEqual([]);
+});
+
+test("Settings can leave a check and ignore its response after reopening", async () => {
+  realSettings = true;
+  await signInFixture("ios");
+  const cancelled = Promise.withResolvers<void>();
+  listPendingGate = () => cancelled.promise;
+  await click("Sign out");
+  expect(settingsDialog()).toBeNull();
+  expect(findButton("Cancel")?.disabled).toBe(false);
+  await click("Cancel");
+  expect(settingsDialog()).toBeNull();
+  listPendingGate = undefined;
+  await openSettingsConfirmation();
+  await waitFor(() => settingsDialog()?.querySelector("h2")?.textContent === "Sign out?");
+  fixtureRecordings(["current"]);
+  await act(async () => { cancelled.resolve(); await tick(); });
+  expect(settingsDialog()?.querySelector("h2")?.textContent).toBe("Sign out?");
+});
+
+test("Settings keeps both slow reads in the account row and finishes without retry", async () => {
+  realSettings = true;
+  await signInFixture("ios");
+  let listings = 0;
+  const listed = Promise.withResolvers<void>();
+  listPendingGate = () => {
+    listings++;
+    listed.resolve();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 6_000);
+    return promise;
+  };
+  const signOut = findButton("Sign out")!;
+  jest.useFakeTimers();
+  try {
+    await act(async () => { signOut.click(); await listed.promise; });
+    await act(async () => { jest.advanceTimersByTime(5_000); });
+    expect(settingsDialog()).toBeNull();
+    expect(host!.textContent).toContain("Still checking…");
+    expect(findButton("Cancel")?.disabled).toBe(false);
+    await act(async () => { jest.advanceTimersByTime(1_000); });
+    const dialog = settingsDialog();
+    expect(dialog?.querySelector("h2")?.textContent).toBe("Sign out?");
+    const confirm = [...dialog!.querySelectorAll("button")].find((button) => button.textContent === "Sign out")!;
+    await act(async () => { confirm.click(); });
+    await act(async () => { jest.advanceTimersByTime(5_999); });
+    expect(settingsDialog()).toBeNull();
+    expect(host!.textContent).toContain("Still checking…");
+    expect(listings).toBe(2);
+    expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+    await act(async () => { jest.advanceTimersByTime(1); });
+  } finally { jest.useRealTimers(); }
+  await waitFor(() => host!.querySelector('[data-testid="authenticated-workspace"]') === null);
+  expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).toBeNull();
+  expect(listings).toBe(2);
+});
+
+test("a blocked notes upgrade does not delete a recording or leave sign-out busy", async () => {
+  realSettings = true;
+  await signInFixture("web");
+  const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
+  const request = indexedDB.open(RECORDING_NOTES_DB, 1);
+  request.onupgradeneeded = () => request.result.createObjectStore("notes", { keyPath: "recordingId" });
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+  const blocker = await promise;
+  try {
+    captureEngineInstalled = true;
+    fixtureRecordings(["only-copy"]);
+    await openSettingsConfirmation();
+    await waitFor(() => settingsDialog()?.textContent?.includes("1 recording is only in this browser") === true);
+    await click("More");
+    await click("Delete recording and sign out");
+    await waitFor(() => pendingDialog()?.textContent?.includes("still signed in") === true, 250);
+    expect(pendingDialog()?.textContent).toContain("still signed in");
+    expect(findButton("Close")?.disabled).toBe(false);
+    expect(deletedVoiceNoteIds).toEqual([]);
+    await click("Close");
+  } finally { blocker.close(); }
+  await settle();
+  expect(deletedVoiceNoteIds).toEqual([]);
+  expect(host!.querySelector('[data-testid="authenticated-workspace"]')).not.toBeNull();
+});
+
+test.each([["ios", false], ["android", true]] as const)(
+  "%s waits for the approved deletion before terminal sign-out (delete fails: %s)", async (platform, fails) => {
+    await signInFixture(platform);
+    const id = `approved-${platform}-recording`;
+    fixtureRecordings([id]);
+    await click("Test sign out");
+    await waitForPendingVoiceNoteDialog();
+    const deletion = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    deleteAudioGate = () => { started.resolve(); return deletion.promise; };
+    await click("Sign out anyway");
+    await started.promise;
+    await act(async () => { endNativeSession!(); await tick(); });
+    expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+    expect(signOutEvents).toEqual([]);
+    await act(async () => {
+      if (fails) deletion.reject(new Error("recording deletion failed"));
+      else deletion.resolve();
+    });
+    await settle();
+    expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).toBeNull();
+    expect(signOutEvents).toEqual(["sdk-signout"]);
+    expect(deletedVoiceNoteIds).toEqual(fails ? [] : [id]);
+  },
+);
+
+test.each([
+  ["web", "partial"], ["ios", "partial"], ["web", "reload"], ["ios", "reload"], ["ios", "failed handoff"],
+] as const)("%s saves a held transcript with %s", async (platform, scenario) => {
+  realSettings = scenario !== "reload";
+  const accountSuffix = scenario === "reload" ? platform === "ios" ? "a4" : "a3"
+    : scenario === "failed handoff" ? "a5" : platform === "ios" ? "a2" : "a1";
+  loginAddress = `0x${accountSuffix.padStart(40, "0")}`;
+  await signInFixture(platform);
+  const tcw = lastTcw!;
+  heldAccountDid = tcw.did;
+  const sourceId = "synthetic-field-note";
+  const body = "Invented field notes for the Tuesday demo.";
+  using sql = new Database(":memory:");
+  const kv = new Map<string, string | Uint8Array>();
+  let refuseWrite = false;
+  let pauseWrite = false;
+  const writing = Promise.withResolvers<void>();
+  const finishWrite = Promise.withResolvers<void>();
+  Object.assign(tcw, {
+    sql: { db: () => ({
+      query: async (query: string, args: never[] = []) => ({ ok: true, data: { rows: sql.query(query).values(...args) } }),
+      execute: async (query: string, args: never[] = []) => { sql.query(query).run(...args); return { ok: true, data: { rows: [] } }; },
+    }) },
+    kv: {
+      put: async (key: string, value: string | Uint8Array, opts?: { ifNoneMatch?: string }) => {
+        if (refuseWrite) return { ok: false, error: { code: "NETWORK_ERROR", message: "Synthetic refusal" } };
+        if (pauseWrite) { writing.resolve(); await finishWrite.promise; }
+        if (refuseWrite) return { ok: false, error: { code: "NETWORK_ERROR", message: "Synthetic refusal" } };
+        if (opts?.ifNoneMatch === "*" && kv.has(key)) return { ok: false, error: { code: "KV_PRECONDITION_FAILED", message: "Already exists" } };
+        kv.set(key, value);
+        return { ok: true, data: { headers: {} } };
+      },
+      get: async (key: string) => kv.has(key)
+        ? { ok: true, data: { data: kv.get(key) } }
+        : { ok: false, error: { code: "KV_NOT_FOUND", message: "Missing" } },
+    },
+  });
+  const recording = { id: sourceId, startedAt: 1_700_000_000_000, durationMs: 1_000, mimeType: "audio/mp4",
+    sizeBytes: 4, silencedMs: 0, silencedEvents: 0, noSignalMs: 0 };
+  expect(await ensureVoiceNoteIdentity(tcw)).toEqual({ status: "established" });
+  await createVoiceNoteRow(tcw, recording, "Tuesday field notes", undefined, "web");
+  const held = createHeldResultStore(tcw.did);
+  await held.hold({ version: 1, did: tcw.did, spaceId: tcw.spaceId!, sourceId, engine: "private-cloud", provider: null,
+    intent: { kind: "unknown" }, transcript: { rev: 1, sentences: [{ index: 0, text: body, start_time: 0, end_time: 1 }],
+      metadata: {}, speakers: [] } });
+
+  if (scenario === "reload") {
+    const address = tcw.address().toLowerCase();
+    localStorage.setItem(`tinycloud:session:${address}`, "synthetic persisted SDK session");
+    const outboxKey = `tinychat.home.answer-unsent.v1:${tcw.spaceId}:["fixture-agent","meeting-card"]`;
+    localStorage.setItem(outboxKey, JSON.stringify({ sourceId: "fixture-agent", cardId: "meeting-card",
+      revision: 1, issuanceId: "first", outcome: "refused", at: new Date().toISOString(), text: "A local answer not yet sent" }));
+    // A previous unreadable check sends the user to the App's recording review.
+    listPendingGate = async () => { throw new Error("Recording list unavailable"); };
+    await click("Test sign out");
+    await waitForPendingVoiceNoteDialog();
+    listPendingGate = undefined;
+    await click("Try again", pendingDialog()!);
+    await waitFor(() => findButton("Save first")?.disabled === false);
+    pauseWrite = true;
+    try {
+      await click("Save first", pendingDialog()!);
+      await writing.promise;
+      refuseWrite = true;
+      nativeRestoreAfterCrash = platform === "ios";
+      await remount(platform);
+      expect(host!.querySelector('[data-testid="authenticated-workspace"]')).not.toBeNull();
+      expect(lastTcw?.did).toBe(tcw.did);
+      expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+      expect(localStorage.getItem(outboxKey)).toContain("A local answer not yet sent");
+      expect(await held.readHeld(sourceId)).not.toBeNull();
+      expect(nativeApi.nativeSignOutPending()).toBe(false);
+      expect(localStorage.getItem("xyz.tinycloud.tinychat:signout-pending")).toBeNull();
+      expect(signOutEvents).toEqual([]);
+    } finally {
+      finishWrite.resolve();
+      await settle();
+    }
+    return;
+  }
+
+  const factory = indexedDB;
+  const open = factory.open.bind(factory);
+  const legacyNotes = Promise.withResolvers<IDBDatabase>();
+  const request = open(RECORDING_NOTES_DB);
+  request.onsuccess = () => legacyNotes.resolve(request.result);
+  request.onerror = () => legacyNotes.reject(request.error);
+  (await legacyNotes.promise).close();
+  factory.open = (name, version) => {
+    if (name === RECORDING_NOTES_DB) throw new DOMException("Store unavailable", "UnknownError");
+    return open(name, version);
+  };
+  listPendingGate = async () => { throw new Error("Recording list unavailable"); };
+  try {
+    await openSettingsConfirmation();
+    expect(settingsDialog()?.textContent).toContain("There may be more.");
+    expect(findButton("Save first")?.disabled).toBe(false);
+
+    refuseWrite = true;
+    await click("Save first");
+    await waitFor(() => findButton("Try again")?.disabled === false, 1500);
+    expect(await held.readHeld(sourceId)).not.toBeNull();
+    expect(await readTranscriptCommit(tcw, sourceId)).toBeNull();
+
+    refuseWrite = false;
+    pauseWrite = platform === "ios";
+    if (platform === "web") {
+      listPendingGate = undefined;
+      factory.open = open;
+    }
+    await click("Try again");
+    if (platform === "ios") {
+      await writing.promise;
+      let handoffStarted = false;
+      captureEngineWaitStarted = () => { handoffStarted = true; };
+      if (scenario === "failed handoff") {
+        captureEngineInstalled = true;
+        accountHandoffGate = async () => { throw new Error("Synthetic capture handoff failure"); };
+      }
+      await act(async () => { endNativeSession!(); await tick(); });
+      expect(handoffStarted).toBe(false);
+      expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+      expect(signOutEvents).toEqual([]);
+      await act(async () => { finishWrite.resolve(); await tick(); });
+      if (scenario === "failed handoff") {
+        await waitFor(() => findButton("Close")?.disabled === false);
+        expect(findButton("Close")?.disabled).toBe(false);
+        expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+        expect(signOutEvents).toEqual([]);
+        await click("Close");
+        expect(settingsDialog()).toBeNull();
+        return;
+      }
+      await waitFor(() => settingsDialog() === null);
+      expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).toBeNull();
+      expect(signOutEvents).toEqual(["sdk-signout"]);
+    } else {
+      await waitFor(() => settingsDialog()?.querySelector("h2")?.textContent === "Saved what we found", 1500);
+      const next = [...settingsDialog()!.querySelectorAll("button")].find((button) => button.textContent === "Sign out")!;
+      expect(next.disabled).toBe(true);
+      await act(async () => next.click());
+      expect(signOutEvents).toEqual([]);
+      expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+      await waitFor(() => !next.disabled, 1500);
+    }
+    const committed = await readTranscriptCommit(tcw, sourceId);
+    expect(committed?.rev).toBe(1);
+    expect(kv.get(committed!.bodyKey)).toContain(body);
+    expect(await held.readHeld(sourceId)).toBeNull();
+    expect(deletedVoiceNoteIds).toEqual([]);
+    if (platform === "web") {
+      await click("Sign out", settingsDialog()!);
+      await waitFor(() => signOutEvents.includes("openkey-widget") && localStorage.getItem("xyz.tinycloud.tinychat:session") === null);
+      expect(signOutEvents).toEqual(["sdk-signout", "openkey-widget"]);
+      expect(deletedVoiceNoteIds).toEqual([]);
+    }
+  } finally {
+    finishWrite.resolve();
+    factory.open = open;
+  }
+});
+
+test.each([
+  ["web", "empty"],
+  ["web", "recording"],
+  ["web", "unreadable"],
+  ["tauri", "unreadable"],
+  ["ios", "unreadable"],
+  ["android", "unreadable"],
+] as const)("%s can choose to sign out after repeated check failures (%s)", async (platform, result) => {
+  realSettings = true;
+  await signInFixture(platform);
+  if (!nativeMode) {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const request = indexedDB.open(RECORDING_NOTES_DB);
+    request.onsuccess = () => { request.result.close(); resolve(); };
+    request.onerror = () => reject(request.error);
+    await promise;
+    const open = indexedDB.open.bind(indexedDB);
+    indexedDB.open = (name, version) => {
+      if (name === RECORDING_NOTES_DB) throw new DOMException("Store unavailable", "UnknownError");
+      return open(name, version);
+    };
+  }
+  if (result !== "empty") fixtureRecordings(["local-recording"]);
+  listPendingGate = () => Promise.reject(new Error("Recordings unavailable"));
+
+  await openSettingsConfirmation();
+  await waitFor(() => findButton("Try again") !== undefined);
+  await click("Try again");
+  await waitFor(() => findButton("Try again") !== undefined);
+  if (result !== "unreadable") listPendingGate = undefined;
+  await click("Sign out anyway");
+
+  if (result === "empty") {
+    await waitForSignIn();
+  } else if (result === "recording") {
+    await waitForPendingVoiceNoteDialog();
+    expect(pendingDialog()).not.toBeNull();
+    await click("Close");
+  } else {
+    await waitForPendingVoiceNoteDialog();
+    expect(pendingDialog()?.textContent).toContain("Couldn't check your recordings, so you're still signed in.");
+    expect(findButton("Sign out anyway")).toBeUndefined();
+  }
+  expect(host!.querySelector('[data-testid="authenticated-workspace"]') !== null).toBe(result !== "empty");
+  expect(deletedVoiceNoteIds).toEqual([]);
+});
+
+test("a recording seen during a partial check still needs its own approval", async () => {
+  realSettings = true;
+  await signInFixture("ios");
+  fixtureRecordings(["not-yet-approved"]);
+  const factory = indexedDB;
+  const open = factory.open.bind(factory);
+  const created = Promise.withResolvers<IDBDatabase>();
+  const request = open(HELD_RESULTS_DB);
+  request.onsuccess = () => created.resolve(request.result);
+  request.onerror = () => created.reject(request.error);
+  (await created.promise).close();
+  factory.open = (name, version) => {
+    if (name === HELD_RESULTS_DB) throw new DOMException("Store unavailable", "UnknownError");
+    return open(name, version);
+  };
+  try {
+    await openSettingsConfirmation();
+    expect(settingsDialog()?.textContent).toContain("There may be more.");
+    await click("Sign out anyway");
+    await waitForPendingVoiceNoteDialog();
+    expect(pendingDialog()).not.toBeNull();
+    expect(deletedVoiceNoteIds).toEqual([]);
+    await click("Close");
+  } finally { factory.open = open; }
+  expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+});
+
+test.each([
+  { platform: "ios", shown: [], fresh: "available", summary: "Sign out?" },
+  { platform: "ios", shown: ["previous"], fresh: "available", summary: "1 recording isn't saved yet" },
+  { platform: "web", shown: ["previous"], fresh: "available", summary: "1 recording is only in this browser" },
+] as const)("$platform confirms the displayed recording inventory: $shown", async ({ platform, shown, fresh, summary }) => {
+  realSettings = true;
+  await signInFixture(platform);
+  if (platform === "web") captureEngineInstalled = true;
+  fixtureRecordings([...shown]);
+  await openSettingsConfirmation();
+  await waitFor(() => settingsDialog()?.textContent?.includes(summary) === true);
+  expect(settingsDialog()?.textContent).toContain(summary);
+  if (platform === "web") await click("More");
+  fixtureRecordings([fresh]);
+  await click(platform === "web" ? "Delete recording and sign out" : shown.length ? "Sign out anyway" : "Sign out", settingsDialog()!);
+  await waitFor(() => pendingDialog() !== null || deletedVoiceNoteIds.length > 0);
+  expect(pendingDialog()).not.toBeNull();
+  expect(deletedVoiceNoteIds).toEqual([]);
+
+  const finish = platform === "web" ? "Delete recording and sign out" : "Sign out anyway";
+  fixtureRecordings(["next"]);
+  if (platform === "web") await click("More");
+  await click(finish);
+  expect(deletedVoiceNoteIds).toEqual([]);
+  if (platform === "web") await click("More");
+  await click(finish);
+  await waitFor(() => deletedVoiceNoteIds.length > 0);
+  expect(deletedVoiceNoteIds).toEqual(["next"]);
+});
 
 test("browser sign-in mounts the workspace; committed A sign-out clears storage UI before B becomes ready", async () => {
   await mount("web");
@@ -558,20 +1170,17 @@ test("TC-2785 sign-out offers keep, delete and cancel and retains local-only not
   await click("Test sign out");
   await settle();
   await waitForPendingVoiceNoteDialog();
-  expect(document.body.textContent).toContain("A voice recording is only on this browser");
-  expect(document.body.textContent).toContain("It stays here for this account");
-  expect(document.body.textContent).toContain("Keep & sign out");
-  expect(document.body.textContent).toContain("Delete from this browser & sign out");
-  expect(document.body.textContent).toContain("Stay signed in");
+  expect(findButton("Keep and sign out")?.disabled).toBe(false);
+  expect(findButton("Delete recording and sign out")?.closest("[hidden]")).not.toBeNull();
   expect(window.localStorage.getItem(`tinycloud:session:${address}`)).not.toBeNull();
   expect(signOutEvents).toEqual([]);
   expect(window.localStorage.getItem("xyz.tinycloud.tinychat:signout-pending")).toBeNull();
-  await click("Stay signed in");
+  await click("Close");
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
   await click("Test sign out");
   await settle();
   await waitForPendingVoiceNoteDialog();
-  await click("Keep & sign out");
+  await click("Keep and sign out");
   await waitForSignIn();
   expect(deletedVoiceNoteIds).toEqual([]);
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeNull();
@@ -585,9 +1194,189 @@ test("sign-out explains when checking whether pending voice notes are saved fail
   authStorage.localStorage.setItem(pendingVoiceNotesCheckFailureKey, "true");
   await click("Test sign out");
   await settle();
-  expect(host!.querySelector('[role="alert"]')?.textContent)
-    .toBe("Couldn't check whether your voice notes are saved, so you're still signed in. Try again.");
+  const message = "Couldn't check your recordings, so you're still signed in.";
+  expect(host!.querySelector('[role="alert"]')?.textContent).toBe(message);
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
+
+  await click("Close");
+  authStorage.localStorage.removeItem(pendingVoiceNotesCheckFailureKey);
+  fixtureRecordings(["current"]);
+  await click("Test sign out");
+  await waitForPendingVoiceNoteDialog();
+  authStorage.localStorage.setItem(pendingVoiceNotesCheckFailureKey, "true");
+  await click("More");
+  await click("Delete recording and sign out");
+  expect(pendingDialog()?.textContent).toContain(message);
+  expect(findButton("Try again")?.disabled).toBe(false);
+  expect(deletedVoiceNoteIds).toEqual([]);
+});
+
+test.each(["web", "tauri"] as const)("%s with capture installed still checks owned local recording work", async (platform) => {
+  realSettings = true;
+  await signInFixture(platform);
+  captureEngineInstalled = true;
+  // A record with durable audio can still have local work that sign-out discards.
+  localStorage.setItem(`exo.voiceNotes.privateCloudJobs:${lastTcw!.did}`, JSON.stringify({
+    "invented-source": { attemptId: "attempt" },
+  }));
+  await openSettingsConfirmation();
+  expect(settingsDialog()?.querySelector("h2")?.textContent).toBe("Couldn't check for unsaved work");
+  expect(findButton("Try again")?.disabled).toBe(false);
+  await click("Close");
+  localStorage.removeItem(`exo.voiceNotes.privateCloudJobs:${lastTcw!.did}`);
+  localStorage.setItem("exo.voiceNotes.privateCloudJobs:did:unrelated", JSON.stringify({
+    "invented-source": { attemptId: "attempt" },
+  }));
+  await openSettingsConfirmation();
+  expect(settingsDialog()?.querySelector("h2")?.textContent).toBe("Sign out?");
+});
+
+test.each(["web", "tauri"] as const)("%s with capture installed does not clear an unreadable Markdown inventory", async (platform) => {
+  realSettings = true;
+  await signInFixture(platform);
+  captureEngineInstalled = true;
+  const did = lastTcw!.did;
+  const key = (owner: string | null, id: string) => JSON.stringify([owner, id]);
+  const localKey = (owner: string | null, id: string) => RECORDING_NOTE_LOCAL_PREFIX + key(owner, id);
+  const local = localKey(did, "fixture-local");
+  const legacy = RECORDING_NOTE_LOCAL_PREFIX + "fixture-legacy";
+  const request = indexedDB.open(RECORDING_NOTES_DB, 2);
+  request.onupgradeneeded = () => { request.result.createObjectStore(RECORDING_NOTES_STORE, { keyPath: "storageId" }); };
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const put = (...notes: object[]) => new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(RECORDING_NOTES_STORE, "readwrite");
+    for (const note of notes) tx.objectStore(RECORDING_NOTES_STORE).put(note);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  const note = (recordingId: string, md: string) => ({ recordingId, md, revision: 1,
+    createdAt: "2026-01-01T12:00:00Z", editedAt: "2026-01-01T12:00:00Z" });
+  const { collectSignOutUnsentInventory } = await import("@/lib/signOutUnsentInventory");
+  const check = async (complete: boolean) => {
+    await openSettingsConfirmation();
+    expect(settingsDialog()?.querySelector("h2")?.textContent)
+      .toBe(complete ? "Sign out?" : "Couldn't check for unsaved work");
+    if (!complete) {
+      expect(findButton("Try again")?.disabled).toBe(false);
+      expect(await collectSignOutUnsentInventory({ did, spaceId: lastTcw!.spaceId ?? null, platform }))
+        .toMatchObject({ voiceRecordings: 0, voiceRecordingIds: [], indeterminate: true });
+    }
+    await click("Close");
+  };
+  try {
+    localStorage.setItem(localKey("did:other", "same-id"), "{truncated");
+    localStorage.setItem(localKey(did, "empty"), JSON.stringify(note("empty", "   ")));
+    localStorage.setItem(localKey(did, "deleted"), JSON.stringify({ recordingId: "deleted", deleted: true }));
+    await put({ ...note("synced", "Already saved"), storageId: key(did, "synced"), syncedRevision: 1 },
+      { storageId: key("did:other", "same-id"), recordingId: "same-id", md: "Not our note" });
+    await check(true);
+
+    localStorage.setItem(local, "{truncated");
+    await check(false);
+    localStorage.removeItem(local);
+    localStorage.setItem(legacy, JSON.stringify(note("fixture-legacy", "Unclaimed work")));
+    await check(false);
+    localStorage.removeItem(legacy);
+
+    await put({ storageId: key(did, "broken"), recordingId: "broken", md: "Unconfirmed work" });
+    await check(false);
+    await put({ ...note("broken", "Now saved"), storageId: key(did, "broken"), syncedRevision: 1 });
+    await check(true);
+  } finally { db.close(); }
+});
+
+test("a blocked notes upgrade from Settings cannot authorize deletion or show a clean check", async () => {
+  realSettings = true;
+  await signInFixture("web");
+  captureEngineInstalled = true;
+  fixtureRecordings(["approved-recording"]);
+  const factory = indexedDB;
+  const open = factory.open.bind(factory);
+  const request = open(RECORDING_NOTES_DB, 1);
+  request.onupgradeneeded = () => { request.result.createObjectStore("notes", { keyPath: "recordingId" }); };
+  const blocker = await new Promise<IDBDatabase>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await openSettingsConfirmation();
+    await click("More", settingsDialog()!);
+    await click("Delete recording and sign out", settingsDialog()!);
+    await waitForPendingVoiceNoteDialog();
+    expect(pendingDialog()?.textContent).toContain("Couldn't open your recording notes");
+    expect(findButton("Try again")?.disabled).toBe(false);
+    expect(pendingDialog()?.textContent).not.toContain("Your Feed, chats and notes stay in your account.");
+    expect([...pendingDialog()!.querySelectorAll("button")].some((button) => /sign out/i.test(button.textContent ?? ""))).toBe(false);
+    expect(signOutEvents).toEqual([]);
+    expect(deletedVoiceNoteIds).toEqual([]);
+  } finally {
+    blocker.close();
+  }
+  await click("Try again", pendingDialog()!);
+  await waitForPendingVoiceNoteDialog();
+  expect(pendingDialog()?.textContent).toContain("1 recording is only in this browser");
+  expect(deletedVoiceNoteIds).toEqual([]);
+});
+
+test("review Send first confirms the Feed answer, then waits for a new sign-out tap", async () => {
+  await signInFixture("web");
+  const space = lastTcw!.spaceId!;
+  const answer = { sourceId: "fixture-agent", cardId: "card", issuanceId: "issuance",
+    revision: 1, responseId: "answer", text: "An invented reply", at: new Date().toISOString() };
+  holdAnswer(space, answer);
+  listPendingGate = async () => { throw new Error("Recording list unavailable"); };
+  await click("Test sign out");
+  await waitForPendingVoiceNoteDialog();
+  listPendingGate = undefined;
+  await click("Try again", pendingDialog()!);
+  await waitForPendingVoiceNoteDialog();
+  const wrote = Promise.withResolvers<void>();
+  flushAnswers = async (_tcw, _bound, options) => {
+    expect(options?.keepUnsent).toBe(true);
+    expect(isHeld(space, answer)).toBe(true);
+    releaseAnswer(space, answer);
+    wrote.resolve();
+  };
+  await click("Send first", pendingDialog()!);
+  await wrote.promise;
+  await waitFor(() => pendingDialog()?.querySelector("h2")?.textContent === "Sent what we found");
+  const next = [...pendingDialog()!.querySelectorAll("button")].find((button) => button.textContent === "Sign out")!;
+  expect(next.disabled).toBe(true);
+  await act(async () => next.click());
+  expect(localStorage.getItem(heldAnswerKey(space, answer))).toBeNull();
+  expect(localStorage.getItem("xyz.tinycloud.tinychat:session")).not.toBeNull();
+  expect(signOutEvents).toEqual([]);
+  await waitFor(() => !next.disabled);
+  flushAnswers = undefined;
+  await click("Sign out", pendingDialog()!);
+  await waitForSignIn();
+  expect(signOutEvents).toContain("sdk-signout");
+});
+
+test("recording review reports remaining work after saving and follows offline changes", async () => {
+  await signInFixture("ios");
+  setPendingVoiceNotes([{ id: "unclaimed-recording" }]);
+  await click("Test sign out");
+  await waitForPendingVoiceNoteDialog();
+  await click("Save first", pendingDialog()!);
+  await waitFor(() => findButton("Try again")?.disabled === false);
+  expect(pendingDialog()?.textContent).toContain("Couldn't save it.");
+  const oldOnline = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  try {
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    await act(async () => { window.dispatchEvent(new Event("offline")); });
+    expect(pendingDialog()?.textContent).toContain("You're offline");
+    expect(findButton("Stay signed in")?.disabled).toBe(false);
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(findButton("Try again")?.disabled).toBe(false);
+  } finally {
+    if (oldOnline) Object.defineProperty(navigator, "onLine", oldOnline);
+    else Reflect.deleteProperty(navigator, "onLine");
+  }
 });
 
 test("the pending-note dialog uses plural copy for multiple voice notes", async () => {
@@ -603,9 +1392,9 @@ test("the pending-note dialog uses plural copy for multiple voice notes", async 
   await settle();
   await waitForPendingVoiceNoteDialog();
   expect(document.body.querySelector('[data-testid="pending-voice-note-signout"]')?.textContent)
-    .toContain("The recordings for 2 voice notes are only on");
-  expect(document.body.querySelector('[data-testid="pending-voice-note-signout"]')?.textContent)
-    .toContain("Delete from this browser & sign out");
+    .toContain("2 recordings are only in this browser");
+  await click("More");
+  expect(findButton("Delete recordings and sign out")?.closest("[hidden]")).toBeNull();
 });
 
 test("failed pending-note deletion keeps the owner signed in with recovery copy", async () => {
@@ -620,7 +1409,8 @@ test("failed pending-note deletion keeps the owner signed in with recovery copy"
   await click("Test sign out");
   await settle();
   await waitForPendingVoiceNoteDialog();
-  await click("Delete from this browser & sign out");
+  await click("More");
+  await click("Delete recording and sign out");
   await settle();
   expect(document.body.querySelector('[data-testid="pending-voice-note-signout"] [role="alert"]')?.textContent)
     .toBe("Couldn't delete all your voice notes, so you're still signed in. Try again.");
@@ -653,7 +1443,8 @@ test("a failed note deletion with a retained sign-out fence reports the signed-i
     },
   });
   try {
-    await click("Delete from this browser & sign out");
+    await click("More");
+    await click("Delete recording and sign out");
     await settle();
     expect(document.body.querySelector('[data-testid="pending-voice-note-signout"] [role="alert"]')?.textContent)
       .toBe("Couldn't delete all your voice notes, so you're still signed in. Try again.");
@@ -830,8 +1621,8 @@ test("TC-2785 native iOS retains the blocking Save/Delete flow until its ownersh
   await click("Test sign out");
   await settle();
   await waitForPendingVoiceNoteDialog();
-  expect(document.body.textContent).toContain("Save and sign out");
-  expect(document.body.textContent).not.toContain("Keep & sign out");
+  expect(findButton("Save first")?.disabled).toBe(false);
+  expect(findButton("Keep and sign out")).toBeUndefined();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
 });
 
