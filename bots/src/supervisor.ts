@@ -10,6 +10,8 @@ import { inferenceProvider, supervisorConfig } from "./config";
 import { OwnerManifests } from "./manifest";
 import { RunscHost } from "./sandbox";
 import { createApp, MAX_QUEUED_BYTES } from "./server";
+import { createSovereignStateHook, SovereignStateStore } from "./sovereign-state";
+import { createSovereignStateHandler, wrapWithStateHydrationGate } from "./sovereign-state-routes";
 import { defaultRuntimeDescriptor, privacyRegimeForProvider } from "./tcap/index";
 import { readCgroupTelemetry, readDiskTelemetry, type SupervisorTelemetry } from "./telemetry";
 
@@ -25,12 +27,19 @@ for (const root of [cfg.dataRoot, cfg.runRoot, manifestRoot]) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   if (rootProblem(root, process.geteuid!())) throw new Error("untrusted bot root");
 }
-const host = new RunscHost(cfg);
+const sovereignState = new SovereignStateStore();
+const host = new RunscHost(cfg, sovereignState);
 await host.init();
 const bots = new BotManager(
   host,
   cfg,
-  { idleMs: cfg.idleMs, turnTimeoutMs: cfg.turnTimeoutMs, maxTurnBytes: cfg.maxTurnBytes, history: cfg.history },
+  {
+    idleMs: cfg.idleMs,
+    turnTimeoutMs: cfg.turnTimeoutMs,
+    maxTurnBytes: cfg.maxTurnBytes,
+    history: cfg.history,
+    stateHook: createSovereignStateHook(sovereignState, { hasLegacyState: layout => host.hasState(layout) }),
+  },
   cfg.maxRunning,
 );
 
@@ -111,24 +120,36 @@ async function collectTelemetry(serverStats: { sseSlowReaderDrops: number; inval
   };
 }
 
+const manifest = new OwnerManifests(manifestRoot, cfg.maxBotsPerOwner);
+const app = createApp({
+  secret: cfg.serviceSecret, accounts: cfg.accounts, environment: "private", acceptLegacyOwnerHeader: cfg.acceptLegacyOwnerHeader,
+  bots, manifest,
+  admit: cfg.admissionControlKey ? createAdmissionClient(cfg.egressRoot, cfg.admissionControlKey) : undefined,
+  courierControlSocket: courierEnabled ? join(cfg.egressRoot, "control.sock") : undefined,
+  feedTasksControlSocket: join(cfg.egressRoot, "control.sock"),
+  mcpEventsControlSocket: process.env.BOTS_MCP_EVENTS_ENABLED === "true" ? join(cfg.egressRoot, "control.sock") : undefined,
+  telemetry: collectTelemetry,
+  stateHandler: createSovereignStateHandler({ store: sovereignState, roots: cfg }),
+  runtimeDescriptor: defaultRuntimeDescriptor("private", {
+    runtime: "phala-tdx",
+    teeHost: true,
+    privacyRegime: privacyRegimeForProvider(inferenceProvider(process.env)),
+  }),
+});
+
 Bun.serve({
   port: cfg.port,
   // Cold starts can take a while before the first byte of a list response.
   idleTimeout: 120,
   maxRequestBodySize: 1024 * 1024,
-  fetch: createApp({
-    secret: cfg.serviceSecret, accounts: cfg.accounts, environment: "private", acceptLegacyOwnerHeader: cfg.acceptLegacyOwnerHeader,
-    bots, manifest: new OwnerManifests(manifestRoot, cfg.maxBotsPerOwner),
-    admit: cfg.admissionControlKey ? createAdmissionClient(cfg.egressRoot, cfg.admissionControlKey) : undefined,
-    courierControlSocket: courierEnabled ? join(cfg.egressRoot, "control.sock") : undefined,
-    feedTasksControlSocket: join(cfg.egressRoot, "control.sock"),
-    mcpEventsControlSocket: process.env.BOTS_MCP_EVENTS_ENABLED === "true" ? join(cfg.egressRoot, "control.sock") : undefined,
-    telemetry: collectTelemetry,
-    runtimeDescriptor: defaultRuntimeDescriptor("private", {
-      runtime: "phala-tdx",
-      teeHost: true,
-      privacyRegime: privacyRegimeForProvider(inferenceProvider(process.env)),
-    }),
+  fetch: wrapWithStateHydrationGate(app, {
+    secret: cfg.serviceSecret,
+    accounts: cfg.accounts,
+    environment: "private",
+    manifest,
+    roots: cfg,
+    store: sovereignState,
+    hasLocalState: layout => host.hasState(layout),
   }),
 });
 console.log(

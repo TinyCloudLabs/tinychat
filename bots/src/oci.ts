@@ -23,6 +23,8 @@ export interface OciSpec {
 export const SANDBOX_STATE_DIR = "/root/bot";
 export const SANDBOX_EGRESS_DIR = "/run/egress";
 export const SANDBOX_SESSION_DIR = `${SANDBOX_STATE_DIR}/sessions/main`;
+export const SOVEREIGN_SUBDIR = "sovereign" as const;
+export const SANDBOX_SOVEREIGN_DIR = `${SANDBOX_STATE_DIR}/${SOVEREIGN_SUBDIR}`;
 export const BOT_START = "/usr/local/bin/bot-start.sh";
 
 /** Main and each sibling get their own system prompt; they share one rootfs, so one global file would mislabel them. */
@@ -70,6 +72,7 @@ export function sandboxSpec(base: OciSpec, input: SandboxSpecInput): OciSpec {
         `BOT_TOKEN=${input.token}`,
         "PI_NO_TITLE=1",
         `BOT_SYSTEM_PROMPT=${systemPromptPath(input.role)}`,
+        `BOT_SOVEREIGN_DIR=${SANDBOX_SOVEREIGN_DIR}`,
         ...(input.botName !== undefined ? [`BOT_NAME=${input.botName}`] : []),
       ],
       noNewPrivileges: true,

@@ -15,6 +15,7 @@ import { conversationCopy } from "./conversationCopy";
 import type { ColourId, ShapeId } from "./botShapes";
 import { BotView, type MainBotControls, type ViewBot } from "./BotView";
 import { SIBLING_BOT_KEY } from "./botHistoryPath";
+import { ensureBotStateGrant, ensureSiblingStateGrant } from "./botStateGrant";
 import { SiblingMeetingsAccess } from "./SiblingMeetingsAccess";
 import type { BotManagement } from "./BotManage";
 import { runtimeFromConfig } from "./botRuntime";
@@ -294,14 +295,27 @@ export function BotsChat<Bot extends ControllerBot>({
     if (!tcw || typeof tcw.did !== "string") return;
     let current = true;
     const syncReads = async () => {
+      const stateTask = ensureBotStateGrant(tcw).catch(() => {});
       const provisioned = await ensureDefaultTrustBotReads(tcw);
       if (current && provisioned) setReadRevision((rev) => rev + 1);
       const renewed = await ensureTrustBotReadGrant(tcw);
       if (current && renewed) setReadRevision((rev) => rev + 1);
+      await stateTask;
     };
     const stop = startVisiblePoll({ intervalMs: NOTICE_MS, task: syncReads });
     return () => { current = false; stop(); };
   }, [tcw]);
+
+  // Silently attenuate each active sibling bot's sovereign state UCAN grant without prompting OpenKey.
+  useEffect(() => {
+    if (!tcw || typeof tcw.did !== "string" || waiting || shown.state !== "active" || !SIBLING_BOT_KEY.test(shown.key)) return;
+    const key = shown.key;
+    const stop = startVisiblePoll({
+      intervalMs: NOTICE_MS,
+      task: () => ensureSiblingStateGrant(tcw, key).catch(() => {}),
+    });
+    return () => stop();
+  }, [tcw, shown.key, shown.state, waiting]);
 
   const newChat = useMemo(() => mainApi && chats ? {
     start: () => newMainChat(),
