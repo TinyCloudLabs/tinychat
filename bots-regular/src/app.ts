@@ -11,7 +11,7 @@ export function regularApp(options: RegularAppOptions) {
     runtime: "gke-sandbox",
     teeHost: false,
     privacyRegime: "byo-cloud",
-    capabilities: { sovereignState: Boolean(options.stateHandler) },
+    capabilities: { sovereignState: Boolean(options.stateHandler), cardInvariants: true, reportCards: false },
   });
   return createApp({
     ...options,

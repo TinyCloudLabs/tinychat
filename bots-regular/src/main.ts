@@ -72,6 +72,7 @@ const runtimeDescriptor = defaultRuntimeDescriptor("regular", {
   runtime: cfg.provider.kind === "gke" ? "gke-sandbox" : "local-byo",
   teeHost: false,
   privacyRegime: cfg.provider.kind === "gke" ? "byo-cloud" : "local",
+  capabilities: { sovereignState: true, cardInvariants: true, reportCards: false },
 });
 
 const manifest = new OwnerManifests(manifestRoot);

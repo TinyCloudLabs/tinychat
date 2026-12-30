@@ -134,6 +134,7 @@ const app = createApp({
     runtime: "phala-tdx",
     teeHost: true,
     privacyRegime: privacyRegimeForProvider(inferenceProvider(process.env)),
+    capabilities: { cardInvariants: true, reportCards: true },
   }),
 });
 

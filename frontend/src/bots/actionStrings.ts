@@ -53,7 +53,7 @@ export const ACTION_STRINGS = {
   secretCallLineDeclined: (method: string, host: string) => `You chose not to allow ${BOT}’s ${method} request to ${host}.`,
 
   /** Non-answering inline comments on pending action proposals. */
-  commentPlaceholder: "Add a note without approving",
+  commentPlaceholder: "Add a comment without approving",
   commentSend: "Add comment",
   commentNotApproval: "This doesn’t approve or decline the request.",
   commentSecretBlocked: "Remove secrets or approval links before posting a comment.",

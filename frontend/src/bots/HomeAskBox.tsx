@@ -295,7 +295,7 @@ function HomeRequests({ asks, openChat, main }: { asks: Asks; openChat: () => vo
     const timer = setTimeout(() => setReceipt(undefined), 6_000);
     return () => clearTimeout(timer);
   }, [receipt, text]);
-  if (!(text || asks.pending.length || asks.stopped || asks.secrets.length)) return null;
+  if (!(text || asks.pending.length || asks.stopped || asks.secrets.length || (asks.snoozed?.length ?? 0))) return null;
   const count = asks.pending.length + asks.secrets.filter(request => request.state === "pending").length;
   return (
     <PersonalRequests count={count}>

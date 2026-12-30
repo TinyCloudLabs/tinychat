@@ -70,7 +70,7 @@ describe("bots-regular TCAP v1 parity", () => {
       capabilities: {
         exactTerms: true,
         sovereignState: false,
-        cardInvariants: false,
+        cardInvariants: true,
         reportCards: false,
         backgroundWakes: true,
       },

@@ -396,11 +396,25 @@ describe("server signed GET /v1/tcap/capabilities, 409 terms_changed, and stateH
       capabilities: {
         exactTerms: true,
         sovereignState: false,
-        cardInvariants: false,
+        cardInvariants: true,
         reportCards: false,
         backgroundWakes: true,
       },
     });
+
+    // Private runtime with feedTasksControlSocket advertises reportCards: true.
+    const privateFeedApp = createApp({
+      secret: SECRET,
+      accounts: new Set([OWNER_DID.slice(-42)]),
+      feedTasksControlSocket: "/tmp/unused-control.sock",
+      bots: { forOwner: () => ({ send: async () => {}, list: async () => [] }) },
+    });
+    const feedCapAuth = signedCallHeader(SECRET, {
+      direction: "to-service", environment: "private", owner: INTERNAL_SYSTEM_OWNER, bot: "main", method: "GET", path: TCAP_CAPABILITIES_PATH,
+    });
+    const feedCap = await (await privateFeedApp(new Request(`http://bots${TCAP_CAPABILITIES_PATH}`, { headers: { authorization: feedCapAuth } }))).json() as { capabilities: { cardInvariants: boolean; reportCards: boolean } };
+    expect(feedCap.capabilities.cardInvariants).toBe(true);
+    expect(feedCap.capabilities.reportCards).toBe(true);
 
     // Replay rejected -> 401
     expect((await app(new Request(`http://bots${TCAP_CAPABILITIES_PATH}`, { headers: { authorization: sysAuth } }))).status).toBe(401);

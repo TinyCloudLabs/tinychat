@@ -206,7 +206,11 @@ test("AskCard 6-second Undo cancels before POST lands, restores typed draft, com
   expect(host.querySelector("[data-ask-card]")).toBeNull();
   const pill = host.querySelector("[data-send-pills]")!;
   expect(pill).not.toBeNull();
+  expect(pill.textContent).toContain("Answer pending: Ship Monday");
   expect(pill.textContent).toContain(String(TCAP_CARD_UNDO_SECONDS));
+  expect(host.querySelector('div.sr-only[role="status"]')!.textContent).toContain(
+    `Undo is available for up to ${TCAP_CARD_UNDO_SECONDS} seconds`,
+  );
   expect(posted).toEqual([]);
 
   // Click Undo after 3s -> zero POSTs, card returns with typed draft preserved!
@@ -229,12 +233,21 @@ test("AskCard 6-second Undo cancels before POST lands, restores typed draft, com
     decision: { decision: "answer", answer: "Ship Monday", termsOf: askWithTerms().termsOf },
   }]);
 
-  // Second card: click choice "Proceed" -> fire pagehide after 1s -> flushes POST immediately!
+  // Second card: tap Not now -> verify pending decline pill copy & Undo, then click choice "Proceed" -> fire pagehide after 1s -> flushes POST immediately!
   const second = askWithTerms({ id: "9".repeat(24), question: "Second question?" });
   requests = [second];
   await act(async () => root.render(<Harness />));
   await clock!.advance(5_000);
   await flush();
+  await act(async () => button(host, ASK_STRINGS.notNow)!.click());
+  expect(posted).toHaveLength(1);
+  const declinePill = host.querySelector("[data-send-pills]")!;
+  expect(declinePill.textContent).toContain("Not now · Pending");
+  expect(host.querySelector('div.sr-only[role="status"]')!.textContent).toContain(
+    `Undo is available for up to ${TCAP_CARD_UNDO_SECONDS} seconds`,
+  );
+  await act(async () => button(declinePill, "Undo")!.click());
+  expect(posted).toHaveLength(1);
   await act(async () => button(host, "Proceed")!.click());
   expect(posted).toHaveLength(1);
   await clock!.advance(1_000);
@@ -288,7 +301,9 @@ test("409 terms_changed re-polls and displays neutral changed-terms notice witho
   expect(polls).toBeGreaterThan(pollsBefore);
   expect(host.querySelector("[data-ask-card]")).not.toBeNull();
   expect(host.querySelector("[data-ask-question]")!.textContent).toBe("“Approve $250 spend?”");
-  expect(host.querySelector("[data-ask-terms-changed]")!.textContent).toBe(ASK_STRINGS.termsChanged);
+  expect(host.querySelector("[data-ask-terms-changed]")!.textContent).toBe(
+    "This card changed. Your answer wasn’t sent. Review the new version before answering.",
+  );
 });
 
 test("Later snoozes ordinary AskCard into LaterTodayDrawer and is strictly hidden on SecretCard, SecretCallActionCard, and imminent deadlines", async () => {
@@ -354,8 +369,11 @@ test("Later snoozes ordinary AskCard into LaterTodayDrawer and is strictly hidde
 
   const drawer = host.querySelector("[data-later-today-drawer]")!;
   expect(drawer).not.toBeNull();
+  expect(drawer.textContent).toContain("Later");
+  expect(drawer.textContent).not.toContain("Later today");
   // Expand LaterTodayDrawer and tap the snoozed card to wake it back up.
   await act(async () => drawer.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  expect(drawer.textContent).toContain("Questions come back at the time you chose.");
   expect(drawer.textContent).toContain("Pick catering vendor?");
   await act(async () => drawer.querySelector<HTMLButtonElement>("ul button")!.click());
   await flush();
@@ -427,17 +445,19 @@ test("inline non-answering comments reuse COMMENT_COPY.notAnAnswer and never tri
   // Comment on AskCard
   const askEl = host.querySelector(`[data-ask-id="${ask.id}"]`)!;
   await act(async () => askEl.querySelector<HTMLButtonElement>("[data-card-comment-toggle]")!.click());
-  expect(askEl.querySelector("[data-card-comment-note]")!.textContent).toContain(COMMENT_COPY.notAnAnswer);
+  expect(askEl.querySelector<HTMLInputElement>("[data-card-comment-input]")!.placeholder).toBe("Add a comment without answering");
+  expect(askEl.querySelector("[data-card-comment-note]")!.textContent).toBe(COMMENT_COPY.notAnAnswer);
   await typeInput(askEl.querySelector<HTMLInputElement>("[data-card-comment-input]")!, "Wait for design sign-off.");
   await act(async () => button(askEl, ASK_STRINGS.commentSend)!.click());
   await flush();
   expect(askEl.querySelector("[data-card-comment]")!.textContent).toContain("Wait for design sign-off.");
 
-  // Comment on SecretCallActionCard shows non-approval note and never approves.
+  // Comment on SecretCallActionCard shows ONLY the non-approval note (no duplicate generic note) and never approves.
   const scEl = host.querySelector("[data-secret-call-card]")!;
   await act(async () => scEl.querySelector<HTMLButtonElement>("[data-card-comment-toggle]")!.click());
-  expect(scEl.querySelector("[data-card-comment-note]")!.textContent).toContain(COMMENT_COPY.notAnAnswer);
-  expect(scEl.querySelector("[data-card-comment-note]")!.textContent).toContain(ACTION_STRINGS.commentNotApproval);
+  expect(scEl.querySelector<HTMLInputElement>("[data-card-comment-input]")!.placeholder).toBe("Add a comment without approving");
+  expect(scEl.querySelector("[data-card-comment-note]")!.textContent).toBe(ACTION_STRINGS.commentNotApproval);
+  expect(scEl.querySelector("[data-card-comment-note]")!.textContent).not.toContain(COMMENT_COPY.notAnAnswer);
   await typeInput(scEl.querySelector<HTMLInputElement>("[data-card-comment-input]")!, "Confirm workspace ID first.");
   await act(async () => button(scEl, ACTION_STRINGS.commentSend)!.click());
   await flush();

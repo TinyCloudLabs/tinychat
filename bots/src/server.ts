@@ -341,9 +341,15 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
   const environment = options.environment ?? "private";
   const acceptLegacy = options.acceptLegacyOwnerHeader ?? legacyOwnerHeaderAccepted(process.env);
   const baseDescriptor = options.runtimeDescriptor ?? defaultRuntimeDescriptor(environment);
-  const runtimeDescriptor: TcapRuntimeDescriptor = options.stateHandler
-    ? { ...baseDescriptor, capabilities: { ...baseDescriptor.capabilities, sovereignState: true } }
-    : baseDescriptor;
+  const runtimeDescriptor: TcapRuntimeDescriptor = {
+    ...baseDescriptor,
+    capabilities: {
+      ...baseDescriptor.capabilities,
+      sovereignState: baseDescriptor.capabilities.sovereignState || Boolean(options.stateHandler),
+      cardInvariants: true,
+      reportCards: baseDescriptor.capabilities.reportCards || (environment === "private" && Boolean(options.feedTasksControlSocket)),
+    },
+  };
   const nonces = new NonceGuard();
   let sseSlowReaderDrops = 0;
   let invalidErrors = 0;

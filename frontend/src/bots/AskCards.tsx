@@ -114,7 +114,7 @@ function CardComments({ request, asks, isAction = false }: { request: AskRequest
                 />
               </label>
               <p id={`${id}-note`} data-card-comment-note="" className="text-meta text-muted-foreground">
-                {isAction ? `${COMMENT_COPY.notAnAnswer} ${ACTION_STRINGS.commentNotApproval}` : COMMENT_COPY.notAnAnswer}
+                {isAction ? ACTION_STRINGS.commentNotApproval : COMMENT_COPY.notAnAnswer}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="submit" variant="outline" size="sm" disabled={saving || !trimmed || limitReached}>

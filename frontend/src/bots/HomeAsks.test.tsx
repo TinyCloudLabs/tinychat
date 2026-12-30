@@ -448,3 +448,58 @@ test("pauses ask polling while hidden and catches up only when visible after the
     globalThis.clearTimeout = realClear;
   }
 });
+
+test("snoozing the only pending ask on Home keeps LaterTodayDrawer mounted and lets the owner wake it", async () => {
+  const item = pending({ question: "Ship the Monday build?" });
+  let current: AskRequest = item;
+  const snoozeCalls: Array<{ id: string; until: string | null }> = [];
+  const { api } = service({ requests: [item] });
+  api.listRequests = async () => [current];
+  api.snoozeRequest = async (id, until) => {
+    snoozeCalls.push({ id, until });
+    current = until ? { ...current, snoozedUntil: until } : { ...current, snoozedUntil: undefined };
+    return current;
+  };
+
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  mounted = root;
+  function Layout() {
+    const { visible, count, outlet } = usePersonalRequestsOutlet();
+    return (
+      <>
+        <div data-composer=""><HomeAskBox api={api} /></div>
+        {visible && <section aria-label="Needs you"><h2>Needs you · {count}</h2>{outlet}</section>}
+      </>
+    );
+  }
+  await act(async () => root.render(<PersonalRequestsProvider><Layout /></PersonalRequestsProvider>));
+  await flush();
+
+  expect(inHome(host)).toHaveLength(1);
+  const card = inHome(host)[0]!;
+  await act(async () => { card.querySelector<HTMLButtonElement>("[data-ask-later-toggle]")!.click(); });
+  await flush();
+  await press("In 1 hour", card);
+
+  expect(snoozeCalls).toHaveLength(1);
+  expect(snoozeCalls[0]!.id).toBe(item.id);
+  expect(typeof snoozeCalls[0]!.until).toBe("string");
+  expect(inHome(host)).toHaveLength(0);
+  expect(host.querySelector("h2")?.textContent).toBe("Needs you · 0");
+
+  const drawer = host.querySelector("[data-home-asks] [data-later-today-drawer]");
+  expect(drawer).not.toBeNull();
+  await act(async () => { drawer!.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click(); });
+  await flush();
+  expect(drawer!.textContent).toContain("Ship the Monday build?");
+
+  await act(async () => { drawer!.querySelector<HTMLButtonElement>("ul button")!.click(); });
+  await flush();
+  expect(snoozeCalls).toHaveLength(2);
+  expect(snoozeCalls[1]).toEqual({ id: item.id, until: null });
+  expect(inHome(host)).toHaveLength(1);
+  expect(host.querySelector("h2")?.textContent).toBe("Needs you · 1");
+});

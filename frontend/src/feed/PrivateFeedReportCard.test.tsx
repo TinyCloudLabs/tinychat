@@ -120,8 +120,11 @@ test("4-part Report Card Dismiss uses 6-second Undo: cancels cleanly on Undo and
   expect(changes).toEqual([]);
   const pills = host.querySelector("[data-send-pills]")!;
   expect(pills).not.toBeNull();
-  expect(pills.textContent).toContain("Post removed");
+  expect(pills.textContent).toContain("About to remove post");
   expect(pills.textContent).toContain(String(TCAP_CARD_UNDO_SECONDS));
+  expect(host.querySelector('div.sr-only[role="status"]')!.textContent).toContain(
+    `Undo is available for up to ${TCAP_CARD_UNDO_SECONDS} seconds`,
+  );
 
   // Advance 4s then click Undo -> card comes right back, zero PUT calls!
   await clock!.advance(4_000);
@@ -155,7 +158,10 @@ test("pending Report Card Dismiss uses 6-second Undo and flushes immediately on 
   expect(host.querySelector("[data-private-report]")).not.toBeNull();
   await act(async () => button("Dismiss").click());
   expect(changes).toEqual([]);
-  expect(host.querySelector("[data-send-pills]")!.textContent).toContain("Dismissed");
+  expect(host.querySelector("[data-send-pills]")!.textContent).toContain("About to dismiss");
+  expect(host.querySelector('div.sr-only[role="status"]')!.textContent).toContain(
+    `Undo is available for up to ${TCAP_CARD_UNDO_SECONDS} seconds`,
+  );
 
   // pagehide flushes the pending dismiss immediately before the 6s countdown finishes.
   await act(async () => { window.dispatchEvent(new Event("pagehide")); });

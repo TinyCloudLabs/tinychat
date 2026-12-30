@@ -179,10 +179,10 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, undoD
     setNotice("");
     undoBar.push({
       key: target.id,
-      text: action === "dismiss" ? "Dismissed" : "Post removed",
+      text: action === "dismiss" ? "About to dismiss" : "About to remove post",
       announce: action === "dismiss"
-        ? `Dismissing this card in ${TCAP_CARD_UNDO_SECONDS} seconds. Undo is available until then.`
-        : `Removing this post in ${TCAP_CARD_UNDO_SECONDS} seconds. Undo is available until then.`,
+        ? `About to dismiss this card. Undo is available for up to ${TCAP_CARD_UNDO_SECONDS} seconds.`
+        : `About to remove this post. Undo is available for up to ${TCAP_CARD_UNDO_SECONDS} seconds.`,
       sendNow: true,
       commit: () => commitUndo({ action, id: target.id }),
     });
