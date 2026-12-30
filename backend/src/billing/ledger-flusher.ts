@@ -3,6 +3,8 @@
 // The flush is a background timer; a ledger outage grows the outbox and never
 // touches the request path (spec constraint #4).
 
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
+
 export interface LedgerUsageRecord {
   record_id: string;
   account: string;
@@ -44,8 +46,8 @@ export class LedgerFlusher {
     }
     this.outbox.push({ ...record, record_id: record.record_id ?? crypto.randomUUID() });
     if (this.outbox.length >= FLUSH_SIZE_TRIGGER) {
-      this.flush().catch((err) => {
-        console.error("[ledger-flusher] size-trigger flush error:", err);
+      this.flush().catch((error) => {
+        console.error("[ledger-flusher] size-trigger flush error:", redactedErrorMessage(error));
       });
     }
   }
@@ -67,8 +69,8 @@ export class LedgerFlusher {
           },
           body: JSON.stringify({ report_id: reportId, records: batch }),
         });
-      } catch (err) {
-        console.warn("[ledger-flusher] flush failed (network):", err);
+      } catch (error) {
+        console.warn("[ledger-flusher] flush failed (network):", redactedErrorMessage(error));
         return;
       }
       if (res.ok) {
@@ -85,8 +87,8 @@ export class LedgerFlusher {
   start(): void {
     if (this.intervalId !== null) return;
     this.intervalId = setInterval(() => {
-      this.flush().catch((err) => {
-        console.error("[ledger-flusher] interval flush error:", err);
+      this.flush().catch((error) => {
+        console.error("[ledger-flusher] interval flush error:", redactedErrorMessage(error));
       });
     }, FLUSH_INTERVAL_MS);
     const id = this.intervalId as unknown as { unref?: () => void };

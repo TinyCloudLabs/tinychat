@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import * as serverPackage from "@tinyboilerplate/server";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import {
   LEDGER_UNAVAILABLE,
   type AcknowledgeInput,
@@ -38,7 +39,6 @@ import {
   keyedLogHash,
   normalizeWebhookAddress,
   recordSignatureKeyUse,
-  redactedErrorMessage,
   verifyWebhookDelivery,
   type WebhookConfigRecord,
   type WebhookTokenRecord,

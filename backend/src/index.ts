@@ -1,4 +1,5 @@
 import "./types/index.js";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 
 import { existsSync, readFileSync } from "fs";
 import { createServer as createHttpsServer } from "https";
@@ -1446,7 +1447,7 @@ function loadTlsConfig() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
-    console.error("Failed to start TinyChat backend:", error);
+    console.error("Failed to start TinyChat backend:", redactedErrorMessage(error, { stack: true }));
     process.exit(1);
   });
 }

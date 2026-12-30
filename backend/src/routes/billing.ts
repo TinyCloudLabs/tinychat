@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import type { Request, RequestHandler, Response } from "express";
 import {
   TIERS,
@@ -156,11 +157,11 @@ export function createBillingRouter(config: BillingRoutesConfig) {
           });
           return;
         }
-        console.error("[billing] failed to load rates:", detail.cause);
+        console.error("[billing] failed to load rates:", detail.kind, redactedErrorMessage(detail.cause));
         res.status(500).json({ error: "internal_error", message: "Failed to load rates" });
         return;
       }
-      console.error("[billing] failed to load rates:", error);
+      console.error("[billing] failed to load rates:", redactedErrorMessage(error));
       res.status(500).json({ error: "internal_error", message: "Failed to load rates" });
     }
   });
@@ -181,7 +182,7 @@ export function createBillingRouter(config: BillingRoutesConfig) {
         subscription: resolution.subscription,
       });
     } catch (error) {
-      console.error("[billing] failed to load status:", error);
+      console.error("[billing] failed to load status:", redactedErrorMessage(error));
       res.status(500).json({ error: "internal_error", message: "Failed to load billing status" });
     }
   });
@@ -232,7 +233,7 @@ export function createBillingRouter(config: BillingRoutesConfig) {
         res.status(503).json({ error: "billing_not_configured", message: error.message });
         return;
       }
-      console.error("[billing] failed to create checkout session:", error);
+      console.error("[billing] failed to create checkout session:", redactedErrorMessage(error));
       res
         .status(500)
         .json({ error: "internal_error", message: "Failed to create checkout session" });

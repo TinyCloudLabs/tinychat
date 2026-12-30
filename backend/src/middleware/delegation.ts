@@ -4,7 +4,7 @@ import type { DelegationCache, DelegationStore } from "@tinyboilerplate/server";
 import { backendDelegationPolicyHash } from "../manifest.js";
 import { grantDependencies, parseStoredGrant } from "../delegation-verify.js";
 import { activateVerifiedDelegation, normalizeDid } from "../portable-delegation.js";
-import { redactedErrorMessage } from "../services/webhook-tokens.js";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 
 interface DelegationMiddlewareConfig {
   node: TinyCloudNode;

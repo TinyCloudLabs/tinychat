@@ -5,6 +5,7 @@
 // unified, a healthy comparison is valid only when their window authorities
 // agree. Keep this decision shared by both chat routes so they cannot drift.
 
+import { requestLogAccountHash } from "../request-context.js";
 import type { TierConfig } from "./tiers.js";
 
 export interface LedgerEntitlement {
@@ -49,9 +50,11 @@ export function logCreditGateDeny(args: {
   windowKind: TierConfig["budgetWindow"];
 }): void {
   const { source, address, committed, limit, windowKind } = args;
+  const accountHash = requestLogAccountHash(address);
   console.warn(
-    `[credit-gate] source=${source} address=${address} committed=${committed ?? "null"} ` +
-      `limit=${limit ?? "null"} window_kind=${windowKind}`,
+    `[credit-gate] source=${source} committed=${Number.isFinite(committed) ? committed : "null"} ` +
+      `limit=${Number.isFinite(limit) ? limit : "null"} window_kind=${windowKind}` +
+      (accountHash ? ` account_hash=${accountHash}` : ""),
   );
 }
 
@@ -150,10 +153,11 @@ export function evaluateLedgerGate(args: {
 
   const expectedAnchor = expectedPeriodAnchor(tier);
   if (entitlement.period_anchor !== expectedAnchor) {
+    const sidecarAnchor = Object.values(PERIOD_ANCHOR_BY_WINDOW).find((value) => value === entitlement.period_anchor)
+      ?? (entitlement.period_anchor === null ? "null" : "unknown");
     console.error(
       `[ledger-gate] source=ledger configuration_outage=window_authority_mismatch ` +
-        `local_window=${tier.budgetWindow} local_period_anchor=${expectedAnchor} ` +
-        `sidecar_period_anchor=${entitlement.period_anchor ?? "null"}`,
+        `local_window=${tier.budgetWindow} local_period_anchor=${expectedAnchor} sidecar_period_anchor=${sidecarAnchor}`,
     );
     return applyOutagePolicy(outagePolicy, isLocalOverBudget, "authority_mismatch");
   }
@@ -161,7 +165,7 @@ export function evaluateLedgerGate(args: {
   if (!Number.isFinite(entitlement.credit_limit) || entitlement.credit_limit <= 0) {
     console.error(
       `[ledger-gate] source=ledger configuration_outage=non_positive_credit_limit ` +
-        `credit_limit=${entitlement.credit_limit} sidecar_period_anchor=${entitlement.period_anchor}`,
+        `credit_limit=${Number.isFinite(entitlement.credit_limit) ? entitlement.credit_limit : "invalid"} sidecar_period_anchor=${expectedAnchor}`,
     );
     return applyOutagePolicy(outagePolicy, isLocalOverBudget, "config_outage");
   }

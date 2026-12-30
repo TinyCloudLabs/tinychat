@@ -1,5 +1,6 @@
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import type { StoredDelegation } from "@tinyboilerplate/core";
+import { redactedErrorMessage } from "./log-error.js";
 import {
   assertKvResult,
   isKvMissingKeyResult,
@@ -129,10 +130,7 @@ export class DelegationStore {
         typeof raw.expiresAt !== "string" ||
         !Array.isArray(raw.actions)
       ) {
-        console.warn(
-          `[DelegationStore] Invalid delegation shape for ${identifier}:`,
-          Object.keys(raw ?? {}),
-        );
+        console.warn("[DelegationStore] Invalid delegation shape");
         return null;
       }
 
@@ -140,17 +138,14 @@ export class DelegationStore {
         raw.kind ?? (this.grant.acceptsUnkindedRecords ? this.grant.kind : undefined);
       if (recordKind !== this.grant.kind) {
         console.warn(
-          `[DelegationStore] Delegation for ${identifier} is not a ${this.grant.kind} grant`,
+          `[DelegationStore] Stored delegation is not a ${this.grant.kind} grant`,
         );
         return null;
       }
 
       return raw as StoredDelegation;
-    } catch (err) {
-      console.warn(
-        `[DelegationStore] Failed to parse stored delegation for ${identifier}:`,
-        err instanceof Error ? err.message : err,
-      );
+    } catch (error) {
+      console.warn("[DelegationStore] Failed to parse stored delegation:", redactedErrorMessage(error));
       return null;
     }
   }

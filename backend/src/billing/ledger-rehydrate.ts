@@ -6,6 +6,8 @@
 // unrehydratedServes. Once it exceeds K = 200 per process, degrade first-touch
 // requests to at-limit (402) until the store is reachable again.
 
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
+import { requestLogAccountHash } from "../request-context.js";
 import type { TierConfig } from "./tiers.js";
 import {
   getUsage,
@@ -68,12 +70,12 @@ export class LedgerRehydrator {
       const url =
         `${this.serviceUrl}/api/credit-entitlement/${encodeURIComponent(address)}` +
         `?window_start=${ws}&window_kind=${windowKindFor(tier)}`;
-      const res = await fetch(url, {
+      const response = await fetch(url, {
         signal: AbortSignal.timeout(2000),
         headers: { Authorization: `Bearer ${this.serviceSecret}` },
       });
-      if (res.ok) {
-        const body = (await res.json()) as CreditEntitlementResponse;
+      if (response.ok) {
+        const body = (await response.json()) as CreditEntitlementResponse;
         // A null 200 is the DO's soft-fail shape, not a zero-credit read. It
         // must take the same K-degrade path as a failed fetch and must never
         // mark this (account, window) as rehydrated.
@@ -82,14 +84,15 @@ export class LedgerRehydrator {
         }
         committed = body.committed_credits;
       } else {
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(`HTTP ${response.status}`);
       }
-    } catch (err) {
-      console.warn("[ledger-rehydrate] failed to rehydrate", address, ":", err);
+    } catch (error) {
+      const accountHash = requestLogAccountHash(address);
+      const account = accountHash ? ` account_hash=${accountHash}` : "";
+      console.warn(`[ledger-rehydrate] failed to rehydrate${account}:`, redactedErrorMessage(error));
       this.unrehydratedServes++;
       console.warn(
-        `[ledger-rehydrate] source=k_degrade address=${address} ` +
-          `unrehydrated_serves=${this.unrehydratedServes} k=${K}`,
+        `[ledger-rehydrate] source=k_degrade unrehydrated_serves=${this.unrehydratedServes} k=${K}${account}`,
       );
       if (this.unrehydratedServes === K / 2 || this.unrehydratedServes === K) {
         console.warn(
@@ -143,19 +146,20 @@ export class LedgerRehydrator {
       const url =
         `${this.serviceUrl}/api/credit-entitlement/${encodeURIComponent(address)}` +
         `?window_start=${ws}&window_kind=${windowKindFor(tier)}`;
-      const res = await fetch(url, {
+      const response = await fetch(url, {
         signal: AbortSignal.timeout(2000),
         headers: { Authorization: `Bearer ${this.serviceSecret}` },
       });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
       }
-      const body = (await res.json()) as CreditEntitlementResponse;
+      const body = (await response.json()) as CreditEntitlementResponse;
       // committed_credits===null while we asked for a window → DO soft-fail → outage
       if (body.committed_credits === null) {
+        const accountHash = requestLogAccountHash(address);
         console.warn(
-          `[ledger-rehydrate] source=outage_policy null_committed_credits address=${address} ` +
-            `window_start=${ws}`,
+          `[ledger-rehydrate] source=outage_policy null_committed_credits window_start=${ws}` +
+            (accountHash ? ` account_hash=${accountHash}` : ""),
         );
         return {
           credit_limit: body.credit_limit ?? null,
@@ -170,8 +174,10 @@ export class LedgerRehydrator {
         period_anchor: body.period_anchor ?? null,
         isOutage: false,
       };
-    } catch (err) {
-      console.warn("[ledger-rehydrate] getEntitlement failed", address, ":", err);
+    } catch (error) {
+      const accountHash = requestLogAccountHash(address);
+      console.warn(`[ledger-rehydrate] getEntitlement failed${accountHash ? ` account_hash=${accountHash}` : ""}:`,
+        redactedErrorMessage(error));
       return {
         credit_limit: null,
         committed_credits: null,
