@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.19.5-beta.0
+
+### Patch Changes
+
+- 48d8edd: TinyCloud One's server logs a brief summary of each incoming request and limits the length of its own logged error messages.
+
 ## 0.19.4
 
 ### Patch Changes
