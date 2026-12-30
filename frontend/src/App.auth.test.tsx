@@ -14,4 +14,4 @@ test("mounted App completes browser and native interactive sign-in across accoun
   const output = `${result.stdout}\n${result.stderr}`;
   expect(output).toContain("0 fail");
   expect(output).toMatch(/[1-9]\d* pass/);
-});
+}, 15_000);

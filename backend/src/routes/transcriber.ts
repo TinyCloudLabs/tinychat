@@ -20,7 +20,7 @@ import {
 } from "../services/transcriber-index.js";
 import { createRecordingsEraser, purgePrivateCloud, type RecordingsEraserOptions, type RemoveAllResult } from "../services/recordings-erase.js";
 import type { PrivateCloudPurger } from "../services/private-cloud-purge.js";
-import { redactedErrorMessage } from "../services/webhook-tokens.js";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 
 /**
  * The TRANSCRIBER surface: send a bot to a meeting, watch it, read the transcript.

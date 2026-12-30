@@ -205,6 +205,11 @@ services:
       - /var/run/dstack.sock:/var/run/dstack.sock
       - cert-data:/etc/letsencrypt
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
   # TC-2136: private log shipper. Vector reads the backend's stdout/stderr from dockerd's GELF driver (the node and
   # ptx-batch pattern; no docker.sock, no shared volume), keeps only the allowlist in log-shipper/fields.json and posts it

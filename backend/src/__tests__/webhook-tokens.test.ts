@@ -2,6 +2,7 @@ import { createHmac, hkdfSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import express from "express";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import {
   MEETING_ID_PATTERN,
   WEBHOOK_TOKEN_PATTERN,
@@ -18,7 +19,6 @@ import {
   keyedLogHash,
   previousWebhookMaster,
   recordSignatureKeyUse,
-  redactedErrorMessage,
   verifyWebhookDelivery,
   webhookSigKeyCohort,
 } from "../services/webhook-tokens.js";
@@ -1427,11 +1427,66 @@ describe("redactedErrorMessage (§6.3 public log discipline)", () => {
     }
   });
 
-  test("does not touch unrelated text", () => {
-    // The rewrite is targeted at code-controlled KV key shapes only — routine SDK error text
-    // (no key prefix) must not be blanket-alphanumeric-stripped or triage suffers.
+  test("strips DIDs and email addresses embedded in an error message", () => {
+    const did = `did:pkh:eip155:1:0x${"a9".repeat(20)}`;
+    const email = "invented@example.test";
+    const text = redactedErrorMessage(new Error(`lookup failed for ${did} (${email})`));
+    expect(text).not.toContain("did:pkh:");
+    expect(text).not.toContain(email);
+  });
+
+  test("keeps a readable name, message, code, HTTP status and cause without private fields", () => {
+    const address = `0x${"aB".repeat(20)}`;
+    const encoded = Array.from(address, c => `%${c.charCodeAt(0).toString(16)}`).join("");
+    const cause = new TypeError(`failed to read credentials/google/${address}`);
+    const error = Object.assign(new Error(
+      `wallet ${address.slice(2)} and ${address.toUpperCase()}, fetch https://node.example/owners/${encodeURIComponent(encoded)}?access_token=short-value%22hidden-quote%20hidden-space\nupstream unavailable`,
+      { cause },
+    ), { code: "ERR_HTTP_HEADERS_SENT", status: 502 });
+    const text = redactedErrorMessage(error);
+    expect(text).toContain("Error");
+    expect(text).toContain("ERR_HTTP_HEADERS_SENT");
+    expect(text).toContain("502");
+    expect(text).toContain("https://node.example/owners/<address>");
+    expect(text).toContain("TypeError: failed to read credentials/google/<address>");
+    expect(text).toContain("upstream unavailable");
+    for (const privateText of [address, address.toUpperCase(), address.slice(2), encoded, "access_token", "short-value", "hidden-quote", "hidden-space"]) {
+      expect(text).not.toContain(privateText);
+    }
+    expect(text).not.toMatch(/[\r\n\u0085\u2028\u2029]/);
+  });
+
+  test("removes bearer credentials, JWTs and long secrets but preserves the reason", () => {
+    const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJpbnZlbnRlZCJ9", "testSignature123"].join(".");
+    const secret = ["kv", "invented", "example", "0123456789"].join("_");
+    const label = "syntheticdiagnosticidentifier";
+    const text = redactedErrorMessage(new Error(`refused Bearer tiny-test, proof ${jwt}, key ${secret}, label ${label}`));
+    expect(text).toContain("refused Bearer");
+    expect(text).toContain(label);
+    for (const privateText of ["tiny-test", jwt, jwt.split(".")[1], secret]) {
+      expect(text).not.toContain(privateText);
+    }
+  });
+
+  test("bounds long messages and terminates cyclic or deeply nested causes", () => {
+    const long = redactedErrorMessage(new Error("storage timed out; ".repeat(1000)));
+    expect(long).toContain("storage timed out");
+    expect(long.length).toBeLessThanOrEqual(300);
+    const outer = new Error("outer");
+    const inner = new Error("inner", { cause: outer });
+    Object.defineProperty(outer, "cause", { value: inner });
+    expect(redactedErrorMessage(outer)).toBe("Error: outer; caused by Error: inner");
+    const deep = new Error("one", { cause: new Error("two", { cause: new Error("three", { cause: new Error("four") }) }) });
+    expect(redactedErrorMessage(deep)).toContain("Error: three");
+    expect(redactedErrorMessage(deep)).not.toContain("four");
+  });
+
+  test("keeps ordinary diagnostic text and handles non-Error throws without dumping objects", () => {
     const message = "connection timeout waiting for node";
-    expect(redactedErrorMessage(new Error(message))).toBe(message);
+    expect(redactedErrorMessage(new Error(message))).toBe(`Error: ${message}`);
+    expect(redactedErrorMessage("node sent a malformed reply")).toBe("node sent a malformed reply");
+    expect(redactedErrorMessage({ code: "ECONNRESET", secret: "hidden payload" })).toContain("ECONNRESET");
+    expect(redactedErrorMessage({ code: "ECONNRESET", secret: "hidden payload" })).not.toContain("hidden payload");
   });
 });
 
@@ -1477,7 +1532,7 @@ describe("W8 — the shared error redactor (anti-pattern 7)", () => {
       "ECONNREFUSED",
       "rate limited, retry after 60",
     ]) {
-      expect(redactedErrorMessage(new Error(message))).toBe(message);
+      expect(redactedErrorMessage(new Error(message))).toBe(`Error: ${message}`);
     }
   });
 });

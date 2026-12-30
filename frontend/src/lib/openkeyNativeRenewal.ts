@@ -150,6 +150,7 @@ export class NativeRenewal {
   private retryAttempt = 0;
   private retryNotBefore = 0;
   private stopped = false;
+  private ended = false;
   private generation = 0;
   private renewAtOverride: number | null = null;
   private readonly now: () => number;
@@ -183,6 +184,7 @@ export class NativeRenewal {
   }
   stop(): void { this.stopped = true; this.generation++; if (this.timer) clearTimeout(this.timer); this.timer = null; }
   async resume(): Promise<void> {
+    if (this.ended) return;
     this.stopped = false;
     this.generation++;
     const generation = this.generation;
@@ -253,6 +255,7 @@ export class NativeRenewal {
   }
 
   private endSession(revoke: boolean): void {
+    this.ended = true;
     this.stop();
     this.deps.onTerminal(NATIVE_SESSION_ENDED_MESSAGE, revoke);
   }

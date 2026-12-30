@@ -10,6 +10,11 @@
       "bun": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./log-error": {
+      "bun": "./src/log-error.ts",
+      "types": "./dist/log-error.d.ts",
+      "import": "./dist/log-error.js"
     }
   },
   "scripts": {

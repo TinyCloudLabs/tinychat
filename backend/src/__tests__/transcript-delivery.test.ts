@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import type { Server } from "node:http";
 import express from "express";
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { DelegatedAccess, type TinyCloudNode } from "@tinycloud/node-sdk";
 import { activateSessionWithHost } from "@tinycloud/sdk-core";
 import { generatePrivateKey } from "viem/accounts";
@@ -289,6 +289,38 @@ async function withStorageNode(f: Fixture, answers: NodeAnswers, run: (host: str
 }
 
 describe("durable transcript delivery", () => {
+  it("omits the recording ID from delivery diagnostics, including failures", async () => {
+    const f = await fixture(false);
+    const id = "synthetic-recording-log-id";
+    await admit(f, id);
+    const unavailable = f.worker({ delegationStore: {
+      async load() { throw new Error(`private key path: ${f.grant.address}/${id}`); },
+      async remove() {},
+    } });
+    const worker = f.worker();
+    const repaired = f.worker();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const info = spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await wakeAndDrain(unavailable, f.grant.address, id);
+      await worker.deliver(f.grant.address, id);
+      for (const table of CONNECTOR_SCHEMA) f.db.exec(table.sql);
+      await repaired.deliver(f.grant.address, id);
+      const logs = Bun.inspect([...warn.mock.calls, ...info.mock.calls]);
+      expect(logs).toContain("code=delivery_error");
+      expect(logs).toContain("result=schema_missing");
+      expect(logs).toContain("result=written");
+      expect(logs).not.toContain(id);
+      expect(logs).not.toContain(f.grant.address);
+    } finally {
+      warn.mockRestore();
+      info.mockRestore();
+      await unavailable.stop();
+      await worker.stop();
+      await repaired.stop();
+    }
+  });
+
   it("caches both missing and present backend-KV state for sixty seconds, writing through updates", async () => {
     const json = new MemoryJson();
     const store = new KvTranscriptDeliveryStore(json, new BackendStorageLane());

@@ -1,5 +1,5 @@
 import { EarlierVersionNotes } from "@/capture/local/EarlierVersionNotes";
-import { PendingVoiceNoteSignOutDialog } from "@/chat/PendingVoiceNoteSignOutDialog";
+import { SignOutConfirmDialog } from "@/chat/SignOutConfirmDialog";
 import type { VoiceNoteRecording } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { StaticRecorderProvider } from "@/capture/recorder/RecorderProvider";
 import { DeviceCaptureSurface } from "@/capture/DeviceCaptureSurface";
@@ -43,7 +43,9 @@ export const accountDataScreens: HarnessScreen[] = [
   {
     id: "local-signout-keep", group: "local", layout: "pane", platform: "web",
     readyWhen: "[data-testid='pending-voice-note-signout']",
-    render: () => <PendingVoiceNoteSignOutDialog open count={2} error={null} busy={false}
-      onKeep={() => {}} onDelete={() => {}} onCancel={() => {}} />,
+    render: () => <SignOutConfirmDialog open online platform="web" sending={false} sendStatus={null}
+      testId="pending-voice-note-signout"
+      inventory={{ feedAnswers: 0, postDrafts: 0, heldTranscripts: 0, voiceRecordings: 2, total: 2 }}
+      onSendFirst={() => {}} onRetry={() => {}} onConfirmSignOut={() => {}} onCancel={() => {}} />,
   },
 ];

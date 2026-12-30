@@ -17,7 +17,7 @@ import { STORES } from "./voiceNotes/web/idb";
 import { newIdbEnv } from "./voiceNotes/web/testing/idb";
 import { memoryLocks, openWebStore, recordingFromSession, type WebStore } from "./voiceNotes/web/webStore";
 import {
-  CANONICAL_ORIGIN, CANONICAL_VERSION_URL, canonicalServesThisBuild, canonicalUrlFor, countAccountLocalVoiceRecordings,
+  CANONICAL_ORIGIN, CANONICAL_VERSION_URL, canonicalServesThisBuild, canonicalUrlFor, readAccountLocalRecordingInventory,
   countLocalOnlyRecordingWork, decideOriginMove, deferOriginMove, isLegacyOrigin, isOriginMoveDeferred, moveWhenClear,
   NO_LOCAL_WORK, originMoveExemption, type LocalRecordingWork,
 } from "./originMove";
@@ -486,7 +486,8 @@ describe("origin move", () => {
   });
 
   test("a transcript made in this browser holds the move until the ledger records it saved", async () => {
-    const { open, count } = seededStore();
+    const { open, count, env } = seededStore();
+    const inventory = () => readAccountLocalRecordingInventory({ did: "did:a", factory: env.factory, storage: null });
     const store = await open();
     const { rev } = await savedInSpace(store, "note-a");
     const transcript: LocalTranscript = { version: 2, noteId: "note-a", transcriber: "on-device", rev: 1,
@@ -494,12 +495,40 @@ describe("origin move", () => {
       segments: [{ start: 0, end: 1000, text: "only here", speaker: null }] };
     await store.putTranscript({ id: "note-a", transcript });
     expect(await count()).toEqual(signedInCount({ saving: 1 }));
+    expect(await inventory()).toMatchObject({ uncheckedWork: true, recordingIds: [] });
     await store.updateLedger({ id: "note-a", did: "did:a", rev, patch: { transcriptSync: { state: "saved", rev: 1, at: 3000 } } });
     expect(await count()).toEqual(signedInCount());
+    expect(await inventory()).toMatchObject({ uncheckedWork: false, recordingIds: [] });
     // A hosted transcript is held through its remote op instead (localWork.ts), so the copy alone keeps nobody here.
     await store.putTranscript({ id: "note-a", transcript: { ...transcript, transcriber: "assemblyai", engine: "assemblyai", rev: 2 } });
     expect(await count()).toEqual(signedInCount());
     store.close();
+  });
+
+  test.each([
+    [STORES.sessions, "id", { id: "same-note", owner: "did:a" }],
+    [STORES.quarantine, "id", { id: "same-note", session: { owner: "did:a" } }],
+    [STORES.outbox, "entryId", { entryId: "same-note:resume", did: "did:a", state: "pending" }],
+  ] as const)("checks owned work in %s without inventing an audio ID", async (store, keyPath, work) => {
+    const { factory } = newIdbEnv();
+    await seedDatabase(factory, "exo-voice-notes", store, keyPath, [work]);
+    const read = (did: string) => readAccountLocalRecordingInventory({ did, factory, storage: null });
+    expect(await read("did:a")).toMatchObject({ uncheckedWork: true, ids: ["same-note"], recordingIds: [] });
+    expect(await read("did:b")).toMatchObject({ uncheckedWork: false, ids: [], recordingIds: [] });
+  });
+
+  test("an unsynced modification on retained audio is still work, not a second recording", async () => {
+    const { env, open } = seededStore();
+    const store = await open();
+    await savedAudioHere(store, "same-note");
+    store.close();
+    const row = { recordingId: "same-note", md: "Unsent annotation", revision: 2, syncedRevision: 1 };
+    const storage = memoryStorage({
+      [`${RECORDING_NOTE_LOCAL_PREFIX}${JSON.stringify(["did:a", "same-note"])}`]: JSON.stringify(row),
+    });
+    const read = (did: string) => readAccountLocalRecordingInventory({ did, factory: env.factory, storage });
+    expect(await read("did:a")).toMatchObject({ uncheckedWork: true, count: 1, recordingIds: ["same-note"] });
+    expect(await read("did:b")).toMatchObject({ uncheckedWork: false, count: 0, recordingIds: [] });
   });
 
   describe("note Markdown", () => {
@@ -778,8 +807,8 @@ describe("origin move", () => {
 
     expect(await countLocalOnlyRecordingWork({ factory: env.factory, storage: null }))
       .toEqual(signedInCount({ saving: 2, otherAccount: 1 }));
-    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: env.factory, storage: null })).toBe(2);
-    expect(await countAccountLocalVoiceRecordings({ did: "did:b", factory: env.factory, storage: null })).toBe(1);
+    expect((await readAccountLocalRecordingInventory({ did: "did:a", factory: env.factory, storage: null })).count).toBe(2);
+    expect((await readAccountLocalRecordingInventory({ did: "did:b", factory: env.factory, storage: null })).count).toBe(1);
 
     const dbs = await env.factory.databases();
     expect(dbs.find((d) => d.name === "exo-voice-notes")?.version).toBe(1);
@@ -810,7 +839,7 @@ describe("origin move", () => {
     });
 
     expect(await count()).toEqual(signedInCount({ saving: 1 }));
-    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: env.factory, storage: null })).toBe(1);
+    expect((await readAccountLocalRecordingInventory({ did: "did:a", factory: env.factory, storage: null })).count).toBe(1);
   });
 
   test("enforces sealed envelopes whenever exo-voice-notes has version >= 2 or a keys store", async () => {
@@ -837,7 +866,7 @@ describe("origin move", () => {
       open.onerror = () => reject(open.error);
     });
     expect(await countLocalOnlyRecordingWork({ factory: envWithKeys.factory, storage: null })).toEqual(none);
-    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: envWithKeys.factory, storage: null })).toBe(0);
+    expect((await readAccountLocalRecordingInventory({ did: "did:a", factory: envWithKeys.factory, storage: null })).count).toBe(0);
 
     // Case B: version === 2 without a keys store (db.version >= 2).
     const envV2NoKeys = newIdbEnv();
@@ -861,6 +890,6 @@ describe("origin move", () => {
       open.onerror = () => reject(open.error);
     });
     expect(await countLocalOnlyRecordingWork({ factory: envV2NoKeys.factory, storage: null })).toEqual(none);
-    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: envV2NoKeys.factory, storage: null })).toBe(0);
+    expect((await readAccountLocalRecordingInventory({ did: "did:a", factory: envV2NoKeys.factory, storage: null })).count).toBe(0);
   });
 });

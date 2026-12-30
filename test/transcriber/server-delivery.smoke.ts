@@ -53,17 +53,17 @@ function captureRequest(raw: string): Record<string, unknown> {
 
 let nextSignCount = Math.floor(Date.now() / 1000);
 function logOffset(): number { return existsSync(logPath) ? readFileSync(logPath).length : 0; }
-async function awaitDelivery(id: string, offset: number): Promise<string> {
+async function awaitDelivery(offset: number): Promise<string> {
   const deadline = Date.now() + 60_000;
   let lastLog = "no transcript-delivery lines after completing meeting";
   while (Date.now() < deadline) {
     const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
     const recent = Buffer.from(log).subarray(offset).toString("utf8");
     const lines = recent.split(/\r?\n/).filter((line) => line.includes("[transcript-delivery]"));
-    const matching = lines.filter((line) => line.includes(`id=${id}`));
-    const written = matching.find((line) => /op=deliver\s+result=written\b/.test(line));
-    if (written) return `[transcript-delivery] op=deliver result=written id=${id}`;
-    const last = matching.at(-1) ?? lines.at(-1);
+    // The local backend is isolated; the Library assertion below identifies the recording.
+    const written = lines.find((line) => /op=deliver\s+result=written\b/.test(line));
+    if (written) return "[transcript-delivery] op=deliver result=written";
+    const last = lines.at(-1);
     if (last) {
       const result = last.match(/\bresult=([a-z_]+)\b/)?.[1] ?? "absent";
       const operation = last.match(/\bop=([a-z_]+)\b/)?.[1] ?? "absent";
@@ -73,7 +73,7 @@ async function awaitDelivery(id: string, offset: number): Promise<string> {
   }
   // Backend logs may contain sensitive request data from unrelated work: report
   // only delivery lines, never dump the full log file.
-  throw new Error(`No result=written id=${id} within 60s; last delivery line: ${lastLog}`);
+  throw new Error(`No result=written within 60s; last delivery line: ${lastLog}`);
 }
 
 function loadCredentials(): Record<string, unknown>[] {
@@ -249,7 +249,7 @@ async function run(): Promise<void> {
     if (complete.status !== 200 || webhook.webhook_status !== 202) {
       throw new Error(`Mock completion failed: admin HTTP ${complete.status}, webhook HTTP ${webhook.webhook_status ?? "absent"}, code ${webhook.error?.code ?? "none"}`);
     }
-    const deliveryLine = await awaitDelivery(meeting.id, offset);
+    const deliveryLine = await awaitDelivery(offset);
     second = await browser.newContext();
     const restored = await second.newPage();
     const transcriptGets: string[] = [];

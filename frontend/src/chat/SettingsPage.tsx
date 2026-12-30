@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { AgentSetupCard } from "./AgentSetupCard";
 import { agentAccessStatusLabel, useAgentAccess } from "./useAgentEnablement";
 import { AgentAccessControls } from "./AgentEnablementBanner";
@@ -64,16 +64,15 @@ import { DebugLogRow } from "./DebugLogRow";
 import { AudioCacheSettings } from "@/capture/AudioCacheSettings";
 import { ReplicationSettings } from "../lib/replication/ReplicationSettings";
 import { nativeVoiceNotesAvailable } from "../lib/voiceNotes/nativeVoiceNotes";
-import type { SignOutUnsentInventory } from "@/lib/signOutUnsentInventory";
+import { signOutSaveStatus, useSignOutOnline, type SignOutSaveStatus, type SignOutUnsentInventory } from "@/lib/signOutInventorySummary";
+import { SignOutConfirmDialog, type SignOutChoice } from "./SignOutConfirmDialog";
+import { SIGN_OUT_WORDS } from "./shortWindowCopy";
+import { readUntilCancelled } from "@/lib/abortTimeout";
 import { appPlatform } from "../lib/platform";
 import { useSizeClass } from "../lib/sizeClass";
 import { PageHeader } from "../shell/PageHeader";
 import { ONE_NAV_ENABLED } from "../shell/navPins";
 import { PATHS, settingsSectionPath } from "../shell/routes";
-
-const LazySignOutConfirmDialog = lazy(() =>
-  import("./SignOutConfirmDialog").then((m) => ({ default: m.SignOutConfirmDialog })),
-);
 import { FirstScreenControl } from "../home/FirstScreenControl";
 import { ChatViewSetting } from "../bots/ChatViewControl";
 import { TinyCloudSettings } from "./TinyCloudSettings";
@@ -169,7 +168,15 @@ interface SettingsPageProps {
   spaceId: string | null;
   state: AppState;
   error: string | null;
-  onSignOut: (options?: { pendingChoice?: "keep" | "save" | "delete" }) => void;
+  onSignOut: (options?: {
+    approvedRecordingIds?: readonly string[];
+    pendingChoice?: "keep";
+    inventory?: SignOutUnsentInventory | null;
+    inspection?: { controller: AbortController; onDone: () => void };
+  }) => void;
+  recordingRead?: "checking" | "slow" | null;
+  onCancelRecordingRead?: () => void;
+  finishSignOutWork?: React.RefObject<(() => void | Promise<void>) | null>;
   isRecordingActive?: () => boolean;
   signingOut: boolean;
   paywallEnabled: boolean;
@@ -197,6 +204,9 @@ export function SettingsPage({
   state,
   error,
   onSignOut,
+  recordingRead,
+  onCancelRecordingRead,
+  finishSignOutWork,
   isRecordingActive,
   signingOut,
   paywallEnabled,
@@ -324,45 +334,70 @@ export function SettingsPage({
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
   const [signOutInventory, setSignOutInventory] = useState<SignOutUnsentInventory | null>(null);
   const [signOutChecking, setSignOutChecking] = useState(false);
+  const [signOutCheckSlow, setSignOutCheckSlow] = useState(false);
+  const signOutCheck = useRef<AbortController | null>(null);
   const [signOutSending, setSignOutSending] = useState(false);
-  const [signOutSendStatus, setSignOutSendStatus] = useState<string | null>(null);
-  const [isOnline, setIsOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
+  const [signOutSendStatus, setSignOutSendStatus] = useState<SignOutSaveStatus | null>(null);
+  const signOutSaveGuard = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const isOnline = useSignOutOnline(signOutConfirmOpen);
 
   useEffect(() => {
-    if (!signOutConfirmOpen) return;
-    const syncOnline = () => {
-      setIsOnline(typeof navigator === "undefined" || navigator.onLine !== false);
-    };
-    syncOnline();
-    window.addEventListener("online", syncOnline);
-    window.addEventListener("offline", syncOnline);
+    setSignOutConfirmOpen(false);
+    setSignOutInventory(null);
+    setSignOutChecking(false);
+    setSignOutSending(false);
     return () => {
-      window.removeEventListener("online", syncOnline);
-      window.removeEventListener("offline", syncOnline);
+      signOutCheck.current?.abort();
+      signOutCheck.current = null;
+      clearTimeout(signOutSaveGuard.current);
+      signOutSaveGuard.current = undefined;
+      if (finishSignOutWork) finishSignOutWork.current = null;
     };
-  }, [signOutConfirmOpen]);
+  }, [tcw, did, spaceId, finishSignOutWork]);
+
+  useEffect(() => {
+    if (!signOutChecking) return;
+    const timer = setTimeout(() => setSignOutCheckSlow(true), 5_000);
+    return () => clearTimeout(timer);
+  }, [signOutChecking]);
+
+  const startSignOutCheck = () => {
+    const check = new AbortController();
+    signOutCheck.current = check;
+    if (finishSignOutWork) finishSignOutWork.current = () => check.abort();
+    setSignOutCheckSlow(false);
+    setSignOutChecking(true);
+    return check;
+  };
+
+  const finishSignOutCheck = (check: AbortController) => {
+    if (signOutCheck.current !== check) return false;
+    signOutCheck.current = null;
+    if (finishSignOutWork) finishSignOutWork.current = null;
+    setSignOutChecking(false);
+    return true;
+  };
+
+  const readSignOutInventory = async (check: AbortController) => {
+    const { signal } = check;
+    const next = await readUntilCancelled(signal, async () => {
+      // Keep the inventory code off the Settings entry path.
+      const { collectSignOutUnsentInventory } = await import("@/lib/signOutUnsentInventory");
+      if (signal.aborted) throw signal.reason;
+      return collectSignOutUnsentInventory({ spaceId, did, signal, platform });
+    }).catch(() => null);
+    if (signal.aborted || signOutCheck.current !== check) return undefined;
+    setSignOutInventory(next);
+    return next;
+  };
 
   const refreshSignOutInventory = async () => {
-    setSignOutChecking(true);
+    if (signOutCheck.current || signOutSending) return;
+    const check = startSignOutCheck();
     try {
-      const { collectSignOutUnsentInventory } = await import("@/lib/signOutUnsentInventory");
-      const next = await collectSignOutUnsentInventory({ spaceId, did });
-      setSignOutInventory(next);
-      return next;
-    } catch {
-      const failed: SignOutUnsentInventory = {
-        feedAnswers: 0,
-        sendableFeedAnswers: 0,
-        postDrafts: 0,
-        voiceRecordings: 0,
-        heldTranscripts: 0,
-        total: 0,
-        indeterminate: true,
-      };
-      setSignOutInventory(failed);
-      return failed;
+      await readSignOutInventory(check);
     } finally {
-      setSignOutChecking(false);
+      finishSignOutCheck(check);
     }
   };
 
@@ -372,60 +407,94 @@ export function SettingsPage({
       return;
     }
     setSignOutSendStatus(null);
+    setSignOutInventory(null);
     setSignOutConfirmOpen(true);
     void refreshSignOutInventory();
   };
 
+  const keepsRecordings = platform === "web" || platform === "tauri";
   const handleSendFirst = async () => {
+    if (!signOutInventory || signOutCheck.current || signOutSending || !isOnline) return;
+    const check = startSignOutCheck();
+    const { signal } = check;
+    const ownsCheck = () => signOutCheck.current === check;
     setSignOutSending(true);
     setSignOutSendStatus(null);
+    let guarded = false;
     try {
-      const { drainSendableWorkForSignOut, sendableSignOutWorkCount } = await import("@/lib/signOutUnsentInventory");
-      const { hadError } = await drainSendableWorkForSignOut({ tcw, did, spaceId });
-      const updated = await refreshSignOutInventory();
-      if (updated.indeterminate) {
-        setSignOutSendStatus("Couldn't confirm whether everything sent. Try again, or sign out anyway.");
-      } else if (updated.total === 0) {
-        setSignOutSendStatus("Everything is sent.");
-      } else if (sendableSignOutWorkCount(updated) === 0) {
-        if (updated.postDrafts > 0 && updated.feedAnswers > 0) {
-          setSignOutSendStatus("Everything sendable is sent. Unfinished post drafts and unsent Feed notices stay on this device until you review them or sign out.");
-        } else if (updated.postDrafts > 0) {
-          setSignOutSendStatus("Everything sendable is sent. Unfinished post drafts stay on this device until you finish them or sign out.");
-        } else {
-          setSignOutSendStatus("Everything sendable is sent. Unsent Feed notices stay on this device until you review them or sign out.");
-        }
-      } else if (hadError || sendableSignOutWorkCount(updated) > 0) {
-        setSignOutSendStatus("Some items couldn't be sent right now. Try again, or sign out anyway.");
-      }
+      const { drainSendableWorkForSignOut } = await import("@/lib/signOutUnsentInventory");
+      if (signal.aborted) return;
+      const write = drainSendableWorkForSignOut({
+        tcw, did, spaceId, inventory: signOutInventory, signal, keepRecordings: keepsRecordings,
+        onSending: () => {
+          if (finishSignOutWork) finishSignOutWork.current =
+            () => write.catch(() => {}).then(() => check.abort());
+          setSignOutChecking(false);
+        },
+      });
+      const { hadError } = await write.catch(() => ({ hadError: true }));
+      if (signal.aborted || !ownsCheck()) return;
+      // The write has settled. A terminal handoff can now cancel the recheck.
+      if (finishSignOutWork) finishSignOutWork.current = () => check.abort();
+      const updated = await readSignOutInventory(check);
+      if (updated === undefined) return;
+      setSignOutSendStatus(signOutSaveStatus(signOutInventory, updated, keepsRecordings, hadError));
+      // A follow-up action must come from a fresh tap, not a double tap on Save first.
+      guarded = true;
+      signOutSaveGuard.current = setTimeout(() => {
+        signOutSaveGuard.current = undefined;
+        setSignOutSending(false);
+      }, 500);
     } catch {
-      setSignOutSendStatus("Could not send everything right now.");
+      if (!signal.aborted && ownsCheck()) setSignOutSendStatus("failed");
     } finally {
-      setSignOutSending(false);
+      if (finishSignOutCheck(check) && !guarded) setSignOutSending(false);
     }
   };
 
-  const handleConfirmSignOut = () => {
-    setSignOutConfirmOpen(false);
-    onSignOut({ pendingChoice: "delete" });
+  const handleConfirmSignOut = (choice: SignOutChoice) => {
+    if (signOutCheck.current || signOutChecking || signOutSending) return;
+    const check = startSignOutCheck();
+    onSignOut({
+      inventory: signOutInventory,
+      ...(choice === "keep" ? { pendingChoice: "keep" as const } : {}),
+      ...(!signOutInventory?.indeterminate && signOutInventory?.voiceRecordingIds &&
+        (choice === "delete-recordings" || (!keepsRecordings && choice === "sign-out"))
+        ? { approvedRecordingIds: signOutInventory.voiceRecordingIds } : {}),
+      inspection: {
+        controller: check,
+        onDone: () => { if (finishSignOutCheck(check)) setSignOutConfirmOpen(false); },
+      },
+    });
   };
 
-  const signOutConfirmModal = signOutConfirmOpen ? (
-    <Suspense fallback={null}>
-      <LazySignOutConfirmDialog
-        open={signOutConfirmOpen}
-        inventory={signOutInventory}
-        loading={signOutChecking}
-        online={isOnline}
-        sending={signOutSending}
-        sendStatus={signOutSendStatus}
-        onSendFirst={() => void handleSendFirst()}
-        onConfirmSignOut={handleConfirmSignOut}
-        onCancel={() => {
-          if (!signOutChecking && !signOutSending) setSignOutConfirmOpen(false);
-        }}
-      />
-    </Suspense>
+  const cancelSignOut = () => {
+    if (signOutSending) return;
+    const check = signOutCheck.current;
+    if (check) {
+      check.abort();
+      finishSignOutCheck(check);
+    } else if (recordingRead) {
+      onCancelRecordingRead?.();
+    }
+    setSignOutConfirmOpen(false);
+  };
+  const checkingInRow = !signOutSending && (signOutChecking || Boolean(recordingRead));
+  const accountStatus = checkingInRow
+    ? signOutCheckSlow || recordingRead === "slow" ? SIGN_OUT_WORDS.slow : SIGN_OUT_WORDS.check
+    : stateLabel(state);
+  const accountAction = (
+    <Button variant="outline" size="sm" onClick={checkingInRow ? cancelSignOut : handleRequestSignOut}
+      disabled={signOutSending || (signingOut && !checkingInRow)} className="min-w-[7rem] gap-1.5">
+      <LogOutIcon aria-hidden className="size-4" />
+      {checkingInRow ? SIGN_OUT_WORDS.cancel : signingOut ? SIGN_OUT_WORDS.signingOut : SIGN_OUT_WORDS.signOut}
+    </Button>
+  );
+
+  const signOutConfirmModal = signOutConfirmOpen && (!signOutChecking || signOutSending) ? (
+    <SignOutConfirmDialog open inventory={signOutInventory} platform={platform} online={isOnline}
+      sending={signOutSending} sendStatus={signOutSendStatus} onSendFirst={() => void handleSendFirst()}
+      onRetry={() => void refreshSignOutInventory()} onConfirmSignOut={handleConfirmSignOut} onCancel={cancelSignOut} />
   ) : null;
 
   if (activeSection !== null) {
@@ -574,10 +643,10 @@ export function SettingsPage({
                 <div className="flex items-center gap-2 text-xs">
                   <span
                     role="img"
-                    aria-label={stateLabel(state)}
+                    aria-hidden
                     className={`size-1.5 rounded-full ${statusTone}`}
                   />
-                  <span className="text-muted-foreground">{stateLabel(state)}</span>
+                  <span role="status" className="text-muted-foreground">{accountStatus}</span>
                 </div>
                 <details className="group mt-3">
                   <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
@@ -592,17 +661,7 @@ export function SettingsPage({
                 </details>
                 {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
                 <div className="mt-4">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleRequestSignOut}
-                    disabled={signingOut}
-                    aria-label="Sign out"
-                    className="gap-1.5"
-                  >
-                    <LogOutIcon className="size-4" />
-                    <span>{signingOut ? "Signing out…" : "Sign out"}</span>
-                  </Button>
+                  {accountAction}
                 </div>
                 {/* App Store 5.1.1(v): the account lives on OpenKey, so deletion opens OpenKey's own
                     deletion page, which asks for a fresh passkey or email code. Desktop has no
@@ -690,25 +749,15 @@ export function SettingsPage({
               <div className="flex min-w-0 items-center gap-2.5">
                 <span
                   role="img"
-                  aria-label={stateLabel(state)}
+                  aria-hidden
                   className={`size-2 shrink-0 rounded-full ${statusTone}`}
                 />
                 <div className="min-w-0">
                   <p className="text-sm font-semibold tracking-tight text-foreground">Account</p>
-                  <p className="text-xs text-muted-foreground">{stateLabel(state)}</p>
+                  <p role="status" className="text-xs text-muted-foreground">{accountStatus}</p>
                 </div>
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleRequestSignOut}
-                disabled={signingOut}
-                aria-label="Sign out"
-                className="gap-1.5"
-              >
-                <LogOutIcon className="size-4" />
-                <span>{signingOut ? "Signing out…" : "Sign out"}</span>
-              </Button>
+              {accountAction}
             </div>
             {error && <p className="mt-2.5 text-xs text-destructive">{error}</p>}
             {paywallEnabled && (

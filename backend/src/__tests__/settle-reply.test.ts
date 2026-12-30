@@ -5,8 +5,9 @@ import { _resetUsage, getUsage, recordUsage, startOfAnchoredWeek, startOfUtcDay 
 import * as usageModule from "../billing/usage.js";
 import { TIERS } from "../billing/tiers.js";
 import type { ModelRates } from "../billing/credits.js";
+import { configureRequestLogAccountHash, requestLogAccountHash } from "../request-context.js";
 
-const address = "0xsettle";
+const address = `0x${"c3".repeat(20)}`;
 const LIMIT = 1000;
 const DAY = 24 * 60 * 60 * 1000;
 const startedAt = Date.UTC(2026, 10, 9, 12);
@@ -189,29 +190,31 @@ describe("exactly once per reply", () => {
 
   test("a ledger enqueue failure never loses the local charge, throws, or repeats it, and logs what reconciliation needs", () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
+    configureRequestLogAccountHash("synthetic-settlement-log-key");
     try {
       const settled = settleReply({
         address, tier: TIERS.free, anchor: null, startedAt, allowance: 500, model: "m", usage: { promptTokens: 0, completionTokens: 120 },
-        rates, outcome: "success", deliveredOutput: true, executionId: "x", flusher: { enqueue() { throw new Error("outbox down: private prompt text"); } },
+        rates, outcome: "success", deliveredOutput: true, executionId: "x", flusher: { enqueue() { throw new Error(`outbox down: usage/${address}`); } },
       });
       expect(settled.charged).toBe(120);
       expect(usedAt()).toBe(120);
       expect(error).toHaveBeenCalledTimes(1);
-      expect(error.mock.calls[0][1]).toEqual({ executionId: "x", account: address, model: "m", charged: 120, rawCredits: 120, windowKind: "day", windowStart: startOfUtcDay(startedAt) });
-      expect(JSON.stringify(error.mock.calls)).not.toMatch(/outbox down|private prompt/);
-    } finally { error.mockRestore(); }
+      expect(error.mock.calls[0][1]).toEqual({ executionId: "x", account_hash: requestLogAccountHash(address), model: "m", charged: 120, rawCredits: 120, windowKind: "day", windowStart: startOfUtcDay(startedAt) });
+      expect(Bun.inspect(error.mock.calls)).not.toContain(address);
+    } finally { error.mockRestore(); configureRequestLogAccountHash(undefined); }
   });
 
   test("a throwing local record does not skip the ledger enqueue", () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
-    const record = spyOn(usageModule, "recordUsage").mockImplementation(() => { throw new Error("counter broke"); });
+    const record = spyOn(usageModule, "recordUsage").mockImplementation(() => { throw new Error(`counter broke: usage/${address}`); });
     try {
       const settled = settle({ allowance: 500, observed: 120, outcome: "success", executionId: "y" });
       expect(settled.charged).toBe(120);
       expect(enqueued).toHaveLength(1);
-      expect(enqueued[0]).toMatchObject({ record_id: "y", credits: 120 });
+      expect(enqueued[0]).toMatchObject({ record_id: "y", account: address, credits: 120 });
       expect(error.mock.calls[0][1]).toMatchObject({ executionId: "y", charged: 120 });
-      expect(JSON.stringify(error.mock.calls)).not.toContain("counter broke");
+      expect(error.mock.calls[0][1]).not.toHaveProperty("account_hash");
+      expect(Bun.inspect(error.mock.calls)).not.toContain(address);
     } finally { record.mockRestore(); error.mockRestore(); }
   });
 });

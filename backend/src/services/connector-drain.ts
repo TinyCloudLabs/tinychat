@@ -1,5 +1,6 @@
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { assertKvResult, withSessionRefresh } from "@tinyboilerplate/server";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import type {
   ConnectorControl,
   ConnectorDrainAbortFlags,
@@ -23,7 +24,6 @@ import {
   isValidSource,
   keyedLogHash,
   normalizeWebhookAddress,
-  redactedErrorMessage,
   type WebhookConfigRecord,
 } from "./webhook-tokens.js";
 import { runInWriteLane } from "./write-lane.js";

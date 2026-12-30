@@ -1,4 +1,4 @@
-import { describe, test, expect, mock, beforeEach } from "bun:test";
+import { describe, test, expect, mock, beforeEach, spyOn } from "bun:test";
 import {
   DelegationStore,
   EXO_SYNC_GRANT_KIND,
@@ -148,13 +148,18 @@ describe("DelegationStore", () => {
       expect(result).toBeNull();
     });
 
-    test("returns null on corrupted data", async () => {
-      mockNode.kv.get = mock(() =>
-        Promise.resolve({ data: "not-valid-json{{{" }),
-      );
-
-      const result = await store.load("0xABC");
-      expect(result).toBeNull();
+    test("returns null on corrupted data without logging the identifier or stored value", async () => {
+      const address = `0x${"d4".repeat(20)}`;
+      const storedAddress = `0x${"e5".repeat(20)}`;
+      mockNode.kv.get = mock(() => Promise.resolve({ data: storedAddress }));
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        expect(await store.load(address)).toBeNull();
+        expect(warn).toHaveBeenCalledTimes(1);
+        const logs = Bun.inspect(warn.mock.calls);
+        expect(logs).not.toContain(address);
+        expect(logs).not.toContain(storedAddress);
+      } finally { warn.mockRestore(); }
     });
 
     test("returns null when parsed data has missing required fields", async () => {

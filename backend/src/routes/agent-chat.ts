@@ -15,6 +15,7 @@
 import type { McpMeetingTools, McpToolResponse } from "../mcp-meetings/dispatch.js";
 import type { RetrievalContext } from "../mcp-meetings/evidence.js";
 import type { Request, RequestHandler, Response } from "express";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import { clientContextFrom } from "../client-context.js";
 import { validateAgentStreamPolicy, type AgentStreamPolicy } from "../agent-stream-policy.js";
 import { TINYCLOUD_MEETING_TOOLS } from "../transcripts/tool-contract.js";
@@ -1525,7 +1526,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
       try {
         resolution = await resolveTier(address);
       } catch (error) {
-        console.error("[agent-chat] failed to resolve subscription tier:", error);
+        console.error("[agent-chat] failed to resolve subscription tier:", redactedErrorMessage(error));
         res.status(500).json({ error: "internal_error", message: "Failed to resolve subscription tier" });
         return;
       }
@@ -1643,7 +1644,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
         const catalog = await getCatalog();
         rates = resolveRates(catalog, resolvedModel);
       } catch (error) {
-        console.error("[agent-chat] failed to resolve model rates:", error);
+        console.error("[agent-chat] failed to resolve model rates:", redactedErrorMessage(error));
         res.status(500).json({ error: "internal_error", message: "Failed to resolve model rates" });
         return;
       }

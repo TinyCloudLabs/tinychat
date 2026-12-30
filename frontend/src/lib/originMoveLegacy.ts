@@ -86,6 +86,7 @@ type VoiceNotesReadableStore =
 async function readExistingVoiceNotes(
   factory: IDBFactory,
   stores: readonly VoiceNotesReadableStore[],
+  onUnreadable?: () => void,
 ): Promise<Map<string, unknown[]>> {
   const db = await openExisting(factory, VOICE_NOTES_DB);
   if (!db) return new Map();
@@ -107,6 +108,7 @@ async function readExistingVoiceNotes(
   for (const storeName of stores) {
     const raws = rawVoice.get(storeName) ?? [];
     const decoded = await Promise.all(raws.map((row) => unsealVoiceNotesStoreRow(sealRow, storeName, row)));
+    if (onUnreadable && decoded.includes(null)) onUnreadable();
     voice.set(storeName, decoded.filter((item): item is unknown => item !== null));
   }
   return voice;
@@ -232,57 +234,107 @@ export async function countLocalOnlyRecordingWorkLegacy(env: OriginMoveEnv = {})
   }
 }
 
-export async function countAccountLocalVoiceRecordingsLegacy(input: {
+export async function readAccountLocalRecordingInventoryLegacy(input: {
   did: string | null;
   factory?: IDBFactory | null;
   storage?: Pick<Storage, "length" | "key" | "getItem"> | null;
-}): Promise<number> {
-  if (!input.did) return 0;
+}): Promise<{ count: number; ids?: readonly string[]; recordingIds: readonly string[]; uploads: number; uncheckedWork: boolean }> {
+  if (!input.did) return { count: 0, ids: [], recordingIds: [], uploads: 0, uncheckedWork: false };
   const normDid = input.did.toLowerCase();
   const sameAccountDid = (value: unknown): boolean => typeof value === "string" && value.toLowerCase() === normDid;
   const factory = input.factory !== undefined ? input.factory : typeof indexedDB === "undefined" ? null : indexedDB;
   const storage = input.storage !== undefined ? input.storage : globalThis.localStorage ?? null;
 
+  let uncheckedWork = false;
   const [voice, notes] = factory
     ? await Promise.all([
       readExistingVoiceNotes(factory,
-        [STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
+        [STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts],
+        () => { uncheckedWork = true; }),
       readExisting<unknown>(factory, RECORDING_NOTES_DB, [RECORDING_NOTES_STORE]),
     ])
     : [NO_ROWS, NO_ROWS];
 
   const ids = new Set<string>();
-  const ownedNotes = new Map<string, VoiceNoteRecording>();
+  const recordingIds: string[] = [];
+  const localWork = (id: string, owner: string | null | undefined) => {
+    if (owner && !sameAccountDid(owner)) return;
+    if (owner) ids.add(id);
+    // Don't infer ownership of unclaimed work or count it as an approved recording.
+    uncheckedWork = true;
+  };
   for (const session of (voice.get(STORES.sessions) ?? []) as { id: string; owner?: string | null }[]) {
-    if (sameAccountDid(session.owner)) ids.add(session.id);
+    localWork(session.id, session.owner);
   }
   for (const parked of (voice.get(STORES.quarantine) ?? []) as { id: string; session?: { owner?: string | null } }[]) {
-    if (sameAccountDid(parked.session?.owner)) ids.add(parked.id);
+    localWork(parked.id, parked.session?.owner);
   }
   for (const entry of (voice.get(STORES.outbox) ?? []) as OutboxEntry[]) {
-    if (!sameAccountDid(entry.did)) continue;
+    if (entry.state === "done") continue;
     const at = entry.entryId.indexOf(":");
-    ids.add(at < 0 ? entry.entryId : entry.entryId.slice(0, at));
+    localWork(at < 0 ? entry.entryId : entry.entryId.slice(0, at), entry.did);
   }
-  for (const note of (voice.get(STORES.notes) ?? []) as VoiceNoteRecording[]) {
-    if (!sameAccountDid(note.owner)) continue;
-    ownedNotes.set(note.id, note);
-    if (note.ledger?.audio.state !== "saved" || hasLocalWorkInProgress(note) || !hasVerifiedSpaceCopy(note)) {
+  const recordings = (voice.get(STORES.notes) ?? []) as VoiceNoteRecording[];
+  const notesById = new Map(recordings.map((note) => [note.id, note]));
+  for (const note of recordings) {
+    if (!sameAccountDid(note.owner)) {
+      if (!note.owner && !hasVerifiedSpaceCopy(note)) uncheckedWork = true;
+      continue;
+    }
+    const spaceCopy = hasVerifiedSpaceCopy(note);
+    if (!spaceCopy) {
+      recordingIds.push(note.id);
       ids.add(note.id);
+    } else if (note.ledger?.audio.state !== "saved" || hasLocalWorkInProgress(note)) {
+      localWork(note.id, note.owner);
     }
   }
   for (const row of (voice.get(STORES.transcripts) ?? []) as { id: string; transcript: LocalTranscript }[]) {
-    if (row.transcript.engine === "assemblyai" || !ownedNotes.has(row.id)) continue;
-    const sync = ownedNotes.get(row.id)?.ledger?.transcriptSync;
-    if (sync?.state !== "saved" || sync.rev < row.transcript.rev) ids.add(row.id);
+    if (row.transcript.engine === "assemblyai") continue;
+    const note = notesById.get(row.id);
+    if (note?.owner && !sameAccountDid(note.owner)) continue;
+    const sync = note?.ledger?.transcriptSync;
+    if (sync?.state !== "saved" || sync.rev < row.transcript.rev) localWork(row.id, note?.owner);
   }
 
-  const storedNotes = (notes.get(RECORDING_NOTES_STORE) ?? []).map((value) => {
+  // For sign-out, a malformed note is not evidence that there is no local work.
+  // Use the persisted key for ownership before interpreting either storage format.
+  const inspectNote = (key: string, raw: unknown, fromLocalStorage = false) => {
+    let id = key;
+    let owner: string | null | undefined;
+    if (key.startsWith("[")) {
+      const pair = parseJson(key);
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[1] !== "string" || !pair[1]
+        || (pair[0] !== null && (typeof pair[0] !== "string" || !pair[0].trim()))) {
+        uncheckedWork = true;
+        return;
+      }
+      [owner, id] = pair;
+    } else {
+      owner = notesById.get(key)?.owner;
+    }
+    if (owner && !sameAccountDid(owner)) return;
+    const value = fromLocalStorage ? parseJson(typeof raw === "string" ? raw : null) : raw;
+    const note = value as { recordingId?: unknown; md?: unknown; revision?: unknown; syncedRevision?: unknown; deleted?: unknown } | null;
+    if (!id || !note || typeof note !== "object" || note.recordingId !== id) {
+      uncheckedWork = true;
+      return;
+    }
+    if (note.deleted === true) return;
+    const { md, revision, syncedRevision } = note;
+    if ("deleted" in note || typeof md !== "string" || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0
+      || (syncedRevision !== undefined && (typeof syncedRevision !== "number" || !Number.isSafeInteger(syncedRevision)
+        || syncedRevision < 0 || syncedRevision > revision))) {
+      uncheckedWork = true;
+    } else if (md.trim() && syncedRevision !== revision) {
+      localWork(id, owner);
+    }
+  };
+  for (const value of notes.get(RECORDING_NOTES_STORE) ?? []) {
     const row = value && typeof value === "object" ? value as { storageId?: unknown; recordingId?: unknown } : {};
-    const key = typeof row.storageId === "string" ? row.storageId : typeof row.recordingId === "string" ? row.recordingId : "";
-    return { value, key };
-  });
-  const localNotes: { value: unknown; key: string }[] = [];
+    const key = "storageId" in row ? row.storageId : row.recordingId;
+    inspectNote(typeof key === "string" ? key : "", value);
+  }
   let uploads = 0;
   if (storage) {
     const uploadPrefix = `${UPLOAD_PENDING_STORAGE_KEY}:`;
@@ -293,19 +345,17 @@ export async function countAccountLocalVoiceRecordingsLegacy(input: {
       if (key.startsWith(uploadPrefix)) {
         if (sameAccountDid(key.slice(uploadPrefix.length)) && isUnsavedUpload(parseJson(storage.getItem(key)))) uploads++;
       } else if (key.startsWith(RECORDING_NOTE_LOCAL_PREFIX)) {
-        localNotes.push({ value: parseJson(storage.getItem(key)), key: key.slice(RECORDING_NOTE_LOCAL_PREFIX.length) });
+        inspectNote(key.slice(RECORDING_NOTE_LOCAL_PREFIX.length), storage.getItem(key), true);
       } else if (key.startsWith(jobsPrefix)) {
         if (sameAccountDid(key.slice(jobsPrefix.length))) {
-          for (const sourceId of privateJobsInFlight(parseJson(storage.getItem(key)))) ids.add(sourceId);
+          const raw = storage.getItem(key);
+          const jobs = parseJson(raw);
+          if (raw !== null && (!jobs || typeof jobs !== "object" || Array.isArray(jobs)
+            || Object.values(jobs).some((job) => typeof job?.attemptId !== "string"))) uncheckedWork = true;
+          for (const sourceId of privateJobsInFlight(jobs)) localWork(sourceId, input.did);
         }
       }
     }
   }
-  for (const { value, key } of [...storedNotes, ...localNotes]) {
-    const note = unsyncedStoredNote(value, key);
-    if (note && (sameAccountDid(note.owner) || ownedNotes.has(note.recordingId))) {
-      ids.add(note.recordingId);
-    }
-  }
-  return ids.size + uploads;
+  return { count: ids.size + uploads, ids: uploads === 0 ? [...ids] : undefined, recordingIds, uploads, uncheckedWork };
 }

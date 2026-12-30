@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { redactedErrorMessage } from "@tinyboilerplate/server/log-error";
 import type { Request, RequestHandler, Response } from "express";
 import {
   TIERS,
@@ -79,7 +80,7 @@ export function defaultModel(): string {
       value = raw;
     } else {
       console.warn(
-        `[chat] REDPILL_DEFAULT_MODEL="${raw}" is not an offered model; ` +
+        `[chat] REDPILL_DEFAULT_MODEL must be one of ${PICKER_MODELS.join(", ")}; ` +
           `falling back to ${DEFAULT_BASELINE_MODEL}.`,
       );
     }
@@ -97,7 +98,7 @@ if (!process.env.REDPILL_API_KEY) {
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function handleRouteError(res: Response, error: unknown, operation: string): void {
-  console.error(`[chat] failed to ${operation}:`, error);
+  console.error(`[chat] failed to ${operation}:`, redactedErrorMessage(error));
   res.status(500).json({ error: "internal_error", message: `Failed to ${operation}` });
 }
 
@@ -584,7 +585,10 @@ export function createChatRouter(options?: ChatRouterOptions) {
       } else {
         streamFailed = true;
         receiptFailed = error instanceof RedPillAttestationError;
-        console.error("[chat] stream error:", receiptFailed ? "receipt verification failed" : error);
+        console.error(
+          receiptFailed ? "[chat] stream error: receipt verification failed:" : "[chat] stream error:",
+          redactedErrorMessage(error),
+        );
       }
     } finally {
       // Every /api/chat failure is ours (TC-2601): the model's output never fails this stream.
@@ -645,12 +649,13 @@ export function createChatRouter(options?: ChatRouterOptions) {
       // The frontend tolerates missing rates (the multiplier badge only shows when
       // multiplier>1), so degraded entries render and are selectable.
       if (error instanceof CatalogFetchError) {
+        const { detail } = error;
         console.warn(
           "[chat] /models degraded to PICKER_MODELS (catalog unavailable):",
-          error.detail.kind,
-          error.detail.kind === "upstream_not_ok"
-            ? `${error.detail.statusCode}: ${error.detail.body}`
-            : (error.detail.cause ?? error),
+          detail.kind,
+          detail.kind === "upstream_not_ok"
+            ? `HTTP ${detail.statusCode}: ${redactedErrorMessage(detail.body, { maxLength: 160 })}`
+            : redactedErrorMessage(detail.cause ?? error),
         );
 
         // Tier gating is static and needs no catalog. If even resolveTier throws
@@ -661,11 +666,8 @@ export function createChatRouter(options?: ChatRouterOptions) {
         if (degradedGating) {
           try {
             degradedTier = (await resolveTier(req.user?.address ?? "")).tier;
-          } catch (tierError) {
-            console.warn(
-              "[chat] /models degraded: tier resolution also failed; allowing all:",
-              tierError,
-            );
+          } catch (error) {
+            console.warn("[chat] /models degraded: tier resolution also failed; allowing all:", redactedErrorMessage(error));
             degradedGating = false;
           }
         }

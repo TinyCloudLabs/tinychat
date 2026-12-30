@@ -1,5 +1,27 @@
 import { expect, test } from "bun:test";
-import { DeadlineExceededError, deadlineSignal, withDeadline } from "./abortTimeout";
+import { DeadlineExceededError, deadlineSignal, readUntilCancelled, withDeadline } from "./abortTimeout";
+
+test("a read that rejects after cancellation is handled", async () => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<never>();
+  const result = readUntilCancelled(controller.signal, async () => {
+    started.resolve();
+    await read.promise;
+  });
+  await started.promise;
+  const reason = new Error("cancelled");
+  controller.abort(reason);
+  await expect(result).rejects.toBe(reason);
+  read.reject(new Error("late read failure"));
+  // Rejection tracking runs at the event-loop boundary, not on the promise continuation.
+  await new Promise<void>(setImmediate);
+});
+
+test("a read failure before cancellation reaches the caller", async () => {
+  const reason = new Error("read failure");
+  await expect(readUntilCancelled(new AbortController().signal, () => Promise.reject(reason))).rejects.toBe(reason);
+});
 
 test("withDeadline resolves with the call's value and leaves its signal unaborted", async () => {
   let seen: AbortSignal | undefined;
