@@ -3,10 +3,10 @@
 
 import type { ActivityRecord, HistoryGrantUpdate, StagedHistory } from "./history";
 import type { BotAdmission } from "./bot-admission";
-import { type AppSource, type AsksSettings, type BotMessenger, type EraseSkip, type ErrorCode, ERROR_MESSAGES, type ListedMessage, MAX_TEXT, type TurnSink, type WebSettings } from "./bot";
+import { type AppSource, type AsksSettings, type BotMessenger, type BotSendOptions, type EraseSkip, type ErrorCode, ERROR_MESSAGES, type ListedMessage, MAX_TEXT, type TurnSink, type WebSettings } from "./bot";
 import { type OwnerDate, ownerDateFrom } from "./owner-date";
 import { INVALID_HOSTS, parseWebPolicy, type WebPolicy } from "./web-policy";
-import { type AnswerInput, type AnswerResult, type AskReply, type AskRequest, parseAnswerInput } from "./asks";
+import { type AnswerInput, type AnswerResult, type AskReply, type AskRequest, parseAnswerInput, parseCommentInput, parseSnoozeInput } from "./asks";
 import { type ActionReply, type ActionRequest, type ActionResult, type ApproveResult, parseApproveInput } from "./actions";
 import { parseAreas, type ReadArea, type ReadsSetting } from "./reads";
 import { isMeetingRevision } from "./sibling-meetings";
@@ -19,8 +19,10 @@ import { authorizedOwner, botNameFrom, isBotKey, MAIN_KEY, ownerAllowed } from "
 import type { DeleteSkip } from "./retention";
 import type { HostToolReply } from "./rpc";
 import { type Environment, NonceGuard, SIGNED_SCHEME, verifyCall } from "./signed-call";
+import { defaultRuntimeDescriptor, TCAP_CAPABILITIES_PATH, type TcapCardComment, type TcapRuntimeDescriptor, type TcapSnoozeBlockReason } from "./tcap/index";
 import type { SupervisorTelemetry } from "./telemetry";
 
+export { TCAP_CAPABILITIES_PATH };
 export const INTERNAL_TELEMETRY_PATH = "/v1/internal/telemetry";
 export const INTERNAL_SYSTEM_OWNER = "did:pkh:eip155:1:0x0000000000000000000000000000000000000000";
 
@@ -28,6 +30,8 @@ export const INTERNAL_SYSTEM_OWNER = "did:pkh:eip155:1:0x00000000000000000000000
 const BOT_PATH = /^\/v1\/bots\/([^/]+)(\/.*)?$/;
 const REQUEST_ID = /^[0-9a-f]{1,64}$/;
 const ANSWER_PATH = /^\/requests\/([0-9a-f]{1,64})\/answer$/;
+const COMMENT_PATH = /^\/requests\/([0-9a-f]{1,64})\/comment$/;
+const SNOOZE_PATH = /^\/requests\/([0-9a-f]{1,64})\/snooze$/;
 
 /** What a request does to a bot, which decides the states it is allowed in. */
 type Operation = "turn" | "read" | "history";
@@ -40,11 +44,13 @@ const ALLOWED: Record<Operation, readonly BotState[]> = {
 };
 
 const isFeedControl = (rest: string) => rest === "/feed-tasks" || rest === "/feed-tasks/v2" || rest === "/feed-posts";
+const isStateRoute = (rest: string) => rest === "/state" || rest.startsWith("/state/");
 
-function operationOf(rest: string, method: string, eventWatchesEnabled: boolean): Operation | undefined {
+function operationOf(rest: string, method: string, eventWatchesEnabled: boolean, stateEnabled: boolean): Operation | undefined {
   if (isFeedControl(rest)) return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
+  if (stateEnabled && isStateRoute(rest)) return method === "GET" || method === "POST" ? "history" : method === "PUT" ? "read" : undefined;
   if (rest.startsWith("/courier/") || (eventWatchesEnabled && rest.startsWith("/mcp-events/"))) return "read";
-  if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest)) return "read";
+  if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest) || COMMENT_PATH.test(rest) || SNOOZE_PATH.test(rest)) return "read";
   if (rest === "/messages/with-history") return method === "POST" ? "turn" : undefined;
   if (rest === "/messages") return method === "POST" ? "turn" : "read";
   if (rest === "/history" || rest === "/history/stage" || rest === "/history/permission" || rest === "/history/notice") return "history";
@@ -53,13 +59,33 @@ function operationOf(rest: string, method: string, eventWatchesEnabled: boolean)
   return undefined;
 }
 
+export type CommentResult =
+  | { ok: true; request: AskRequest | ActionRequest; comment: TcapCardComment }
+  | { ok: false; error: "not_pending" | "invalid" | "secret_blocked" | "limit_reached" };
+
+export type SnoozeResult =
+  | { ok: true; request: AskRequest }
+  | { ok: false; error: "not_pending" | "invalid" | "snooze_blocked"; reason?: TcapSnoozeBlockReason };
+
+export interface StateHandlerRequest {
+  readonly req: Request;
+  readonly url: URL;
+  readonly owner: string;
+  readonly key: string;
+  /** Path suffix after `/state`, e.g. `""`, `"/pending"`, `"/ack"`, `"/laws"`. */
+  readonly subpath: string;
+  readonly bot: BotApi;
+}
+
+export type StateHandler = (request: StateHandlerRequest) => Promise<Response> | Response;
+
 export interface BotApi {
   /**
    * `from` says who wrote the text; only the owner's own messages teach the bot which addresses it may read. An
    * `AppSource` is only ever this service's own composed reply. `date`, the owner's local date and time zone, is put on
    * the owner's own turns only.
    */
-  send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from?: "owner" | "bot" | AppSource, date?: OwnerDate, requireHistory?: boolean, meetingReadRevision?: number): Promise<void>;
+  send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from?: "owner" | "bot" | AppSource, date?: OwnerDate, requireHistory?: boolean, meetingReadRevision?: number, options?: BotSendOptions): Promise<void>;
   /** The name the owner sees, for the prompt's wording at the next sandbox start; never a source of trust. */
   setName?(botName: string): void;
   list(): Promise<ListedMessage[]>;
@@ -85,6 +111,10 @@ export interface BotApi {
   answerRequest?(id: string, input: AnswerInput): Promise<AnswerResult | ActionResult>;
   /** The owner's Send / Allow once on a proposal card. Execution runs after it returns; Main is told the outcome by an app message. */
   approveRequest?(id: string, binding: string, messenger?: BotMessenger): Promise<ApproveResult>;
+  /** Optional non-answering comment slot on pending cards (Slice 1C seam). */
+  commentRequest?(id: string, text: string): Promise<CommentResult>;
+  /** Optional timed snooze slot on eligible ask cards (Slice 1C seam). */
+  snoozeRequest?(id: string, until: string | null): Promise<SnoozeResult>;
   /** The message for Main that tells it what the owner decided; undefined unless decided and not yet delivered. */
   appReply?(requestId: string): AskReply | ActionReply | undefined;
   appReplyDelivered?(requestId: string): void;
@@ -129,6 +159,10 @@ export interface AppOptions {
   };
   /** Aggregate supervisor telemetry for `GET /v1/internal/telemetry`. Absent: route returns 404. */
   telemetry?: (serverStats: { sseSlowReaderDrops: number; invalidErrors: number }) => Promise<SupervisorTelemetry> | SupervisorTelemetry;
+  /** Explicit TCAP v1 runtime descriptor served at signed `GET /v1/tcap/capabilities`. */
+  runtimeDescriptor?: TcapRuntimeDescriptor;
+  /** Optional handler delegating signed `/v1/bots/:key/state*` routes (Slice 1B seam). */
+  stateHandler?: StateHandler;
 }
 
 const encoder = new TextEncoder();
@@ -306,6 +340,16 @@ async function erase(options: AppOptions, req: Request, url: URL, owner: string)
 export function createApp(options: AppOptions): (req: Request) => Promise<Response> {
   const environment = options.environment ?? "private";
   const acceptLegacy = options.acceptLegacyOwnerHeader ?? legacyOwnerHeaderAccepted(process.env);
+  const baseDescriptor = options.runtimeDescriptor ?? defaultRuntimeDescriptor(environment);
+  const runtimeDescriptor: TcapRuntimeDescriptor = {
+    ...baseDescriptor,
+    capabilities: {
+      ...baseDescriptor.capabilities,
+      sovereignState: baseDescriptor.capabilities.sovereignState || Boolean(options.stateHandler),
+      cardInvariants: true,
+      reportCards: baseDescriptor.capabilities.reportCards || (environment === "private" && Boolean(options.feedTasksControlSocket)),
+    },
+  };
   const nonces = new NonceGuard();
   let sseSlowReaderDrops = 0;
   let invalidErrors = 0;
@@ -339,6 +383,22 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       } catch {
         return new Response(null, { status: 503 });
       }
+    }
+    if (path === TCAP_CAPABILITIES_PATH) {
+      if (incoming.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
+      const authorization = incoming.headers.get("authorization");
+      if (!authorization?.startsWith(SIGNED_SCHEME)) return new Response(null, { status: 401 });
+      const body = new Uint8Array(await incoming.arrayBuffer().catch(() => new ArrayBuffer(0)));
+      if (body.byteLength > 0) return new Response(null, { status: 401 });
+      const claims = verifyCall(
+        authorization,
+        { method: "GET", path: path + url.search, body },
+        { secret: options.secret, direction: "to-service", environment, nonces },
+      );
+      if (!claims || claims.bot !== MAIN_KEY || (claims.owner !== INTERNAL_SYSTEM_OWNER && !ownerAllowed(claims.owner, options.accounts))) {
+        return new Response(null, { status: 401 });
+      }
+      return Response.json(runtimeDescriptor, { headers: { "cache-control": "no-store" } });
     }
     if (path === INTERNAL_TELEMETRY_PATH) {
       if (!options.telemetry) return new Response(null, { status: 404 });
@@ -393,8 +453,8 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       } catch { return new Response(null, { status: 503 }); }
       return new Response(null, { status: 405 });
     }
-    if ((rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || rest === "/new-chat" || ANSWER_PATH.test(rest)) && key !== MAIN_KEY) return new Response(null, { status: 404 });
-    const operation = operationOf(rest, req.method, Boolean(options.mcpEventsControlSocket));
+    if ((rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || rest === "/new-chat" || ANSWER_PATH.test(rest) || COMMENT_PATH.test(rest) || SNOOZE_PATH.test(rest)) && key !== MAIN_KEY) return new Response(null, { status: 404 });
+    const operation = operationOf(rest, req.method, Boolean(options.mcpEventsControlSocket), Boolean(options.stateHandler));
     if (!operation) return new Response(null, { status: 404 });
     // The state is read before a sibling is looked up, so a key nobody announced never creates anything.
     let state: BotState | undefined;
@@ -449,6 +509,11 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     const found = key === MAIN_KEY ? options.bots.forOwner(owner) : options.bots.forBot?.(owner, key);
     if (!found) return new Response(null, { status: 404 });
     const bot = found;
+    if (isStateRoute(rest)) {
+      if (!signed) return new Response(null, { status: 401 });
+      if (!options.stateHandler) return new Response(null, { status: 404 });
+      return await options.stateHandler({ req, url, owner, key, subpath: rest.slice("/state".length), bot });
+    }
     if (rest === "/new-chat") {
       if (!options.bots.newChat) return new Response(null, { status: 404 });
       try {
@@ -483,7 +548,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       }
       return new Response(null, { status: 405 });
     }
-    if (rest === "/asks" || rest === "/requests" || ANSWER_PATH.test(rest)) {
+    if (rest === "/asks" || rest === "/requests" || ANSWER_PATH.test(rest) || COMMENT_PATH.test(rest) || SNOOZE_PATH.test(rest)) {
       try {
         if (rest === "/asks" && req.method === "GET" && bot.asksSettings) return Response.json(await bot.asksSettings());
         if (rest === "/asks" && req.method === "PUT" && bot.setAsksEnabled) {
@@ -492,6 +557,33 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
           return Response.json(await bot.setAsksEnabled(input.enabled));
         }
         if (rest === "/requests" && req.method === "GET" && bot.requests) return Response.json({ requests: await bot.requests() });
+        if (COMMENT_PATH.test(rest)) {
+          if (!signed) return new Response(null, { status: 401 });
+          if (req.method !== "POST") return new Response(null, { status: bot.commentRequest ? 405 : 404 });
+          if (!bot.commentRequest) return new Response(null, { status: 404 });
+          const parsed = parseCommentInput(await req.json().catch(() => null));
+          if (!parsed) return Response.json({ error: "invalid" }, { status: 400 });
+          const requestId = COMMENT_PATH.exec(rest)![1]!;
+          const result = await bot.commentRequest(requestId, parsed.text);
+          if (result.ok) return Response.json({ request: result.request, comment: result.comment });
+          if (result.error === "secret_blocked") return Response.json({ error: "secret_blocked" }, { status: 400 });
+          if (result.error === "limit_reached") return Response.json({ error: "limit_reached" }, { status: 409 });
+          return result.error === "invalid" ? Response.json({ error: "invalid" }, { status: 400 }) : Response.json({ error: "not_pending" }, { status: 409 });
+        }
+        if (SNOOZE_PATH.test(rest)) {
+          if (!signed) return new Response(null, { status: 401 });
+          if (req.method !== "POST") return new Response(null, { status: bot.snoozeRequest ? 405 : 404 });
+          if (!bot.snoozeRequest) return new Response(null, { status: 404 });
+          const parsed = parseSnoozeInput(await req.json().catch(() => null));
+          if (!parsed) return Response.json({ error: "invalid" }, { status: 400 });
+          const requestId = SNOOZE_PATH.exec(rest)![1]!;
+          const result = await bot.snoozeRequest(requestId, parsed.until);
+          if (result.ok) return Response.json(result.request);
+          if (result.error === "snooze_blocked") {
+            return Response.json({ error: "snooze_blocked", ...(result.reason ? { reason: result.reason } : {}) }, { status: 400 });
+          }
+          return result.error === "invalid" ? Response.json({ error: "invalid" }, { status: 400 }) : Response.json({ error: "not_pending" }, { status: 409 });
+        }
         if (req.method === "POST" && bot.answerRequest && ANSWER_PATH.test(rest)) {
           const input: unknown = await req.json().catch(() => null);
           const requestId = ANSWER_PATH.exec(rest)![1]!;
@@ -508,6 +600,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
           if (!decision) return Response.json({ error: "invalid" }, { status: 400 });
           const result = await bot.answerRequest(requestId, decision);
           if (result.ok) return Response.json(result.request);
+          if (result.error === "terms_changed") return Response.json({ error: "terms_changed" }, { status: 409 });
           // One answer for a request that is gone, decided, expired or never existed: no way to tell which.
           return result.error === "invalid" ? Response.json({ error: "invalid" }, { status: 400 }) : Response.json({ error: "not_pending" }, { status: 409 });
         }

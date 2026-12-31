@@ -4,6 +4,7 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
+import { ensureBotStateGrant } from "./botStateGrant";
 import { BOT_HISTORY_KEY_MAX_MS } from "./botHistoryKey";
 import { authorizeBotHistory, botHistoryOwnerPermissions } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
@@ -294,7 +295,7 @@ function HomeRequests({ asks, openChat, main }: { asks: Asks; openChat: () => vo
     const timer = setTimeout(() => setReceipt(undefined), 6_000);
     return () => clearTimeout(timer);
   }, [receipt, text]);
-  if (!(text || asks.pending.length || asks.stopped || asks.secrets.length)) return null;
+  if (!(text || asks.pending.length || asks.stopped || asks.secrets.length || (asks.snoozed?.length ?? 0))) return null;
   const count = asks.pending.length + asks.secrets.filter(request => request.state === "pending").length;
   return (
     <PersonalRequests count={count}>
@@ -435,6 +436,15 @@ export function HomeAskBox({
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
   useEffect(() => { if (working) markBoot("tc:ask_box"); }, [working]);
+  // Silently renew Main's sovereign state UCAN grant in both unified (MainAskHandoff) and classic (MainAsk) views.
+  useEffect(() => {
+    if (!tcw || !working) return;
+    const stop = startVisiblePoll({
+      intervalMs: 30_000,
+      task: () => ensureBotStateGrant(tcw).catch(() => {}),
+    });
+    return () => stop();
+  }, [tcw, working]);
   if (working === null) return loading;
   if (!working) return erasing ? <p role="status" className="text-sm text-muted-foreground">{botsErrorText("account_erasing")}</p> : null;
   if (inRouter && account !== null && savedView !== "classic") {

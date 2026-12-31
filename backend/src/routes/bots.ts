@@ -7,6 +7,10 @@ import { botsConnectFetch, validateBotsConnectHost } from "../bots-transport";
 import { type Environment, signedCallHeader } from "../bots-signed-call";
 import { Router } from "express";
 import { feedPostCommand, feedPostsView, feedTaskAcceptV2, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
+import {
+  isSha256Hex, isTcapCardComment, TCAP_MAX_CARD_COMMENT_CHARS, TCAP_MAX_CARD_COMMENTS,
+  type TcapCardComment, type TcapSnoozeBlockReason,
+} from "@tinyboilerplate/core/tcap";
 import type { Request, RequestHandler, Response } from "express";
 import { botCaps, CAP_MODE, type CapMode, type PlanName } from "../bot-caps";
 import { isBotActivityRecord } from "../bot-history.js";
@@ -26,6 +30,8 @@ export interface BotsConfig {
   onTurnFinished?: () => void;
   /** Recover an enrolled sibling's existing grant after the supervisor restarts before the first turn. */
   restoreHistory?: (address: string, key: string) => Promise<boolean>;
+  /** Hydrate per-bot sovereign state into an empty supervisor disk before the first turn (Slice 1B seam). */
+  hydrateState?: (address: string, key: string) => Promise<boolean>;
   /** Current owner-scoped admission for an outgoing turn, supplied by the registry. */
   listForTurn?: (ownerDid: string, sourceKey: string) => Promise<string[]>;
   /** The name the owner sees for the bot a turn goes to, supplied by the registry; it only words the bot's prompt. */
@@ -204,23 +210,65 @@ function asksSettingsBody(body: unknown): { enabled: boolean } | null {
   return isPlainObject(body) && Object.keys(body).length === 1 && typeof body.enabled === "boolean" ? { enabled: body.enabled } : null;
 }
 
-type AskAnswerBody = { decision: "decline" | "stop" | "retry" } | { decision: "answer"; answer: string } | { decision: "answer"; choice: number } | { decision: "approve"; binding: string };
+type AskAnswerBody =
+  | { decision: "decline"; termsOf?: string }
+  | { decision: "stop" | "retry" }
+  | { decision: "answer"; answer: string; termsOf?: string }
+  | { decision: "answer"; choice: number; termsOf?: string }
+  | { decision: "approve"; binding: string };
 
 const ACTION_BINDING = /^[0-9a-f]{64}$/;
+const SNOOZE_BLOCK_REASONS: readonly TcapSnoozeBlockReason[] = [
+  "secret_request", "secret_call", "permission_action", "explicit_deadline", "imminent_deadline", "invalid_until",
+];
+
+function isSnoozeBlockReason(value: unknown): value is TcapSnoozeBlockReason {
+  return typeof value === "string" && SNOOZE_BLOCK_REASONS.some(reason => reason === value);
+}
+
+/** `{ text }` and nothing else, bounded before reaching the bots service. */
+function askCommentBody(body: unknown): { text: string } | null {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1) return null;
+  return typeof body.text === "string" && body.text.length >= 1 && body.text.length <= TCAP_MAX_CARD_COMMENT_CHARS * 2
+    ? { text: body.text }
+    : null;
+}
+
+/** `{ until: "<ISO 8601>" | null }` and nothing else. */
+function askSnoozeBody(body: unknown): { until: string | null } | null {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1) return null;
+  if (body.until === null) return { until: null };
+  return shortText(body.until, 40) && Number.isFinite(Date.parse(body.until)) ? { until: body.until } : null;
+}
+
+function toCardComments(value: unknown): TcapCardComment[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > TCAP_MAX_CARD_COMMENTS) return null;
+  const comments: TcapCardComment[] = [];
+  for (const entry of value) {
+    if (!isTcapCardComment(entry)) return null;
+    comments.push({ id: entry.id, author: entry.author, text: entry.text, at: entry.at });
+  }
+  return comments;
+}
 
 /**
  * A decline, stop (an approved secret request) or retry (a failed one), an answer given as text (1 to 280 characters)
- * or as the index of one of the choices, or the owner's Send on a proposal card naming the binding the card showed;
- * nothing else is taken. The service checks which fits the request.
+ * or as the index of one of the choices (with optional TCAP `termsOf` digest), or the owner's Send on a proposal card
+ * naming the binding the card showed; nothing else is taken. The service checks which fits the request.
  */
 function askAnswerBody(body: unknown): AskAnswerBody | null {
   if (!isPlainObject(body)) return null;
   const keys = Object.keys(body);
-  if (body.decision === "decline" || body.decision === "stop" || body.decision === "retry") return keys.length === 1 ? { decision: body.decision } : null;
+  if (body.decision === "stop" || body.decision === "retry") return keys.length === 1 ? { decision: body.decision } : null;
   if (body.decision === "approve") return keys.length === 2 && typeof body.binding === "string" && ACTION_BINDING.test(body.binding) ? { decision: "approve", binding: body.binding } : null;
-  if (body.decision !== "answer" || keys.length !== 2) return null;
-  if (typeof body.answer === "string") return body.answer.length >= 1 && body.answer.length <= MAX_ASK_ANSWER * 2 ? { decision: "answer", answer: body.answer } : null;
-  return typeof body.choice === "number" && Number.isInteger(body.choice) && body.choice >= 0 && body.choice < MAX_ASK_CHOICES ? { decision: "answer", choice: body.choice } : null;
+  const hasTerms = Object.hasOwn(body, "termsOf");
+  if (hasTerms && !isSha256Hex(body.termsOf)) return null;
+  const terms = hasTerms ? { termsOf: body.termsOf as string } : {};
+  if (body.decision === "decline") return keys.length === (hasTerms ? 2 : 1) ? { decision: "decline", ...terms } : null;
+  if (body.decision !== "answer" || keys.length !== (hasTerms ? 3 : 2)) return null;
+  if (typeof body.answer === "string") return body.answer.length >= 1 && body.answer.length <= MAX_ASK_ANSWER * 2 ? { decision: "answer", answer: body.answer, ...terms } : null;
+  return typeof body.choice === "number" && Number.isInteger(body.choice) && body.choice >= 0 && body.choice < MAX_ASK_CHOICES ? { decision: "answer", choice: body.choice, ...terms } : null;
 }
 
 function toAsksSettings(payload: unknown): { enabled: boolean } | null {
@@ -237,6 +285,9 @@ interface QuestionRequestView {
   resolvedAt?: string;
   question?: string;
   choices?: string[];
+  termsOf?: string;
+  snoozedUntil?: string;
+  comments?: TcapCardComment[];
   answer?: string;
   undelivered?: true;
 }
@@ -256,6 +307,7 @@ interface SecretRequestView {
   why?: string;
   approveUrl?: string;
   until?: string;
+  comments?: TcapCardComment[];
   undelivered?: true;
 }
 
@@ -286,14 +338,17 @@ function toSecretRequest(value: Record<string, unknown>, common: Omit<SecretRequ
 /** Rebuilds one request from the contract fields; null when the service's answer does not have the contract's shape. */
 function toAskRequest(value: unknown): AskRequestView | null {
   if (!isPlainObject(value)) return null;
-  const { id, kind, state, askedAt, expiresAt, outside, resolvedAt, question, choices, answer, undelivered } = value;
+  const { id, kind, state, askedAt, expiresAt, outside, resolvedAt, question, choices, termsOf, snoozedUntil, comments: rawComments, answer, undelivered } = value;
   if (typeof id !== "string" || !ASK_REQUEST_ID.test(id)) return null;
   if (!shortText(askedAt, 40) || !shortText(expiresAt, 40) || typeof outside !== "boolean") return null;
   if (resolvedAt !== undefined && !shortText(resolvedAt, 40)) return null;
   if (undelivered !== undefined && undelivered !== true) return null;
+  const comments = toCardComments(rawComments);
+  if (comments === null) return null;
   const common = {
     id, askedAt, expiresAt, outside,
     ...(resolvedAt !== undefined ? { resolvedAt } : {}),
+    ...(comments?.length ? { comments } : {}),
     ...(undelivered ? { undelivered: true as const } : {}),
   };
   if (kind === "secret") return toSecretRequest(value, common);
@@ -301,11 +356,16 @@ function toAskRequest(value: unknown): AskRequestView | null {
   if (question !== undefined && !shortText(question, MAX_ASK_ANSWER * 2)) return null;
   if (answer !== undefined && !shortText(answer, MAX_ASK_ANSWER * 2)) return null;
   if (choices !== undefined && (!Array.isArray(choices) || choices.length > MAX_ASK_CHOICES || !choices.every(choice => shortText(choice, 120)))) return null;
+  if (termsOf !== undefined && !isSha256Hex(termsOf)) return null;
+  if (snoozedUntil !== undefined && (!shortText(snoozedUntil, 40) || !Number.isFinite(Date.parse(snoozedUntil)))) return null;
   return {
     id, kind: "ask", state: state as AskState, askedAt, expiresAt, outside,
     ...(resolvedAt !== undefined ? { resolvedAt } : {}),
     ...(question !== undefined ? { question } : {}),
     ...(choices !== undefined ? { choices: [...(choices as string[])] } : {}),
+    ...(termsOf !== undefined ? { termsOf } : {}),
+    ...(snoozedUntil !== undefined ? { snoozedUntil } : {}),
+    ...(comments?.length ? { comments } : {}),
     ...(answer !== undefined ? { answer } : {}),
     ...(undelivered ? { undelivered: true as const } : {}),
   };
@@ -341,17 +401,20 @@ interface ActionRequestView {
   secretOk?: boolean;
   binding?: string;
   outcomes?: { key: string; delivered: boolean }[];
+  comments?: TcapCardComment[];
   undelivered?: true;
 }
 
 /** Rebuilds one proposal from the contract fields, with recipients' names from `names`; null when the shape is wrong. */
 function toActionRequest(value: Record<string, unknown>, names: ReadonlyMap<string, string>): ActionRequestView | null {
-  const { id, action, state, askedAt, expiresAt, outside, resolvedAt, targets, text, binding, outcomes, undelivered, secretCall, secretOk } = value;
+  const { id, action, state, askedAt, expiresAt, outside, resolvedAt, targets, text, binding, outcomes, comments: rawComments, undelivered, secretCall, secretOk } = value;
   if (typeof id !== "string" || !ASK_REQUEST_ID.test(id) || (action !== "message_bots" && action !== "secret_call") || !ACTION_STATES.some(known => known === state)) return null;
   if (!shortText(askedAt, 40) || !shortText(expiresAt, 40) || typeof outside !== "boolean") return null;
   if (resolvedAt !== undefined && !shortText(resolvedAt, 40)) return null;
   if (binding !== undefined && (typeof binding !== "string" || !ACTION_BINDING.test(binding))) return null;
   if (undelivered !== undefined && undelivered !== true) return null;
+  const comments = toCardComments(rawComments);
+  if (comments === null) return null;
   if (action === "secret_call") {
     if (!isPlainObject(secretCall)) return null;
     const { secretName, method, host, path, bodyPreview } = secretCall;
@@ -374,6 +437,7 @@ function toActionRequest(value: Record<string, unknown>, names: ReadonlyMap<stri
       },
       ...(typeof secretOk === "boolean" ? { secretOk } : {}),
       ...(binding !== undefined ? { binding } : {}),
+      ...(comments?.length ? { comments } : {}),
       ...(undelivered ? { undelivered: true as const } : {}),
     };
   }
@@ -388,6 +452,7 @@ function toActionRequest(value: Record<string, unknown>, names: ReadonlyMap<stri
     ...(text !== undefined ? { text } : {}),
     ...(binding !== undefined ? { binding } : {}),
     ...(outcomes !== undefined ? { outcomes: (outcomes as { key: string; delivered: boolean }[]).map(({ key, delivered }) => ({ key, delivered })) } : {}),
+    ...(comments?.length ? { comments } : {}),
     ...(undelivered ? { undelivered: true as const } : {}),
   };
 }
@@ -716,14 +781,22 @@ export function createBotsRouter(opts: {
   const sendAsks = async (res: Response, upstream: Promise<globalThis.Response>, rebuild: (payload: unknown) => unknown | Promise<unknown>, decided = false): Promise<void> => {
     try {
       const response = await upstream;
-      // Older supervisors can still refuse an approved Send as held; keep that rolling-upgrade response readable.
-      const held = decided && response.status === 409 && (await response.clone().json().catch(() => null) as { error?: unknown } | null)?.error === "held";
-      const refused = response.status === 404 ? { status: 404, error: "not_found" } : held ? { status: 409, error: "held" }
-        : decided && response.status === 409 ? { status: 409, error: "not_pending" }
-        : response.status === 400 ? { status: 400, error: "invalid" } : undefined;
+      const upstreamBody = (decided && (response.status === 409 || response.status === 400))
+        ? (await response.clone().json().catch(() => null) as { error?: unknown; reason?: unknown } | null)
+        : null;
+      const conflictError = decided && response.status === 409 ? upstreamBody?.error : undefined;
+      const badError = decided && response.status === 400 ? upstreamBody?.error : undefined;
+      const refused = response.status === 404 ? { status: 404, body: { error: "not_found" } }
+        : conflictError === "terms_changed" ? { status: 409, body: { error: "terms_changed" } }
+        : conflictError === "held" ? { status: 409, body: { error: "held" } }
+        : conflictError === "limit_reached" ? { status: 409, body: { error: "limit_reached" } }
+        : decided && response.status === 409 ? { status: 409, body: { error: "not_pending" } }
+        : badError === "snooze_blocked" ? { status: 400, body: { error: "snooze_blocked", ...(isSnoozeBlockReason(upstreamBody?.reason) ? { reason: upstreamBody.reason } : {}) } }
+        : badError === "secret_blocked" ? { status: 400, body: { error: "secret_blocked" } }
+        : response.status === 400 ? { status: 400, body: { error: "invalid" } } : undefined;
       if (refused) {
         await response.body?.cancel();
-        res.status(refused.status).json({ error: refused.error });
+        res.status(refused.status).json(refused.body);
         return;
       }
       if (!response.ok) throw new Error("upstream");
@@ -782,6 +855,42 @@ export function createBotsRouter(opts: {
       }
     }
     await sendAsks(res, callAsks(address, { method: "POST", path: `/requests/${id}/answer`, body: JSON.stringify(sent) }), async payload => toRequest(payload, await botNames(address)), true);
+  });
+
+  router.post("/main/requests/:id/comment", async (req, res) => {
+    const address = gate(req, res);
+    if (!address) return;
+    const id = req.params.id;
+    if (!ASK_REQUEST_ID.test(id)) { res.status(404).json({ error: "not_found" }); return; }
+    const body = askCommentBody(req.body);
+    if (!body) { res.status(400).json({ error: "invalid" }); return; }
+    await sendAsks(
+      res,
+      callAsks(address, { method: "POST", path: `/requests/${id}/comment`, body: JSON.stringify(body) }),
+      async payload => {
+        if (!isPlainObject(payload) || !isTcapCardComment(payload.comment)) return null;
+        const request = toRequest(payload.request, await botNames(address));
+        if (!request) return null;
+        const { id: commentId, author, text, at } = payload.comment;
+        return { request, comment: { id: commentId, author, text, at } };
+      },
+      true,
+    );
+  });
+
+  router.post("/main/requests/:id/snooze", async (req, res) => {
+    const address = gate(req, res);
+    if (!address) return;
+    const id = req.params.id;
+    if (!ASK_REQUEST_ID.test(id)) { res.status(404).json({ error: "not_found" }); return; }
+    const body = askSnoozeBody(req.body);
+    if (!body) { res.status(400).json({ error: "invalid" }); return; }
+    await sendAsks(
+      res,
+      callAsks(address, { method: "POST", path: `/requests/${id}/snooze`, body: JSON.stringify(body) }),
+      async payload => toRequest(payload, await botNames(address)),
+      true,
+    );
   });
 
   // The owner's "Start a new chat" with Main: the service clears the conversation and its pending questions, and keeps
@@ -947,6 +1056,24 @@ export function createBotsRouter(opts: {
       let upstream = await dispatch();
       // A 428 means the supervisor has not started the turn. Never retry a timeout, interrupted
       // stream or other ambiguous response. Sign the retry afresh, with the original owner and key.
+      if (upstream.status === 428 && config!.hydrateState) {
+        const precheck = await upstream.clone().json().catch(() => null) as { error?: unknown } | null;
+        if (precheck?.error === "state_hydration_required") {
+          await upstream.body?.cancel();
+          controller.signal.throwIfAborted();
+          const hydrated = await config!.hydrateState(address, key);
+          controller.signal.throwIfAborted();
+          if (!hydrated) throw new Error("upstream");
+          upstream = await dispatch();
+          if (upstream.status === 428) {
+            const retryCheck = await upstream.clone().json().catch(() => null) as { error?: unknown } | null;
+            if (retryCheck?.error === "state_hydration_required") {
+              await upstream.body?.cancel();
+              throw new Error("upstream");
+            }
+          }
+        }
+      }
       if (requireHistory && upstream.status === 428) {
         await upstream.body?.cancel();
         controller.signal.throwIfAborted();

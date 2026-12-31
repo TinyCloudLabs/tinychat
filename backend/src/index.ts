@@ -25,6 +25,8 @@ import { createAuthRouter } from "./routes/auth.js";
 import { mcpChatFromEnv } from "./mcp-meetings/config.js";
 import { BotHistory } from "./bot-history.js";
 import { createBotHistoryRouter, createSiblingHistoryRouter, restoreHistoryPermission, startBotHistoryDrain } from "./routes/bot-history.js";
+import { BotStateStore } from "./bot-state.js";
+import { createBotStateRouter, createSiblingStateRouter, hydrateBotState, startBotStateSync } from "./routes/bot-state.js";
 import { BotsCallGate, botsFromEnv, createBotsRouter, eraseMainBotData, removeBotFromService } from "./routes/bots.js";
 import { createBotsCourierRouter } from "./routes/bots-courier.js";
 import { createBotsTelemetryRouter } from "./routes/bots-telemetry.js";
@@ -1056,12 +1058,30 @@ async function main() {
     process.once("SIGTERM", historyDrain.stop);
     process.once("SIGINT", historyDrain.stop);
   }
+  const stateEnabled = !!(botsConfig && botsRegistry && process.env.BOTS_SOVEREIGN_STATE_ENABLED !== "false");
+  const botState = stateEnabled
+    ? new BotStateStore(node, backendPrivateKey as `0x${string}`, TINYCLOUD_HOST, { storageLane: backendStorageLane })
+    : undefined;
+  if (botsConfig && botState && botsRegistry) {
+    app.use("/api/bots/state", createBotStateRouter(botState, botsConfig, authMiddleware));
+    // Before /api/bots, so sibling and main sovereign state routes match before generic bot proxies.
+    app.use("/api/bots/:key/state", createSiblingStateRouter(botState, botsConfig, authMiddleware, botsRegistry));
+    botsConfig.hydrateState = (address, key) => hydrateBotState(botState, botsConfig, address, key);
+    const stateSync = startBotStateSync(botState, botsConfig, botsRegistry);
+    const prevOnTurnFinished = botsConfig.onTurnFinished;
+    botsConfig.onTurnFinished = () => { prevOnTurnFinished?.(); void stateSync.sync(); };
+    process.once("SIGTERM", stateSync.stop);
+    process.once("SIGINT", stateSync.stop);
+  }
   // A deletion is carried out when it is recorded, and on a pass for whatever is still outstanding, as after a restart.
   const botDeletions = botsConfig && botsRegistry && botHistory ? new BotDeletions({
     registry: botsRegistry,
     removeFromService: (address, key, seq) => removeBotFromService(botsConfig, address, key, seq),
     storedGrantCid: (address, key) => botHistory.storedGrantCid(address, key),
-    forgetGrant: (address, key) => botHistory.forget(address, key),
+    forgetGrant: async (address, key) => {
+      await botHistory.forget(address, key);
+      await botState?.forget(address, key);
+    },
     revoke: cid => botHistory.revoke(cid),
     gate: botsConfig.callGate,
   }) : undefined;
@@ -1266,6 +1286,7 @@ async function main() {
     control: connectorWebhooks?.control,
     removeGrants: [
       address => delegationStore.remove(address),
+      ...(botState ? [(address: string) => botState.forgetOwner(address)] : []),
       ...(firefliesImport ? [(address: string) => firefliesImport.grantStore.remove(address)] : []),
       ...(exoCapabilitiesEnabled(process.env) ? [(address: string) => exoGrantTracked.remove(address)] : []),
     ],

@@ -20,6 +20,11 @@
       "bun": "./src/html-sanitizer.ts",
       "types": "./dist/html-sanitizer.d.ts",
       "import": "./dist/html-sanitizer.js"
+    },
+    "./tcap": {
+      "bun": "./src/tcap/index.ts",
+      "types": "./dist/tcap/index.d.ts",
+      "import": "./dist/tcap/index.js"
     }
   },
   "scripts": {

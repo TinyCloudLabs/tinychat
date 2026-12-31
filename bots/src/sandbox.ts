@@ -16,6 +16,7 @@ import { type BotLayout, botRole } from "./layout";
 import { BOT_START, type OciSpec, SANDBOX_SESSION_DIR, sandboxSpec } from "./oci";
 import { MAIN_BOT_NAME } from "./owner";
 import { RpcChannel } from "./rpc";
+import type { SovereignStateStore } from "./sovereign-state";
 import { COPY_FAILURES, type CopyFailure, hasSnapshot, STATE_INODES_PER_MB } from "./state";
 import { readWebPolicy } from "./web-policy";
 import { syncAsks } from "./asks";
@@ -314,6 +315,7 @@ export function parseMountinfo(info: string): string[] {
 
 export class RunscHost implements SandboxLauncher {
   readonly #cfg: SupervisorConfig;
+  readonly #sovereign: SovereignStateStore | undefined;
   #baseSpec: OciSpec | undefined;
   /** Bots whose last sandbox was not confirmed gone, and whether their tmpfs holds restored state to save. */
   readonly #leftovers = new Map<string, boolean>();
@@ -325,8 +327,9 @@ export class RunscHost implements SandboxLauncher {
   #teardownUnconfirmed = 0;
   readonly #stateCopyMs = new RollingLatency();
 
-  constructor(cfg: SupervisorConfig) {
+  constructor(cfg: SupervisorConfig, sovereign?: SovereignStateStore) {
     this.#cfg = cfg;
+    this.#sovereign = sovereign;
   }
 
   telemetrySnapshot(): {
@@ -577,6 +580,11 @@ export class RunscHost implements SandboxLauncher {
     }
     const failure = await this.#copy("restore", layout.stateSnapshot, layout.stateMount, layout.botId);
     if (failure) throw new Error(`state restore failed: ${failure}`);
+    try {
+      this.#sovereign?.hydrateToSandboxDir(layout, layout.stateMount);
+    } catch {
+      log("sovereign_hydrate_dir_failed", layout.botId);
+    }
   }
 
   /** Ends the bot's sandbox (see endSandbox) and remembers an unconfirmed end for its next start. */
@@ -605,6 +613,8 @@ export class RunscHost implements SandboxLauncher {
             if (failure) {
               this.#snapshotFailed++;
               log("snapshot_failed", layout.botId, { when: "stop", cause: failure });
+            } else {
+              try { this.#sovereign?.harvestFromSandboxDir(layout, layout.stateSnapshot); } catch { /* logged by store */ }
             }
           }),
         unmount: async () => {

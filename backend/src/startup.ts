@@ -48,6 +48,9 @@ export const TINYCHAT_BACKEND_MANIFEST: Manifest = {
     backendKv("calendar-autojoin/v1/", ["get", "put", "del", "list"]),
     // Bot-history grants.
     backendKv("bot-history/grants/", ["get", "put", "del", "list"]),
+    // Bot sovereign-state grants and fail-closed revocation markers.
+    backendKv("bot-state/grants/", ["get", "put", "del", "list"]),
+    backendKv("bot-state/revoked/", ["get", "put", "del", "list"]),
     // Which bots each owner has (bots-registry).
     backendKv("bots/registry/", ["get", "put", "del", "list"]),
     // TrustBot's read grants, sealed (trustbot-reads/grants.ts).

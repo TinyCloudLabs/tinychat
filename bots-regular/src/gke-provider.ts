@@ -8,6 +8,7 @@ import type { ExecResult, SandboxProvider } from "./provider";
 /** Where the bridge lives in the sandbox image (Dockerfile target `sandbox`). */
 export const BRIDGE_SCRIPT = "/opt/bridge/bridge.ts";
 export const ARM_COMMAND = "bun /opt/bridge/arm.ts";
+export const STATE_SYNC_COMMAND = "bun /opt/bridge/state-sync.ts";
 
 export interface GkeProviderOptions {
   /** The Kubernetes API: https://kubernetes.default.svc inside the cluster, the cluster's DNS endpoint outside. */

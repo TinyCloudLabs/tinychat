@@ -1,6 +1,7 @@
 import { EXO_SYNC_GRANT_KIND, TRANSCRIPT_WRITER_GRANT_KIND } from "@tinyboilerplate/server";
 import { ACCOUNT_DELETION_FEED_KEY_PREFIX } from "./services/account-deletion-feed.js";
 import { BOT_HISTORY_GRANT_KEY_PREFIX } from "./bot-history.js";
+import { BOT_STATE_GRANT_KEY_PREFIX, BOT_STATE_REVOKED_KEY_PREFIX } from "./bot-state.js";
 import { BOTS_REGISTRY_KEY_PREFIX } from "./bots-registry.js";
 import { TRUSTBOT_READ_GRANT_KEY_PREFIX, TRUSTBOT_TELEGRAM_READ_GRANT_KEY_PREFIX } from "./trustbot-reads/grants.js";
 import { TRUSTBOT_READ_AUDIT_KEY_PREFIX } from "./trustbot-reads/audit.js";
@@ -52,6 +53,8 @@ export const BACKEND_KV_ROOTS: readonly string[] = [
   HOSTED_IDENTITY_KEY,
   CALENDAR_AUTOJOIN_KEY_PREFIX,
   BOT_HISTORY_GRANT_KEY_PREFIX,
+  BOT_STATE_GRANT_KEY_PREFIX,
+  BOT_STATE_REVOKED_KEY_PREFIX,
   BOTS_REGISTRY_KEY_PREFIX,
   TRUSTBOT_READ_GRANT_KEY_PREFIX,
   TRUSTBOT_TELEGRAM_READ_GRANT_KEY_PREFIX,

@@ -10,6 +10,13 @@ import { SANDBOX_SESSION_DIR } from "../../bots/src/oci";
 import { configYml } from "../../bots/src/sandbox";
 import { RpcChannel } from "../../bots/src/rpc";
 import { MAIN_BOT_NAME } from "../../bots/src/owner";
+import { isRecord } from "../../bots/src/guards";
+import {
+  BOT_WRITABLE_STATE_FILES,
+  type SovereignContentFile,
+  type SovereignStateStore,
+} from "../../bots/src/sovereign-state";
+import { sha256Hex } from "../../bots/src/tcap/index";
 import { type BridgeConnection, connectBridge } from "./bridge-client";
 import type { GatewayControl } from "./gateway-front";
 import { sandboxIdFor, type SandboxProvider } from "./provider";
@@ -26,6 +33,26 @@ export interface LauncherOptions {
   touchMs: number;
   /** Waking or creating a sandbox, arming its bridge and OMP's ready, together. */
   startTimeoutMs: number;
+  /** Optional sovereign state sync command executed inside the sandbox (hydrate on acquire, harvest on snapshot/sleep). */
+  stateSyncCommand?: string;
+  /** Optional host-side authoritative sovereign state store paired with `stateSyncCommand`. */
+  sovereignState?: SovereignStateStore;
+}
+
+const HARVEST_PREFIX = "__TCAP_STATE_HARVEST__:";
+const ENV_CHUNK_CHARS = 48 * 1024;
+const MAX_HARVEST_OUTPUT_BYTES = 1024 * 1024;
+
+function chunkBase64Env(payload: string): Record<string, string> {
+  const b64 = Buffer.from(payload, "utf8").toString("base64");
+  const env: Record<string, string> = {};
+  let chunks = 0;
+  for (let offset = 0; offset < b64.length; offset += ENV_CHUNK_CHARS) {
+    env[`BOT_STATE_CHUNK_${chunks}`] = b64.slice(offset, offset + ENV_CHUNK_CHARS);
+    chunks++;
+  }
+  env.BOT_STATE_CHUNKS = String(chunks);
+  return env;
 }
 
 function log(event: string, botId: string, extra: Record<string, unknown> = {}): void {
@@ -78,11 +105,17 @@ export class RegularLauncher implements SandboxLauncher {
     let connection: BridgeConnection | undefined;
     let touches: Timer | undefined;
     let teardown: Promise<void> | undefined;
+    let acquired = false;
+    const harvest = async () => {
+      if (!acquired) return;
+      await this.#harvestSandbox(id, layout);
+    };
     const destroy = () =>
       (teardown ??= (async () => {
         clearInterval(touches);
         connection?.close();
         await Promise.race([connection?.closed, Bun.sleep(5000)]);
+        await harvest().catch(() => {});
         await this.#provider.sleep(id).then(
           () => log("asleep", layout.botId),
           error => log("sleep_failed", layout.botId, { error: error instanceof Error ? error.message.slice(0, 300) : "unknown" }),
@@ -92,7 +125,10 @@ export class RegularLauncher implements SandboxLauncher {
     try {
       await this.#gateway.register(layout.botId, gatewayToken, layout.ownerId);
       await this.#provider.acquire(id, AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+      acquired = true;
       writeFileSync(layout.stateSnapshot, id, { mode: 0o600 });
+      // Hydrate validated sovereign state before arming OMP so files exist in /root/bot/sovereign/ at boot.
+      await this.#hydrateSandbox(id, layout);
       const armed = await this.#provider.exec(id, this.#options.armCommand, {
         BOT_BRIDGE_TOKEN: bridgeToken,
         BOT_TOKEN: gatewayToken,
@@ -122,13 +158,71 @@ export class RegularLauncher implements SandboxLauncher {
         onFrame: listener => rpc.onFrame(listener),
         exited,
         refreshEgress: () => this.#gateway.register(layout.botId, gatewayToken, layout.ownerId),
-        // The host saves the files when the sandbox sleeps.
-        snapshot: async () => {},
+        // Harvest validated sovereign state on settled turns; the sandbox host persists full files on sleep.
+        snapshot: async () => { await harvest().catch(() => {}); },
         stop: destroy,
       };
     } catch (error) {
       await destroy();
       throw error;
     }
+  }
+
+  async #hydrateSandbox(id: string, layout: BotLayout): Promise<void> {
+    const command = this.#options.stateSyncCommand;
+    const store = this.#options.sovereignState;
+    if (!command || !store) return;
+    const authoritative = store.readAuthoritativeFiles(layout);
+    const files: Partial<Record<SovereignContentFile, string | null>> = { ...authoritative };
+    // Ensure a missing owner laws.md cannot be spoofed by a stale sandbox file.
+    if (files["laws.md"] === undefined) files["laws.md"] = null;
+    const payload = JSON.stringify({ files });
+    const res = await this.#provider.exec(
+      id,
+      command,
+      { BOT_STATE_SYNC_OP: "hydrate", ...chunkBase64Env(payload) },
+      30,
+    );
+    if (res.exitCode !== 0) {
+      log("sovereign_hydrate_failed", layout.botId, { exitCode: res.exitCode });
+    }
+  }
+
+  async #harvestSandbox(id: string, layout: BotLayout): Promise<void> {
+    const command = this.#options.stateSyncCommand;
+    const store = this.#options.sovereignState;
+    if (!command || !store) return;
+    const authoritative = store.readAuthoritativeFiles(layout);
+    const env: Record<string, string> = {
+      BOT_STATE_SYNC_OP: "harvest",
+      ...(authoritative["laws.md"] !== undefined ? { BOT_LAWS_SHA256: sha256Hex(authoritative["laws.md"]) } : {}),
+    };
+    const res = await this.#provider.exec(id, command, env, 30);
+    if (res.exitCode !== 0 || Buffer.byteLength(res.output, "utf8") > MAX_HARVEST_OUTPUT_BYTES) {
+      log("sovereign_harvest_failed", layout.botId, { exitCode: res.exitCode });
+      return;
+    }
+    const line = res.output.split("\n").find(entry => entry.startsWith(HARVEST_PREFIX));
+    if (!line) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(Buffer.from(line.slice(HARVEST_PREFIX.length).trim(), "base64").toString("utf8"));
+    } catch {
+      log("sovereign_harvest_invalid", layout.botId);
+      return;
+    }
+    if (!isRecord(parsed) || !isRecord(parsed.files)) return;
+    if (parsed.lawsTampered === true) {
+      log("sovereign_laws_tamper_discarded", layout.botId);
+    }
+    // Defense in depth: only forward bot-writable filenames; host store re-validates size, schema, and hasRawSecret.
+    const candidate: Record<string, unknown> = {};
+    for (const file of BOT_WRITABLE_STATE_FILES) {
+      if (Object.hasOwn(parsed.files, file)) candidate[file] = parsed.files[file];
+    }
+    if (Object.hasOwn(parsed.files, "laws.md")) {
+      log("sovereign_laws_tamper_discarded", layout.botId);
+    }
+    store.ingestHarvestedFiles(layout, candidate);
   }
 }

@@ -51,4 +51,12 @@ export const ACTION_STRINGS = {
   secretCallExpired: "This request expired. Nothing was sent.",
   secretCallLineAllowed: (method: string, host: string) => `You allowed ${BOT}’s ${method} request to ${host}.`,
   secretCallLineDeclined: (method: string, host: string) => `You chose not to allow ${BOT}’s ${method} request to ${host}.`,
+
+  /** Non-answering inline comments on pending action proposals. */
+  commentPlaceholder: "Add a comment without approving",
+  commentSend: "Add comment",
+  commentNotApproval: "This doesn’t approve or decline the request.",
+  commentSecretBlocked: "Remove secrets or approval links before posting a comment.",
+  commentLimitReached: "This card has reached the 10-comment limit.",
+  commentFailed: "Couldn’t save that comment. Try again.",
 } as const;

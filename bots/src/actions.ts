@@ -7,15 +7,18 @@
 // learns the outcome only from a message this service composes. A declined or expired proposal is final: the gateway
 // refuses the same proposal from then on.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { normalizedQuestion, readAsksEnabled, utcDay } from "./asks";
+import { normalizedQuestion, plainAskText, readAsksEnabled, utcDay } from "./asks";
 import { isRecord } from "./guards";
 import type { BotLayout } from "./layout";
 import { isBotKey, MAIN_KEY } from "./owner";
 import { SECRET_NAME, WRITE_METHODS, type WriteMethod } from "./secret-catalog";
 import { REQUEST_ID } from "./secret-store";
+import {
+  hasRawSecret, isTcapCardComment, TCAP_MAX_CARD_COMMENT_CHARS, TCAP_MAX_CARD_COMMENTS, type TcapCardComment,
+} from "./tcap/index";
 import { untrusted } from "./web";
 
 export const ACTION_KINDS = ["message_bots", "secret_call"] as const;
@@ -345,6 +348,8 @@ interface StoredAction {
   secretCall?: StoredSecretCall;
   /** Done or declined, and Main has not been told yet. */
   undelivered?: true;
+  /** Non-answering inline comments attached while pending; never resolve or approve the action. */
+  comments?: TcapCardComment[];
 }
 
 /** A proposal as the owner's app sees it. Times are ISO 8601 UTC. The card is made from these fields. */
@@ -367,6 +372,8 @@ export interface ActionRequest {
   /** While pending: what the owner's tap must name. */
   binding?: string;
   outcomes?: ActionOutcome[];
+  /** Non-answering inline comments while pending. */
+  comments?: TcapCardComment[];
   undelivered?: true;
 }
 
@@ -377,6 +384,10 @@ export interface ActionReply {
 }
 
 export type ActionResult = { ok: true; request: ActionRequest } | { ok: false; error: "not_pending" | "invalid" };
+
+export type CommentActionResult =
+  | { ok: true; request: ActionRequest; comment: TcapCardComment }
+  | { ok: false; error: "not_pending" | "invalid" | "secret_blocked" | "limit_reached" };
 
 /** The owner's Send approves only the stored payload named by the card's binding. */
 export type ApproveResult = ActionResult;
@@ -403,6 +414,7 @@ function validStored(value: unknown): value is StoredAction {
     || !ACTION_STATES.some(state => state === value.state) || !Number.isSafeInteger(value.askedAt) || !Number.isSafeInteger(value.expiresAt)
     || typeof value.outside !== "boolean" || typeof value.binding !== "string" || typeof value.hash !== "string"
     || !Array.isArray(value.targets) || !value.targets.every(key => typeof key === "string")) return false;
+  if (value.comments !== undefined && (!Array.isArray(value.comments) || value.comments.length > TCAP_MAX_CARD_COMMENTS || !value.comments.every(isTcapCardComment))) return false;
   if (value.kind === "secret_call") {
     const sc = value.secretCall;
     if (!isRecord(sc) || typeof sc.secretId !== "string" || !REQUEST_ID.test(sc.secretId)
@@ -447,6 +459,7 @@ export class ActionStore {
         action.state = "expired";
         action.resolvedAt = action.expiresAt;
         delete action.text;
+        delete action.comments;
         wipeSecretCall(action.secretCall);
         changed = true;
       }
@@ -570,6 +583,9 @@ export class ActionStore {
   }
 
   #view(action: StoredAction): ActionRequest {
+    const comments = action.state === "pending" && action.comments?.length
+      ? { comments: action.comments.map(entry => ({ ...entry })) }
+      : {};
     if (action.kind === "secret_call" && action.secretCall) {
       const pending = action.state === "pending" && action.secretCall.url !== undefined;
       return {
@@ -591,6 +607,7 @@ export class ActionStore {
         },
         ...(action.state === "done" && typeof action.secretCall.ok === "boolean" ? { secretOk: action.secretCall.ok } : {}),
         ...(pending ? { binding: action.binding } : {}),
+        ...comments,
         ...(action.undelivered ? { undelivered: true as const } : {}),
       };
     }
@@ -602,6 +619,7 @@ export class ActionStore {
       targets: [...action.targets],
       ...(pending ? { text: action.text, binding: action.binding } : {}),
       ...(action.outcomes ? { outcomes: action.outcomes.map(outcome => ({ ...outcome })) } : {}),
+      ...comments,
       ...(action.undelivered ? { undelivered: true as const } : {}),
     };
   }
@@ -624,9 +642,33 @@ export class ActionStore {
     action.resolvedAt = this.#now();
     action.undelivered = true;
     delete action.text;
+    delete action.comments;
     wipeSecretCall(action.secretCall);
     this.#save(actions);
     return { ok: true, request: this.#view(action) };
+  }
+
+  /**
+   * Appends a non-answering inline comment to a pending proposal. Never transitions `state` out of `"pending"`
+   * and never approves, declines, or executes the proposal.
+   */
+  comment(id: string, text: string, author: "owner" | "bot" = "owner"): CommentActionResult {
+    const actions = this.#load();
+    const action = actions.find(held => held.id === id);
+    if (!action || action.state !== "pending") return { ok: false, error: "not_pending" };
+    const cleaned = plainAskText(text, TCAP_MAX_CARD_COMMENT_CHARS);
+    if (cleaned === undefined) return { ok: false, error: "invalid" };
+    if (hasRawSecret(text) || hasRawSecret(cleaned)) return { ok: false, error: "secret_blocked" };
+    if ((action.comments?.length ?? 0) >= TCAP_MAX_CARD_COMMENTS) return { ok: false, error: "limit_reached" };
+    const entry: TcapCardComment = {
+      id: randomBytes(12).toString("hex"),
+      author,
+      text: cleaned,
+      at: new Date(this.#now()).toISOString(),
+    };
+    action.comments = [...(action.comments ?? []), entry];
+    this.#save(actions);
+    return { ok: true, request: this.#view(action), comment: entry };
   }
 
   /**
@@ -660,6 +702,7 @@ export class ActionStore {
     if (binding !== action.binding || actionBinding(ownerId, this.#layout.botId, payload) !== action.binding) return { ok: false, error: "invalid" };
     action.state = "sending";
     action.resolvedAt = this.#now();
+    delete action.comments;
     this.#save(actions);
     return { ok: true, request: this.#view(action), payload };
   }
@@ -696,6 +739,7 @@ export class ActionStore {
       action.state = "stopped";
       action.resolvedAt = this.#now();
       delete action.text;
+      delete action.comments;
       wipeSecretCall(action.secretCall);
       stopped++;
     }

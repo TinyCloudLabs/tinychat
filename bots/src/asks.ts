@@ -6,13 +6,17 @@
 // because the owner turned requests off; a secret request records what the owner and OpenKey decided, and the
 // gateway (which alone holds the approval) is told to forget its key once the request is over.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "./guards";
 import { type BotLayout, botLayout, botRole, type LayoutRoots } from "./layout";
 import { BOT_ID } from "./owner";
 import { joinSites, knownSecret, MAX_SITES, SECRET_NAME, secretSites, writeMethods } from "./secret-catalog";
+import {
+  checkSnoozeCard, computeAskTermsOf, hasRawSecret, isSha256Hex, isTcapCardComment,
+  TCAP_MAX_CARD_COMMENT_CHARS, TCAP_MAX_CARD_COMMENTS, type TcapCardComment, type TcapSnoozeBlockReason,
+} from "./tcap/index";
 
 export const MAX_QUESTION_CHARS = 280;
 export const MAX_CHOICES = 4;
@@ -215,6 +219,10 @@ interface StoredAsk {
   until?: number;
   /** The request is over: the gateway is still to be told to forget its key for it. */
   wipe?: true;
+  /** Optional timed snooze (epoch ms) on a pending non-secret question card. */
+  snoozedUntil?: number;
+  /** Non-answering inline comments attached while pending; never resolve or approve the card. */
+  comments?: TcapCardComment[];
 }
 
 /** A question as the owner's app sees it. Times are ISO 8601 UTC. */
@@ -228,6 +236,12 @@ export interface QuestionRequest {
   resolvedAt?: string;
   question?: string;
   choices?: string[];
+  /** TCAP v1 exact-terms SHA-256 digest of the pending question card. */
+  termsOf?: string;
+  /** ISO 8601 UTC timestamp while this pending question is snoozed. */
+  snoozedUntil?: string;
+  /** Non-answering inline comments while pending. */
+  comments?: TcapCardComment[];
   answer?: string;
   /** Answered, declined or stopped, and Main has not been told yet (so the app may deliver it). `answer` is present only while answered and undelivered. */
   undelivered?: true;
@@ -253,6 +267,8 @@ export interface SecretRequest {
   /** OpenKey's approval page, while pending and once the gateway has made it. */
   approveUrl?: string;
   until?: string;
+  /** Non-answering inline comments while pending. */
+  comments?: TcapCardComment[];
   undelivered?: true;
 }
 
@@ -298,18 +314,46 @@ export interface AppOrigin {
  * A checked owner decision. On a question: a decline, or an answer given as text or as the index of one of the
  * choices. On a secret request: a decline (pending), stop (approved), or retry (failed).
  */
-export type AnswerInput = { decision: "decline" } | { decision: "stop" } | { decision: "retry" }
-  | { decision: "answer"; answer: string; choice?: undefined } | { decision: "answer"; choice: number; answer?: undefined };
-export type AnswerResult = { ok: true; request: AskRequest } | { ok: false; error: "not_pending" | "invalid" };
+export type AnswerInput = { decision: "decline"; termsOf?: string } | { decision: "stop" } | { decision: "retry" }
+  | { decision: "answer"; answer: string; choice?: undefined; termsOf?: string } | { decision: "answer"; choice: number; answer?: undefined; termsOf?: string };
+export type AnswerResult = { ok: true; request: AskRequest } | { ok: false; error: "not_pending" | "invalid" | "terms_changed" };
 
-/** The body of `POST .../answer`: exactly a decline, stop or retry, or an answer given as text or as the index of a choice. */
+export type CommentAskResult =
+  | { ok: true; request: AskRequest; comment: TcapCardComment }
+  | { ok: false; error: "not_pending" | "invalid" | "secret_blocked" | "limit_reached" };
+
+export type SnoozeAskResult =
+  | { ok: true; request: AskRequest }
+  | { ok: false; error: "not_pending" | "invalid" | "snooze_blocked"; reason?: TcapSnoozeBlockReason };
+
+/** The body of `POST .../comment`: `{ text }` and nothing else. */
+export function parseCommentInput(input: unknown): { text: string } | undefined {
+  return isRecord(input) && Object.keys(input).length === 1 && typeof input.text === "string"
+    ? { text: input.text }
+    : undefined;
+}
+
+/** The body of `POST .../snooze`: `{ until: "<ISO 8601>" | null }` and nothing else. */
+export function parseSnoozeInput(input: unknown): { until: string | null } | undefined {
+  if (!isRecord(input) || Object.keys(input).length !== 1) return undefined;
+  if (input.until === null) return { until: null };
+  return typeof input.until === "string" && input.until.length <= 40 && Number.isFinite(Date.parse(input.until))
+    ? { until: input.until }
+    : undefined;
+}
+
+/** The body of `POST .../answer`: exactly a decline, stop or retry, or an answer given as text or as the index of a choice, with optional TCAP `termsOf` digest. */
 export function parseAnswerInput(input: unknown): AnswerInput | undefined {
   if (!isRecord(input)) return undefined;
   const keys = Object.keys(input);
-  if (input.decision === "decline" || input.decision === "stop" || input.decision === "retry") return keys.length === 1 ? { decision: input.decision } : undefined;
-  if (input.decision !== "answer" || keys.length !== 2) return undefined;
-  if ("answer" in input) return typeof input.answer === "string" ? { decision: "answer", answer: input.answer } : undefined;
-  if ("choice" in input) return typeof input.choice === "number" && Number.isSafeInteger(input.choice) ? { decision: "answer", choice: input.choice } : undefined;
+  if (input.decision === "stop" || input.decision === "retry") return keys.length === 1 ? { decision: input.decision } : undefined;
+  const hasTerms = Object.hasOwn(input, "termsOf");
+  if (hasTerms && !isSha256Hex(input.termsOf)) return undefined;
+  const terms = hasTerms ? { termsOf: input.termsOf as string } : {};
+  if (input.decision === "decline") return keys.length === (hasTerms ? 2 : 1) ? { decision: "decline", ...terms } : undefined;
+  if (input.decision !== "answer" || keys.length !== (hasTerms ? 3 : 2)) return undefined;
+  if ("answer" in input) return typeof input.answer === "string" ? { decision: "answer", answer: input.answer, ...terms } : undefined;
+  if ("choice" in input) return typeof input.choice === "number" && Number.isSafeInteger(input.choice) ? { decision: "answer", choice: input.choice, ...terms } : undefined;
   return undefined;
 }
 
@@ -380,6 +424,8 @@ export function writeOutsideSeen(layout: BotLayout): void {
 function validStored(value: unknown): value is StoredAsk {
   if (!isRecord(value) || typeof value.id !== "string" || !/^[0-9a-f]{24}$/.test(value.id)) return false;
   if (!Number.isSafeInteger(value.askedAt) || !Number.isSafeInteger(value.expiresAt) || typeof value.hash !== "string" || typeof value.outside !== "boolean") return false;
+  if (value.snoozedUntil !== undefined && !Number.isSafeInteger(value.snoozedUntil)) return false;
+  if (value.comments !== undefined && (!Array.isArray(value.comments) || value.comments.length > TCAP_MAX_CARD_COMMENTS || !value.comments.every(isTcapCardComment))) return false;
   if (value.kind === undefined) return ASK_STATES.some(state => state === value.state);
   return value.kind === "secret" && SECRET_STATES.some(state => state === value.state) && typeof value.name === "string" && SECRET_NAME.test(value.name)
     && Array.isArray(value.sites) && value.sites.every(site => typeof site === "string") && (value.until === undefined || Number.isSafeInteger(value.until))
@@ -491,7 +537,13 @@ export class AskStore {
         ask.resolvedAt = ask.expiresAt;
         delete ask.question;
         delete ask.choices;
+        delete ask.snoozedUntil;
+        delete ask.comments;
         if (ask.kind === "secret") closeSecret(ask);
+        changed = true;
+      }
+      if (ask.state === "pending" && ask.snoozedUntil !== undefined && ask.snoozedUntil <= now) {
+        delete ask.snoozedUntil;
         changed = true;
       }
       if (ask.state === "approved" && (ask.until ?? 0) <= now) {
@@ -565,6 +617,9 @@ export class AskStore {
       ...(ask.resolvedAt !== undefined ? { resolvedAt: new Date(ask.resolvedAt).toISOString() } : {}),
     };
     const undelivered = ask.undelivered ? { undelivered: true as const } : {};
+    const comments = ask.state === "pending" && ask.comments?.length
+      ? { comments: ask.comments.map(entry => ({ ...entry })) }
+      : {};
     if (ask.kind === "secret") {
       const service = knownSecret(ask.name!)?.service;
       const writes = writeMethods(ask.name!);
@@ -575,12 +630,24 @@ export class AskStore {
         ...((ask.state === "pending" || ask.state === "failed") && ask.why !== undefined ? { why: ask.why } : {}),
         ...(ask.state === "pending" && ask.approveUrl !== undefined ? { approveUrl: ask.approveUrl } : {}),
         ...(ask.until !== undefined && (ask.state === "approved" || ask.state === "revoked" || ask.state === "ended") ? { until: new Date(ask.until).toISOString() } : {}),
+        ...comments,
         ...undelivered,
       };
     }
+    const pendingQuestion = ask.state === "pending" && ask.question !== undefined;
+    const choices = ask.choices ?? [];
+    const snoozedUntil = ask.state === "pending" && ask.snoozedUntil !== undefined && ask.snoozedUntil > this.#now()
+      ? new Date(ask.snoozedUntil).toISOString()
+      : undefined;
     return {
       ...common, kind: "ask", state: ask.state as AskState,
-      ...(ask.state === "pending" && ask.question !== undefined ? { question: ask.question, choices: ask.choices ?? [] } : {}),
+      ...(pendingQuestion ? {
+        question: ask.question,
+        choices,
+        termsOf: computeAskTermsOf({ id: ask.id, question: ask.question!, choices, outside: ask.outside, expiresAt: ask.expiresAt }),
+      } : {}),
+      ...(snoozedUntil !== undefined ? { snoozedUntil } : {}),
+      ...comments,
       ...(ask.undelivered && ask.state === "answered" && ask.answer !== undefined ? { answer: ask.answer } : {}),
       ...undelivered,
     };
@@ -604,9 +671,23 @@ export class AskStore {
   answer(id: string, input: AnswerInput): AnswerResult {
     const asks = this.#load();
     const ask = asks.find(held => held.id === id);
-    if (ask?.kind === "secret") return this.#decideSecret(asks, ask, input);
+    if (ask?.kind === "secret") {
+      if ("termsOf" in input && input.termsOf !== undefined) return { ok: false, error: "invalid" };
+      return this.#decideSecret(asks, ask, input);
+    }
     if (!ask || ask.state !== "pending") return { ok: false, error: "not_pending" };
     if (input.decision === "stop" || input.decision === "retry") return { ok: false, error: "invalid" };
+    if (input.termsOf !== undefined) {
+      if (ask.question === undefined) return { ok: false, error: "terms_changed" };
+      const expectedTerms = computeAskTermsOf({
+        id: ask.id,
+        question: ask.question,
+        choices: ask.choices ?? [],
+        outside: ask.outside,
+        expiresAt: ask.expiresAt,
+      });
+      if (input.termsOf !== expectedTerms) return { ok: false, error: "terms_changed" };
+    }
     let answer: string | undefined;
     if (input.decision === "answer") {
       answer = "choice" in input && input.choice !== undefined ? ask.choices?.[input.choice] : plainAskText(input.answer, MAX_ANSWER_CHARS);
@@ -617,9 +698,63 @@ export class AskStore {
     ask.undelivered = true;
     delete ask.question;
     delete ask.choices;
+    delete ask.snoozedUntil;
+    delete ask.comments;
     if (answer !== undefined) ask.answer = answer;
     this.#save(asks);
     return { ok: true, request: this.#view(ask) };
+  }
+
+  /**
+   * Snoozes a pending ordinary question card until `until` (or clears snooze when `until` is null).
+   * Strictly enforces TCAP `checkSnoozeCard`: secret requests and imminent deadlines are hard-blocked.
+   */
+  snooze(id: string, until: string | null): SnoozeAskResult {
+    const asks = this.#load();
+    const now = this.#now();
+    const ask = asks.find(held => held.id === id);
+    if (!ask || ask.state !== "pending") return { ok: false, error: "not_pending" };
+    if (ask.kind === "secret") {
+      const check = checkSnoozeCard({ kind: "secret", expiresAt: ask.expiresAt, ...(until !== null ? { until } : {}) }, now);
+      return { ok: false, error: "snooze_blocked", reason: check.allowed ? "secret_request" : check.reason };
+    }
+    if (until === null) {
+      delete ask.snoozedUntil;
+      this.#save(asks);
+      return { ok: true, request: this.#view(ask) };
+    }
+    const untilMs = Date.parse(until);
+    if (!Number.isFinite(untilMs)) return { ok: false, error: "invalid" };
+    const check = checkSnoozeCard({ kind: "ask", expiresAt: ask.expiresAt, until: untilMs }, now);
+    if (!check.allowed) {
+      return { ok: false, error: check.reason === "invalid_until" ? "invalid" : "snooze_blocked", reason: check.reason };
+    }
+    ask.snoozedUntil = untilMs;
+    this.#save(asks);
+    return { ok: true, request: this.#view(ask) };
+  }
+
+  /**
+   * Appends a non-answering inline comment to a pending card. Never transitions `state` out of `"pending"`
+   * and never counts as an answer or approval.
+   */
+  comment(id: string, text: string, author: "owner" | "bot" = "owner"): CommentAskResult {
+    const asks = this.#load();
+    const ask = asks.find(held => held.id === id);
+    if (!ask || ask.state !== "pending") return { ok: false, error: "not_pending" };
+    const cleaned = plainAskText(text, TCAP_MAX_CARD_COMMENT_CHARS);
+    if (cleaned === undefined) return { ok: false, error: "invalid" };
+    if (hasRawSecret(text) || hasRawSecret(cleaned)) return { ok: false, error: "secret_blocked" };
+    if ((ask.comments?.length ?? 0) >= TCAP_MAX_CARD_COMMENTS) return { ok: false, error: "limit_reached" };
+    const entry: TcapCardComment = {
+      id: randomBytes(12).toString("hex"),
+      author,
+      text: cleaned,
+      at: new Date(this.#now()).toISOString(),
+    };
+    ask.comments = [...(ask.comments ?? []), entry];
+    this.#save(asks);
+    return { ok: true, request: this.#view(ask), comment: entry };
   }
 
   #decideSecret(asks: StoredAsk[], ask: StoredAsk, input: AnswerInput): AnswerResult {
@@ -638,6 +773,7 @@ export class AskStore {
       ask.state = input.decision === "stop" ? "revoked" : "declined";
       ask.resolvedAt = now;
       ask.undelivered = true;
+      delete ask.comments;
       closeSecret(ask);
     }
     this.#save(asks);
@@ -663,6 +799,8 @@ export class AskStore {
       ask.undelivered = true;
       delete ask.question;
       delete ask.choices;
+      delete ask.snoozedUntil;
+      delete ask.comments;
       if (ask.kind === "secret") closeSecret(ask);
       stopped++;
     }
@@ -762,6 +900,7 @@ export class AskStore {
       ask.undelivered = true;
       delete ask.why;
       delete ask.approveUrl;
+      delete ask.comments;
       return true;
     });
   }
@@ -772,6 +911,7 @@ export class AskStore {
       ask.state = "declined";
       ask.resolvedAt = now;
       ask.undelivered = true;
+      delete ask.comments;
       closeSecret(ask);
       return true;
     });
@@ -782,6 +922,7 @@ export class AskStore {
     return this.#secret(id, "pending", (ask, now) => {
       ask.state = "expired";
       ask.resolvedAt = now;
+      delete ask.comments;
       closeSecret(ask);
       return true;
     });
