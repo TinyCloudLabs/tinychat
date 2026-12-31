@@ -1,5 +1,9 @@
 # exo-desktop
 
+## 0.38.0-beta.0
+
+No changes in this release.
+
 ## 0.37.7
 
 No changes in this release.
