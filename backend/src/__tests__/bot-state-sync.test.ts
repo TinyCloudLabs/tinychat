@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,8 @@ import { BOT_STATE_PREFIX, botStatePrefixFor, sha256Hex } from "@tinyboilerplate
 import { HISTORY_PREFIX, historyBotId } from "../bot-history.js";
 import { carryOutDeletion } from "../bot-deletion.js";
 import {
+  BOT_STATE_GRANT_KEY_PREFIX,
+  BOT_STATE_REVOKED_KEY_PREFIX,
   BotStateConflictError,
   BotStatePermissionRevoked,
   BotStateStore,
@@ -56,6 +59,7 @@ function makeFakeNode() {
   const ownerKv = new Map<string, CasEntry>();
   let etagSeq = 0;
   let revoked = false;
+  let revokedMarkerUnavailable = false;
   let nextOwnerConflicts = 0;
   let ownerUnavailable = false;
   const ownerPutKeys: string[] = [];
@@ -82,6 +86,9 @@ function makeFakeNode() {
         return { ok: true as const, data: { data: entry.data as T, headers: { etag: entry.etag } } };
       },
       put: async (key: string, value: unknown, opts?: { ifMatch?: string; ifNoneMatch?: string }) => {
+        if (!isOwner && revokedMarkerUnavailable && key.startsWith(BOT_STATE_REVOKED_KEY_PREFIX)) {
+          return { ok: false as const, error: { code: "AUTH_UNAUTHORIZED", message: "Backend session refused", meta: { status: 401 } } };
+        }
         if (isOwner && revoked) return revokedErr();
         if (isOwner && ownerUnavailable) return { ok: false as const, error: { code: "NETWORK", message: "node down", meta: { status: 503 } } };
         if (isOwner) ownerPutKeys.push(key);
@@ -113,6 +120,7 @@ function makeFakeNode() {
     did: BACKEND_DID,
     computeDelegationCid,
     kv: kvApi(backendKv, false),
+    signIn: async () => {},
     useDelegation: async () => {
       if (revoked) {
         throw new Error("Failed to activate delegated session: 401", {
@@ -130,6 +138,7 @@ function makeFakeNode() {
     ownerKv,
     ownerPutKeys,
     setRevoked(v: boolean) { revoked = v; },
+    setRevokedMarkerUnavailable(v: boolean) { revokedMarkerUnavailable = v; },
     setOwnerConflicts(n: number) { nextOwnerConflicts = n; },
     setOwnerUnavailable(v: boolean) { ownerUnavailable = v; },
   };
@@ -326,6 +335,64 @@ describe("BotStateStore CAS persistence, disjoint prefix, hasRawSecret, laws own
     // forgetOwner removes both active grants and revoked markers completely.
     await store.forgetOwner(OWNER_ADDR);
     expect(fake.backendKv.size).toBe(0);
+  });
+
+  test("cold hydration preserves the grant until the revoke marker is durable, then denies from the marker", async () => {
+    const fake = makeFakeNode();
+    const open = () => new BotStateStore(fake.node, BACKEND_KEY, HOST);
+    const store = open();
+    const config = botsFromEnv({
+      BOTS_ENABLED: "true",
+      BOTS_TEST_ACCOUNTS: OWNER_ADDR,
+      BOTS_SERVICE_URL: "http://bots.test/",
+      BOTS_SERVICE_SECRET: SERVICE_SECRET,
+    })!;
+    const hydrationPuts: unknown[] = [];
+    config.fetchImpl = (async (_input, init) => {
+      hydrationPuts.push(init?.body);
+      return Response.json({ hydrated: true });
+    }) as typeof fetch;
+
+    const grantKey = BOT_STATE_GRANT_KEY_PREFIX + OWNER_ADDR.toLowerCase();
+    const revokedKey = BOT_STATE_REVOKED_KEY_PREFIX + OWNER_ADDR.toLowerCase();
+    const { active } = await store.accept(OWNER_ADDR, await grantEnvelopeFor());
+    const grant = fake.backendKv.get(grantKey)!;
+    fake.setRevoked(true);
+    fake.setRevokedMarkerUnavailable(true);
+
+    await expect(store.readState(OWNER_ADDR)).rejects.toBeInstanceOf(BotStatePermissionRevoked);
+    expect(fake.backendKv.get(grantKey)).toEqual(grant);
+    expect(await hydrateBotState(open(), config, OWNER_ADDR, "main")).toBe(false);
+    await expect(open().readState(OWNER_ADDR)).rejects.toBeInstanceOf(BotStatePermissionRevoked);
+    expect(fake.backendKv.has(revokedKey)).toBe(false);
+    expect(fake.backendKv.get(grantKey)).toEqual(grant);
+
+    fake.setRevokedMarkerUnavailable(false);
+    expect(await hydrateBotState(open(), config, OWNER_ADDR, "main")).toBe(false);
+    expect(fake.backendKv.get(revokedKey)?.data).toMatchObject(active);
+    expect(fake.backendKv.has(grantKey)).toBe(false);
+    expect(await hydrateBotState(open(), config, OWNER_ADDR, "main")).toBe(false);
+    expect(hydrationPuts).toEqual([]);
+
+    const app = express();
+    app.use("/api/bots/state", createBotStateRouter(open(), config, createAuthMiddleware(SESSION_KEY)));
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const binding = server.address();
+      if (!binding || typeof binding === "string") throw new Error("Expected an HTTP listener");
+      const { token } = await issueSessionToken(OWNER_ADDR, SESSION_KEY);
+      const response = await fetch(`http://127.0.0.1:${binding.port}/api/bots/state`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: "state_permission_revoked" });
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
   });
 
   test("startBotStateSync filters out stray owner-only laws.md so bot-writable files still sync without stalling", async () => {

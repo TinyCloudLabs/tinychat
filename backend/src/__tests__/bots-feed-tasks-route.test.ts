@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
+import { z } from "zod";
 import { feedPostsView, feedTaskAcceptV2 } from "@tinyboilerplate/core";
 import { createCsrfMiddleware, issueSessionToken } from "@tinyboilerplate/server";
 import { createApp } from "../../../bots/src/server";
@@ -67,14 +68,15 @@ async function setup(
     rmSync(dir, { recursive: true, force: true });
   });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/bots/main/${resource}`;
-  const send = async (body?: unknown, options: { address?: string; query?: string; csrf?: boolean; signal?: AbortSignal; mixed?: boolean } = {}) => {
+  const send = async (body?: unknown, options: { address?: string; query?: string; csrf?: boolean; signal?: AbortSignal; mixed?: boolean; accept?: string } = {}) => {
     const { token } = await issueSessionToken(options.address ?? address, key);
+    const accept = options.mixed ? feedTaskAcceptV2 : options.accept;
     return fetch(url + (options.query ?? ""), {
       method: body === undefined ? "GET" : "PUT", signal: options.signal,
       headers: {
         authorization: `Bearer ${token}`, "content-type": "application/json",
         "x-tinycloud-owner": `did:pkh:eip155:1:${other}`,
-        ...(options.mixed ? { accept: feedTaskAcceptV2 } : {}),
+        ...(accept === undefined ? {} : { accept }),
         ...(options.csrf === false ? {} : { "X-Requested-With": "XMLHttpRequest" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -241,7 +243,7 @@ test("Feed reviews sign the owner from the browser session, sharing no browser o
   for (const change of [undefined, ...changes]) {
     const response = await send(change);
     expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(await response.json()).toEqual(posts);
   }
   expect(calls).toEqual([
@@ -311,9 +313,70 @@ test("private posts pass safe statuses only and reject unexpected fields or inco
   for (const status of [404, 400, 409, 502, 502, 502, 502]) {
     const response = await send({ action: "dismiss", id: post.id });
     expect(response.status).toBe(status);
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(await response.text()).not.toContain("hidden");
   }
+});
+
+// Exact installed-client response schema from b93e5f684, before structured reports.
+const legacyFeedPostsView = (() => {
+  const id = z.string().regex(/^[0-9a-f]{32}$/);
+  const bot = z.union([z.literal("main"), id]);
+  const topic = z.enum(["meeting", "conversation", "article", "other"]);
+  const mode = z.enum(["off", "ask", "auto", "proactive"]);
+  const rule = z.object({ bot, topic, mode }).strict();
+  const at = z.number().int().positive().max(8_640_000_000_000_000);
+  const post = z.object({
+    id, bot, topic, title: z.string().min(1).max(140), body: z.string().min(1).max(3000),
+    createdAt: at, state: z.enum(["pending", "published"]),
+    intent: z.enum(["post", "suggest"]), publishedAt: at.nullable(),
+  }).strict().refine(value => (value.state === "pending") === (value.publishedAt === null));
+  return z.object({
+    posts: z.array(post).max(40),
+    rules: z.array(rule).max(128),
+  }).strict();
+})();
+
+test("persisted Feed reports negotiate GET and PUT without changing the legacy view or stored data", async () => {
+  const owner = "did:pkh:eip155:1:" + address.toLowerCase();
+  const dir = mkdtempSync(join(tmpdir(), "tc-post-compat-"));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const now = 1797507000000;
+  const open = () => new PrivateFeedPosts(sealedGrantStore(dir, new Uint8Array(32).fill(17)), new Set([owner]), () => now);
+  let gateway = open();
+  const { send } = await setup(request => gateway.control(request), "feed-posts", new BotsRegistry(fakeRegistryStore()));
+  const reports = "application/vnd.tinycloud.feed-posts.v2+json";
+  const review = async (change?: unknown, accept?: string) => {
+    const response = await send(change, { accept });
+    expect(response.status).toBe(200);
+    const parsed = (accept === reports ? feedPostsView : legacyFeedPostsView).parse(await response.json());
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("vary")?.split(",").map(value => value.trim().toLowerCase())).toContain("accept");
+    return parsed;
+  };
+  const draft = { topic: "meeting", title: "Test meeting", body: "Review the proposed lease.", intent: "post" } as const;
+  const report = { why: "Prepare for the meeting.", found: "A draft lease.", meaning: "The terms are still open.", nextStep: "Review the dates." };
+  const otherDraft = { ...draft, title: "Other meeting" };
+  expect(gateway.submit(botIdFor(owner), "main", draft)).toEqual({ state: "published" });
+  expect(gateway.submit(botIdFor(owner), "main", { ...otherDraft, report })).toEqual({ state: "published" });
+  gateway = open();
+
+  const legacy = await review();
+  const state = { bot: "main", state: "published", createdAt: now, publishedAt: now };
+  expect(legacy.posts).toMatchObject([{ ...otherDraft, ...state }, { ...draft, ...state }]);
+  const remove = { action: "remove", id: legacy.posts[1]!.id };
+  expect(await review(remove)).toEqual({ posts: [legacy.posts[0]], rules: [] });
+
+  gateway = open();
+  const full = { ...legacy.posts[0], report };
+  expect(await review(undefined, reports)).toEqual({ posts: [full], rules: [] });
+  expect(await review(mode, reports)).toEqual({ posts: [full], rules: [{ ...rule, mode: "auto" }] });
+
+  const unknown = "application/vnd.tinycloud.feed-posts.v3+json";
+  expect(await review(undefined, unknown)).toEqual({
+    posts: [legacy.posts[0]], rules: [{ ...rule, mode: "auto" }],
+  });
+  expect(await review({ ...mode, mode: "direct" }, unknown)).toEqual({ posts: [legacy.posts[0]], rules: [] });
 });
 
 test("owner reviews survive a gateway restart, keep the exact private draft and persist a topic rule", async () => {
