@@ -5,5 +5,8 @@
   "dependencies": {
     "@phala/cloud": "0.3.0",
     "phala": "1.1.22"
+  },
+  "overrides": {
+    "ws": "8.23.2"
   }
 }
