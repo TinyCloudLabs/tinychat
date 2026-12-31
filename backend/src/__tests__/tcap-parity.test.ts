@@ -12,6 +12,7 @@ import { botsFromEnv, createBotsRouter, type BotsConfig } from "../routes/bots.j
 import { fakeRegistryStore } from "./helpers/fake-registry-store.js";
 import { AskStore } from "../../../bots/src/asks";
 import { BotManager, type SandboxLauncher } from "../../../bots/src/bot";
+import { PrivateFeedPosts } from "../../../bots/src/feed-posts";
 import { botLayout } from "../../../bots/src/layout";
 import { OwnerManifests } from "../../../bots/src/manifest";
 import { botIdFor } from "../../../bots/src/owner";
@@ -277,5 +278,28 @@ describe("backend BotsConfig.hydrateState seam (Slice 1B pre-launch hydration)",
     } finally {
       await new Promise<void>(done => server.close(() => done()));
     }
+  });
+
+  it("validates PrivateFeedPosts 4-part report cards against @tinyboilerplate/core feedPostsView schema", async () => {
+    const owners = new Set([OWNER_DID]);
+    const posts = new PrivateFeedPosts({ load: () => [], save() {}, remove() {} }, owners);
+    const report = {
+      why: "Weekly sync covered Q1 hiring and cloud budget.",
+      found: "Three engineering offers are ready; infra spend dropped 14%.",
+      meaning: "Hiring can proceed within the approved runway.",
+      nextStep: "Approve the two staff offers before Friday.",
+    };
+    expect(posts.submit(botIdFor(OWNER_DID), "main", {
+      topic: "meeting",
+      intent: "post",
+      title: "Q1 hiring & budget brief",
+      body: "Summary from Tuesday's leadership sync.",
+      report,
+    })).toEqual({ state: "published" });
+    const res = await posts.control(new Request("http://gateway/feed-posts/" + encodeURIComponent(OWNER_DID)));
+    expect(res.status).toBe(200);
+    const parsed = coreRoot.feedPostsView.parse(await res.json());
+    expect(parsed.posts).toHaveLength(1);
+    expect(parsed.posts[0]?.report).toEqual(report);
   });
 });

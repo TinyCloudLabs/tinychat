@@ -2,12 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { feedPostsView } from "../../../packages/core/src/feed-posts";
 import { startFeedPosts } from "../feed-post-runtime";
 import { PrivateFeedPosts } from "../feed-posts";
 import { botIdFor } from "../owner";
 import type { GrantStore } from "../secret-store";
-import { TCAP_REPORT_FIELD_MAX_CHARS } from "../tcap/index";
+import { isTcapReportCard, TCAP_REPORT_FIELD_MAX_CHARS } from "../tcap/index";
 
 const owner = "did:pkh:eip155:1:0x" + "1".repeat(40);
 const owners = new Set([owner]);
@@ -53,7 +52,7 @@ test("tool schema advertises optional 4-part report fields with strict caps", ()
   expect(reportSchema.properties.nextStep.maxLength).toBe(TCAP_REPORT_FIELD_MAX_CHARS);
 });
 
-test("valid 4-part report cards persist, validate against @tinyboilerplate/core feedPostsView, and coexist with legacy posts", async () => {
+test("valid 4-part report cards persist, validate against TCAP report schema, and coexist with legacy posts", async () => {
   const root = mkdtempSync(join(tmpdir(), "private-feed-report-cards-"));
   const start = () => startFeedPosts(root, owners, async () => new Uint8Array(32).fill(42));
   let runtime = await start();
@@ -72,10 +71,10 @@ test("valid 4-part report cards persist, validate against @tinyboilerplate/core 
     // Restart from sealed disk to verify validInbox accepts both report and non-report cards.
     runtime.stop();
     runtime = await start();
-    const raw = await readView(runtime.posts);
-    const parsed = feedPostsView.parse(raw);
+    const parsed = await readView(runtime.posts) as { posts: Array<{ title: string; report?: unknown }> };
     expect(parsed.posts).toHaveLength(2);
     const reportPost = parsed.posts.find(p => p.title === baseCard.title)!;
+    expect(isTcapReportCard(reportPost.report)).toBe(true);
     expect(reportPost.report).toEqual(validReport);
     const plainPost = parsed.posts.find(p => p.title === "Plain post")!;
     expect(plainPost.report).toBeUndefined();
