@@ -1,0 +1,11 @@
+{
+  "versions": {
+    "exo-desktop": "0.38.0",
+    "@tinychat/frontend": "0.38.0",
+    "@tinychat/backend": "0.20.0"
+  },
+  "changesets": [
+    ".changeset/pre/arch-c-stage1-persistent-agents.md",
+    ".changeset/pre/arch-c-stage1-prestable-hardening.md"
+  ]
+}
