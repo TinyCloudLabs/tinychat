@@ -1,4 +1,5 @@
 import { BOT_HISTORY_GRANT_KEY_PREFIX } from "../bot-history.js";
+import { BOT_STATE_GRANT_KEY_PREFIX, BOT_STATE_REVOKED_KEY_PREFIX } from "../bot-state.js";
 import { BOTS_REGISTRY_KEY_PREFIX, MAIN_BOT_KEY, type BotsRegistry } from "../bots-registry.js";
 import type { BotDeletions } from "../bot-deletion.js";
 import { EXO_HELD_KEY_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX } from "../exo/durable-ledger.js";
@@ -48,7 +49,12 @@ export const ROOT_PREFIXES: PrefixTable = {
   exo: (a) => [EXO_MIRROR_JOBS_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_HELD_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX].map((prefix) => `${prefix}${a}/`),
   grants: (a) => [`delegations/${a}`, `delegations/exo-sync/${a}`, `${FIREFLIES_IMPORT_GRANT_KEY_PREFIX}${a}`, `${AGENT_GRANT_KEY_PREFIX}${a}`],
   credentials: (a, s) => [...new Set([...s, GOOGLE_CALENDAR_SOURCE])].map((source) => `${CREDENTIAL_KEY_PREFIX}${source}/${a}`),
-  bots: (a) => [`${BOTS_REGISTRY_KEY_PREFIX}${a}`, `${BOT_HISTORY_GRANT_KEY_PREFIX}${a}`],
+  bots: (a) => [
+    `${BOTS_REGISTRY_KEY_PREFIX}${a}`,
+    `${BOT_HISTORY_GRANT_KEY_PREFIX}${a}`,
+    `${BOT_STATE_GRANT_KEY_PREFIX}${a}`,
+    `${BOT_STATE_REVOKED_KEY_PREFIX}${a}`,
+  ],
   "trustbot-standing": (a) => [`${TRUSTBOT_STANDING_APPROVAL_KEY_PREFIX}${standingOwner(a)}`],
   "calendar-autojoin": (a) => calendarAutojoinTenantPrefixes(a),
   transcriber: (a) => [`${TRANSCRIBER_INDEX_KEY_PREFIX}${a}`, `${TRANSCRIPT_DELIVERY_KEY_PREFIX}${a}`],
@@ -244,7 +250,12 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
         if (!ports.bots) {
           // No bots service is configured in this process. Rows the service once made are the only handle to data held there:
           // they stay, and the erase stays pending, until the service is configured and can confirm it gone.
-          const handles = [...await kv.list(`${BOTS_REGISTRY_KEY_PREFIX}${address}`), ...await kv.list(`${BOT_HISTORY_GRANT_KEY_PREFIX}${address}`)];
+          const handles = [
+            ...await kv.list(`${BOTS_REGISTRY_KEY_PREFIX}${address}`),
+            ...await kv.list(`${BOT_HISTORY_GRANT_KEY_PREFIX}${address}`),
+            ...await kv.list(`${BOT_STATE_GRANT_KEY_PREFIX}${address}`),
+            ...await kv.list(`${BOT_STATE_REVOKED_KEY_PREFIX}${address}`),
+          ];
           if (handles.length > 0) return { status: "failed", code: "bots_service_unavailable" };
           return { status: "skipped", code: "bots_off" };
         }
