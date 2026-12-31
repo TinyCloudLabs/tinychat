@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.20.0-beta.1
+
+### Patch Changes
+
+- 220c7e0: Improve Private Feed compatibility and agent state reliability.
+
 ## 0.20.0-beta.0
 
 ### Minor Changes

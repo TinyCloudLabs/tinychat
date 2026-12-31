@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { TCAP_REPORT_FIELD_MAX_CHARS } from "./tcap/index.js";
 
+/** Opt in to structured report cards on both reads and changes. */
+export const feedPostsAcceptV2 = "application/vnd.tinycloud.feed-posts.v2+json";
+
 // Owner controls only. Agent submissions enter at the private gateway, never through this endpoint.
 const id = z.string().regex(/^[0-9a-f]{32}$/);
 const bot = z.union([z.literal("main"), id]);

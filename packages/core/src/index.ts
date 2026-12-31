@@ -373,7 +373,7 @@ export {
   type TrustbotConfigV1,
 } from "./trustbot-config.js";
 export { feedTaskAcceptV2, feedTaskCommand, feedTasksView, scheduledMeetingQuery, type FeedTaskCommand, type FeedTasksView } from "./feed-tasks.js";
-export { feedPostCommand, feedPostsView, type FeedPostCommand, type FeedPostsView } from "./feed-posts.js";
+export { feedPostCommand, feedPostsAcceptV2, feedPostsView, type FeedPostCommand, type FeedPostsView } from "./feed-posts.js";
 // ── TinyCloud Agent Protocol (TCAP v1) ──────────────────────────────
 export {
   HEX64_RE,

@@ -462,10 +462,13 @@ export class BotStateStore {
   }
 
   async #handleRevoked(address: string, botKey: string | undefined, permission: StatePermission): Promise<never> {
-    // Persist a minimal non-secret revoked marker BEFORE removing the active grant so every subsequent
-    // readState/hydrateBotState retry stays fail-closed (BotStatePermissionRevoked) until re-granted,
-    // while listGrants() stops polling the revoked grant immediately.
-    await this.#writeRevokedMarker(address, botKey, permission).catch(() => {});
+    const revoked = new BotStatePermissionRevoked(permission);
+    try {
+      await this.#writeRevokedMarker(address, botKey, permission);
+    } catch {
+      // Keep the grant so the next read rechecks revocation with the node.
+      throw revoked;
+    }
     const key = this.#keyFor(address, botKey);
     await this.#runBackendWrite(() =>
       withSessionRefresh(this.node, async () => {
@@ -474,7 +477,7 @@ export class BotStateStore {
       }),
     ).catch(() => {});
     this.#invalidateGrantKeys();
-    throw new BotStatePermissionRevoked(permission);
+    throw revoked;
   }
 
   async #activate(
