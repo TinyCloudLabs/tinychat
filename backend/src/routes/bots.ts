@@ -6,7 +6,7 @@
 import { botsConnectFetch, validateBotsConnectHost } from "../bots-transport";
 import { type Environment, signedCallHeader } from "../bots-signed-call";
 import { Router } from "express";
-import { feedPostCommand, feedPostsView, feedTaskAcceptV2, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
+import { feedPostCommand, feedPostsAcceptV2, feedPostsView, feedTaskAcceptV2, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
 import {
   isSha256Hex, isTcapCardComment, TCAP_MAX_CARD_COMMENT_CHARS, TCAP_MAX_CARD_COMMENTS,
   type TcapCardComment, type TcapSnoozeBlockReason,
@@ -696,7 +696,8 @@ export function createBotsRouter(opts: {
   // Private Feed controls belong to the authenticated owner. Keep each write inside the erase barrier
   // until the service answers even if the browser disconnects before receiving the result.
   const feedControl = (resource: "feed-tasks" | "feed-posts") => async (req: Request, res: Response) => {
-    res.set("Cache-Control", "no-store");
+    res.set("Cache-Control", resource === "feed-posts" ? "private, no-store" : "no-store");
+    if (resource === "feed-posts") res.vary("Accept");
     if (!req.user) { res.status(401).json({ error: "unauthenticated" }); return; }
     if (!config || !enabledFor(req) || config.environment === "regular") { res.status(404).json({ error: "not_found" }); return; }
     if ((req.method !== "GET" && req.method !== "PUT") || req.url.includes("?")) { res.status(400).json({ error: "invalid" }); return; }
@@ -748,8 +749,13 @@ export function createBotsRouter(opts: {
           throw new Error("upstream");
         }
         const reply = await response.json();
-        if (resource === "feed-posts") res.json(feedPostsView.parse(reply));
-        else {
+        if (resource === "feed-posts") {
+          const view = feedPostsView.parse(reply);
+          if (req.get("accept") !== feedPostsAcceptV2) {
+            for (const post of view.posts) delete post.report;
+          }
+          res.json(view);
+        } else {
           const view = feedTasksView.parse(reply);
           res.json(mixed ? view : { tasks: view.tasks.filter(task => task.meetingQuery === undefined) });
         }
