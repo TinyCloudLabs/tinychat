@@ -32,6 +32,8 @@ describe("TinyChat backend sign-in manifest", () => {
     expect(kv.map((resource) => resource.path).sort()).toEqual([
       "assemblyai/hosted/spool-identity",
       "bot-history/grants/",
+      "bot-state/grants/",
+      "bot-state/revoked/",
       "bots/registry/",
       "calendar-autojoin/v1/",
       "credentials/",
