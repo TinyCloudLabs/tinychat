@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
+import { feedPostsAcceptV2 } from "@tinyboilerplate/core";
 import { createCsrfMiddleware, issueSessionToken } from "@tinyboilerplate/server";
 import { createAuthMiddleware } from "../middleware/auth.js";
 import { botsFromEnv, createBotsRouter, type BotsConfig } from "../routes/bots.js";
@@ -52,12 +53,19 @@ async function mountRouter(fetchImpl: typeof fetch, extra: Partial<BotsConfig> =
   await new Promise<void>(resolve => server.once("listening", resolve));
   const port = (server.address() as { port: number }).port;
   const base = `http://127.0.0.1:${port}/api/bots/main`;
-  const send = async (method: string, path: string, body?: unknown, address = OWNER_ADDR) => fetch(`${base}${path}`, {
+  const send = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    address = OWNER_ADDR,
+    extraHeaders: Record<string, string> = {},
+  ) => fetch(`${base}${path}`, {
     method,
     headers: {
       "content-type": "application/json",
       "X-Requested-With": "XMLHttpRequest",
       authorization: `Bearer ${(await issueSessionToken(address, SESSION_KEY)).token}`,
+      ...extraHeaders,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -197,8 +205,8 @@ describe("backend card invariants routes (/comment, /snooze, report cards)", () 
       rules: [],
     })) as typeof fetch);
     try {
-      // Valid 4-part report card round-trips cleanly through /feed-posts.
-      const feedRes = await run.send("GET", "/feed-posts");
+      // Valid 4-part report card round-trips cleanly through /feed-posts for v2 opt-in clients.
+      const feedRes = await run.send("GET", "/feed-posts", undefined, OWNER_ADDR, { accept: feedPostsAcceptV2 });
       expect(feedRes.status).toBe(200);
       const feedBody = await feedRes.json() as { posts: Array<{ report?: Record<string, string> }> };
       expect(feedBody.posts[0]!.report?.nextStep).toBe("Keep current cluster size.");
