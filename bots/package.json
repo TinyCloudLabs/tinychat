@@ -24,6 +24,7 @@
     "viem": "2.52.0"
   },
   "overrides": {
-    "@phala/dcap-qvl": "0.7.0"
+    "@phala/dcap-qvl": "0.7.0",
+    "ws": "8.23.2"
   }
 }

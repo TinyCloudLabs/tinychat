@@ -4,5 +4,8 @@
   "description": "The agent installed into every bot sandbox. Installed with bun install --frozen-lockfile so no dependency floats.",
   "dependencies": {
     "@oh-my-pi/pi-coding-agent": "18.18.6"
+  },
+  "overrides": {
+    "ws": "8.23.2"
   }
 }
