@@ -97,7 +97,7 @@ export function SignedOutTrustBotHero({ state, error, message, errorLink, onActi
               <Button
                 type="button"
                 onClick={startSignIn}
-                className="mt-2 h-10 rounded-full px-6 font-medium"
+                className="mt-2 h-11 rounded-full px-6 font-medium"
               >
                 {signInLabel}
               </Button>
