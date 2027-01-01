@@ -1,5 +1,6 @@
 import type { Manifest } from "@tinycloud/node-sdk/core";
 import { TinyCloudNode } from "@tinycloud/node-sdk";
+import { createRegistryVerdictCache } from "@tinycloud/sdk-core/registry-verdict-cache";
 import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 
 // ── Configuration ────────────────────────────────────────────────────
@@ -80,7 +81,13 @@ export async function createBackendIdentity(
   config: BackendIdentityConfig,
 ): Promise<BackendIdentity> {
   const prefix = validateBackendPrefix(config.prefix);
-  const node = new TinyCloudNode({
+  const verdictCache = createRegistryVerdictCache();
+  const node: TinyCloudNode = new TinyCloudNode({
+    // Delegated resources keep their existing registry lookups.
+    registryVerdictCache: {
+      get: (scope, lookup) => scope.subject === node.did ? verdictCache.get(scope, lookup) : lookup(),
+      invalidate: verdictCache.invalidate,
+    },
     privateKey: config.privateKey,
     host: config.host ?? "https://node.tinycloud.xyz",
     prefix,
